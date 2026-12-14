@@ -203,12 +203,14 @@ evaluation:
   # tolerance and both numbers are recorded in results.json.
   #
   # 0.005 rather than 0.02 because the metric check has no reason to differ at
-  # all: with the NMS conventions matched, the two agree to 0.00017 on mAP@0.5 in
-  # the archived baseline run (0.65089 own against 0.65105 Ultralytics, its
-  # results.json), so a tolerance of 0.02 only leaves room for a real disagreement
-  # to pass. The wider end-to-end difference on mAP@0.5:0.95 (0.00094 there, from
-  # the two pipelines' image transforms) is recorded as difference_95 rather than
-  # folded in here.
+  # all: on the very same detections, re-scored with Ultralytics' matcher and AP
+  # code, the archived baseline run records metric_check.difference 0.0 on
+  # mAP@0.5 (its results.json), so a tolerance of 0.02 only leaves room for a real
+  # disagreement to pass. The end-to-end model.val pass is the one that differs:
+  # 0.65105 against 0.65089 there, difference 0.00017 on mAP@0.5 and
+  # difference_95 0.00094 on mAP@0.5:0.95, from the two pipelines' image
+  # transforms - which is why that check warns at this tolerance and fails only at
+  # END_TO_END_TOLERANCE.
   cross_check_tolerance: 0.005
 
 training:
