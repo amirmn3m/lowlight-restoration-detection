@@ -1,0 +1,175 @@
+# Stage 2: training. Nothing here runs yet; the file exists so the controls are
+# explicit and reviewed before the first training run, not after it.
+#
+# It extends stage1.yaml, so the data, paths and evaluation settings are shared and
+# cannot drift between the stage that measures the baseline and the stage that
+# trains the restoration models.
+
+extends: stage1.yaml
+stage: stage2
+
+stage2:
+  epochs: 100
+  # 6 GB of VRAM: 8 at 640 px leaves room for the optimiser state of a small
+  # restoration network. Raise it only after watching the memory in a real run.
+  batch: 8
+  imgsz: 640
+
+  # Stop when the validation metric stops improving. A detector can keep lowering
+  # its training loss long after its validation mAP has peaked, so patience is
+  # counted on the validation metric, not on the loss.
+  early_stopping:
+    enabled: true
+    patience: 15          # epochs without an improvement larger than min_delta
+    min_delta: 0.001      # mAP points that count as an improvement
+    metric: map50_95      # validation mAP@0.5:0.95, the number the thesis reports
+
+  optimizer:
+    name: AdamW           # AdamW separates the weight decay from the gradient step
+    lr0: 0.001            # peak learning rate, reached at the end of warmup
+    lrf: 0.01             # final learning rate as a fraction of lr0
+    momentum: 0.937       # beta1 for AdamW, momentum for SGD
+    weight_decay: 0.0005  # L2 regularisation; the first knob to raise when overfitting
+    warmup_epochs: 3.0    # linear warmup, so the first steps do not wreck the head
+    schedule: cosine      # cosine decay from lr0 to lr0 * lrf
+    ema: true             # keep an exponential moving average of the weights
+    ema_decay: 0.9999     # EMA horizon; higher is smoother and slower to react
+    grad_clip_norm: 10.0  # clip the gradient norm, which also stabilises GAN training
+
+  # Augmentation. Values are probabilities or magnitudes, named here rather than
+  # inherited from a library default so the recipe is part of the record.
+  augmentation:
+    mosaic: 1.0           # probability of a 4-image mosaic; the strongest regulariser here
+    mixup: 0.1            # probability of blending two images and their labels
+    scale: 0.5            # random scale jitter, +/- this fraction
+    translate: 0.1        # random translation, fraction of the image size
+    fliplr: 0.5           # horizontal flip probability
+    flipud: 0.0           # vertical flip; off, because a dark scene has a right way up
+    hsv_h: 0.015          # hue jitter, fraction of the hue circle
+    hsv_s: 0.7            # saturation jitter, fraction
+    hsv_v: 0.4            # brightness jitter, fraction; keep it, the task is brightness
+
+  # ---------------------------------------------------------------------------
+  # The restoration training itself (this stage).
+  #
+  # The block above was written for the detector-aware stage that comes after
+  # this one: its patience is counted in mAP, its augmentation is a detector's
+  # mosaic and mixup, and its learning rate is a detector head's. The restoration
+  # networks are trained on something else, so their controls live here, next to
+  # them, and the two cannot be confused for one another.
+  # ---------------------------------------------------------------------------
+  restoration:
+    # The comparison, in the order the thesis reports it.
+    families: [ae, vae, gan]
+    # Three runs per family, so the headline number is a mean and a spread rather
+    # than one draw. Seeds are the base seed of each run; data, augmentation and
+    # weights are all derived from it.
+    seeds: [0, 1, 2]
+    epochs: 100
+    batch: 8
+    # Validation runs at the eval15 frames' native 600x400, so PSNR is comparable
+    # with the published LOL numbers instead of with a resized crop.
+    eval_batch: 8
+
+    # One backbone for all three families: three down and three up stages at
+    # 32-64-128 channels, with a spatial attention block after each of the six
+    # stages. Only the latent head and the objective differ between families, and
+    # `param_tolerance` is the check that they stayed comparable: a run refuses to
+    # start if the three generators differ by more than this fraction.
+    channels: [32, 64, 128]
+    attention: true
+    param_tolerance: 0.05
+
+    # Mixed precision is OFF, and that is a measured decision, not caution.
+    # With amp on, the same recipe on a T4 showed gradient norms of 21, 27, 61, 191,
+    # 123, 211 and 253 per epoch and validation peaking at 14.518 dB before falling
+    # 2.9 dB; with amp off, the same config and seed showed gradient norms of 1.213,
+    # 0.711, 0.652, 0.687, 0.690, 0.708, 0.824, 0.807, 0.799, 0.781 and validation
+    # rising to 17.719 dB. The cause is the SSIM term: its local variance cancels in
+    # half precision (see src/image_metrics.py, which now computes that term in fp32
+    # whatever the context). Epoch times with amp off were 27.7, 28.2, 27.3, 26.4,
+    # 25.8 s against 26.1, 23.8, 24.8, 23.8, 25.6 s with amp on, which is within
+    # noise: mixed precision buys no measurable time here and costs the run.
+    # Do not turn it back on for speed. If a future GPU makes it worth having, the
+    # fp32 SSIM term and the skipped-step counter in the epoch line are the guard.
+    amp: false
+    # Reproducibility. On: cuDNN deterministic kernels, TF32 off, deterministic
+    # algorithms where the build has them, every loader worker seeded from the run
+    # seed, and the resolved config hashed into the run summary. A re-run with the
+    # same seed has to produce the same numbers, or the paper cannot be defended.
+    determinism: true
+    # LPIPS is reported for every validation pass. It needs the `lpips` package;
+    # without it the run records null and says so instead of reporting a
+    # different distance under the same name.
+    eval_lpips: true
+    lpips_net: alex
+    # Low / restored / reference frames written into the run's figures folder.
+    preview_images: 4
+
+    data:
+      # The 485 LOL training pairs are split ONCE into 440 train / 45 validation,
+      # by the committed file below. `eval15` is the test set: it is never opened
+      # during training and is scored exactly once per model by
+      # scripts/evaluate_stage2.py. Choosing the best epoch on eval15 and then
+      # reporting eval15 would be model selection on the test set.
+      train_split: our485
+      val_split: our485            # the same folder; split_file separates the halves
+      split_file: configs/lol_split_440_45.json
+      val_count: 45                # used only if the split has to be regenerated
+      split_seed: 20261212         # fixed; not a training seed
+      test_split: eval15           # read only by scripts/evaluate_stage2.py
+      patch_size: 256              # random crops, so a 600x400 frame is not the unit
+      eval_size: 0                 # 0 = score the validation frames at their native 600x400
+      flip: 0.5                    # horizontal flip, applied to both frames of a pair
+      brightness: 0.1              # +-10 percent brightness jitter, same on both frames
+
+    optimizer:
+      name: AdamW
+      lr0: 0.0001                  # peak learning rate, from the proposal
+      lrf: 0.01                    # final rate as a fraction of lr0
+      weight_decay: 0.0001
+      warmup_epochs: 1.0
+      schedule: cosine
+      ema: true                    # the reported checkpoint is the averaged weights
+      ema_decay: 0.999
+      grad_clip_norm: 1.0          # restoration gradients are small; 1.0 is a guard, not a knob
+
+    # The number the best-by-validation checkpoint is recorded against. It does
+    # NOT decide how long a run is: every family and seed trains the full 100
+    # epochs, and that last checkpoint is the primary result, because a comparison
+    # where one family stopped at epoch 62 and another at 91 is not a comparison.
+    selection_metric: psnr
+
+    # The divergence guard, for runs that are not results: a NaN loss, a loss that
+    # explodes, or a validation metric that collapses and stays collapsed. When it
+    # fires, the run is marked incomplete in results.json and its numbers are not
+    # comparable with a completed one.
+    guard:
+      enabled: true
+      nonfinite_patience: 2        # consecutive epochs with a non-finite loss
+      explosion_factor: 10.0       # training loss above this multiple of its best
+      collapse_drop_db: 5.0        # validation PSNR this far below its best...
+      collapse_patience: 10        # ...for this many epochs, counts as collapse
+
+    # Configured ablations. Not run by default; each is one flag away.
+    #   python scripts/train_restoration.py --family vae --beta-kl 0.0001
+    ablation:
+      beta_kl: [0.001, 0.0001, 0.01]
+
+    # The objective. `ae` reads l1 and ssim, `vae` adds beta_kl, `gan` reads l1,
+    # perceptual and adversarial. The weights the proposal fixes are the defaults.
+    loss:
+      l1: 1.0
+      ssim: 1.0
+      beta_kl: 0.001               # 1e-3, on a KL averaged per latent element
+      perceptual: 0.1
+      adversarial: 0.1
+      perceptual_pretrained: true  # ImageNet VGG16 features; the offline smoke test uses false
+      perceptual_layers: [relu1_2, relu2_2, relu3_3, relu4_3]
+
+    # The 70x70 PatchGAN of the GAN family. It is a training device and is thrown
+    # away afterwards, so it is deliberately outside the parameter budget.
+    discriminator:
+      patch: 70
+      channels: [64, 128, 256, 512]
+      layers: 3

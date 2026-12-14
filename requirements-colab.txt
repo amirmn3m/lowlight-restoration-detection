@@ -1,0 +1,60 @@
+# Dependencies for Google Colab (T4 GPU).
+#
+# This file is the Colab twin of requirements.txt. It pins the same versions,
+# with one deliberate difference: torch and torchvision are NOT listed here.
+# Colab ships its own CUDA build of both, matched to the driver and the GPU of
+# the runtime it gives you, and replacing it with a PyPI wheel is how a Colab
+# session ends up on a CPU-only torch. Check it instead of installing it:
+#
+#   python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0))"
+#
+# streamlit is also left out: the GUI needs a port that neither a free Colab runtime
+# nor a Kaggle notebook exposes. Run the GUI on your own machine; every other stage
+# runs here.
+#
+# Install with:  pip install -r requirements-colab.txt
+
+# --- deep learning -----------------------------------------------------------
+ultralytics==8.4.233
+
+# --- data and numbers --------------------------------------------------------
+numpy==2.2.6
+pandas==2.3.3
+# opencv: headless, because neither platform shows a window. Pinning one
+# distribution is not enough on its own: ultralytics declares opencv-python as a
+# dependency, so the install cells clear all three OpenCV distributions first and
+# reinstall this wheel last (notebooks/colab_helpers.py). Two of them in one
+# environment share a cv2/ directory, and the mix fails in ways that look unrelated.
+# contrib, headless: BRISQUE lives in cv2.quality, which only the contrib distributions
+# carry, and neither Colab nor Kaggle shows a window. The install cells clear every OpenCV
+# distribution first and reinstall this wheel last, so exactly one cv2 remains and it has
+# the quality module.
+opencv-contrib-python-headless==4.14.0.94
+pillow==12.3.0
+matplotlib==3.10.9
+# scipy: the notebook's import check requires it; pinned so the file is the whole story.
+scipy==1.15.3
+
+# --- data access, io, config -------------------------------------------------
+huggingface-hub==2.7.0
+requests==2.34.2
+pyyaml==6.0.4
+# einops: the vendored Retinexformer architecture (src/vendor/retinexformer_arch.py)
+# imports it, and that arch is one of the two external arms. Without it the
+# Retinexformer adapter cannot be built, so it is not optional.
+einops==0.8.2
+tqdm==4.70.1
+
+# --- Stage 2 evaluation ------------------------------------------------------
+# LPIPS, the learned perceptual distance the restoration models are scored with.
+# Optional: without it a training run still reports PSNR and SSIM and records
+# lpips as null, rather than reporting a different distance under the same name.
+# The package ships its own linear weights; the AlexNet backbone comes from
+# torchvision and is downloaded on first use.
+lpips==0.1.4
+
+# --- tests -------------------------------------------------------------------
+# piq: the second BRISQUE implementation used to check the ordering of the primary axis.
+piq==0.8.0
+
+pytest==9.2.0

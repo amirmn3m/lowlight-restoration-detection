@@ -1,0 +1,37 @@
+# Stage 4/5: the statistics that turn the detection table into claims.
+#
+# Stage 3 measures one row per frame and detector, with the per-image detections behind
+# every row cached beside it. This stage asks the question the thesis is built on: is a
+# difference real, is it large, and does image quality transfer to detection at all?
+#
+# It reads a Stage 3 run directory and nothing else: no data, no detector, no GPU. That
+# is deliberate. The analysis must not be able to change what it is analysing.
+extends: stage1.yaml
+stage: stage4
+
+stage4:
+  # Bootstrap resamples behind every interval. The proposal asks for 1,000 over the test
+  # images; the per-image records make that affordable, because the resampling is over
+  # 2,563 numbers rather than over a re-run of the detector.
+  iterations: 1000
+
+  # Coverage of those intervals.
+  confidence: 0.95
+
+  # The two-sided level the Holm-adjusted p-values are judged against.
+  alpha: 0.05
+
+  # Fewest paired units a signed-rank test is run on. Six is the first count whose exact
+  # two-sided p can fall below 0.05 (2/2**6 = 0.031); at three seeds the floor is 0.25,
+  # and the report says so instead of printing a p-value nobody can use.
+  min_pairs: 6
+
+  # Fewest points a transfer-coefficient slope is reported for. The coefficient is
+  # measured at one point per family per seed, because that is the only level where
+  # delta-mAP (ExDark, which has boxes) and delta-LPIPS (LOL, which has references) both
+  # exist. Three points is the smallest set that is a slope at all.
+  transfer_min_points: 3
+
+  # Use the per-image records when they exist. Off falls back to seed means, which cannot
+  # decide anything at three seeds: for debugging, never for reporting.
+  per_image: true

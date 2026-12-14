@@ -1,0 +1,117 @@
+# Run Stage 4/5
+
+Stage 4/5 answers the question the thesis is built on: is any difference in the detection
+table real, is it large, and does image quality transfer to detection at all? It reads a
+Stage 3 run and nothing else - no data, no detector, no GPU - because an analysis that can
+change what it analyses is not an analysis.
+
+```powershell
+# after Stage 3 has measured the rows
+python scripts/run_stats.py --stage3-run outputs/runs/<stamp>_stage3
+```
+
+It writes `outputs/runs/<stamp>_stage4/stats.md`, `stats.csv` and `stats.json`.
+
+## 1. What Stage 3 has to have measured first
+
+The paired test needs pairs, and a pair is an image. Stage 3 measures every frame through
+`_predict_records` and caches the per-image detections behind each row, including the three
+baseline variants (`none`, `gamma`, `clahe`), which it re-measures for exactly this reason.
+That is what `per_image.json` in the Stage 3 run points at. Without it the only paired unit
+left is the seed, and three seeds cannot produce a p-value below 0.25, so the report says
+so instead of printing one.
+
+Do not pass `--no-baseline-per-image` unless you want that fallback.
+
+## 2. The comparison
+
+Each restoration family is compared against each baseline: three families by three
+baselines is nine tests per detector, and the family is represented by the mean over its
+seeds per image, so a seed is a replicate of the same treatment rather than a separate
+sample. For each comparison the report gives:
+
+* the mean paired difference and a percentile bootstrap interval over the images,
+* the Wilcoxon signed-rank test the proposal names (exact to fifteen pairs without ties,
+  normal approximation with tie correction above that),
+* the Holm-Bonferroni adjusted p-value across the whole grid,
+* the matched-pairs rank-biserial correlation and Cohen's dz,
+* a verdict in words.
+
+## 3. The decision rule
+
+A difference is reported as supported only when all three conditions the proposal sets
+hold: the interval excludes zero, the Holm-adjusted p-value is below 0.05, and the
+difference is larger than the variance between seeds. The report names the first condition
+that failed, so a reader sees why a difference was not reported rather than only that it
+was not.
+
+## 4. The transfer coefficient
+
+The proposal defines it as the change in mAP per unit change in LPIPS, and exactly as the
+slope of delta-mAP on delta-LPIPS, with its interval. LPIPS needs a reference image:
+ExDark has boxes and no references, LOL has references and no boxes. The only level where
+both quantities exist is one point per family per seed, and that is the level the report
+states. With fewer than three points, or a constant delta-LPIPS, no slope is reported and
+the report says which condition failed. No substitute metric is invented in its place.
+
+## 5. What it refuses to say
+
+* A comparison with fewer than six pairs is reported as untestable, with the smallest
+  p-value that sample size could have produced.
+* A difference inside the between-seed noise is not supported even when the p-value is
+  small.
+* A supported difference is a difference on this test split under this protocol, not a
+  claim about other data, other detectors or other lighting.
+* No image-level claim is made about LOL: it has fifteen test pairs and no boxes.
+
+## 6. The baseline reproduction check
+
+Stage 3 re-measures the three baseline variants and compares each row against the Stage 1
+row before the table is written. The shipped check is a tolerance check, because the stack
+that re-measures a row is not guaranteed to be the one that produced it: a different GPU,
+CUDA build or Ultralytics patch moves a per-class precision by hundredths without touching
+the headline mAP. mAP@0.5 and mAP@0.5:0.95 must each stay within 0.002, and no per-class AP
+may move by more than 0.02; the limits come from a measured stack difference of 0.0006 on
+mAP and 0.004 on a per-class AP, which is why they are about three times that. Inside the
+tolerance the run logs one line naming the largest difference and carries on. Outside it
+the run stops, names the field, both values and the difference, and says what to check.
+Precision and recall are compared and reported but never gated: at a fixed confidence
+threshold they swing by tenths on a handful of detections.
+
+`--exact-baseline-check` requires a 1e-9 match instead, for proving the path on one
+machine; `--allow-baseline-mismatch` downgrades a failure to a warning, for a session that
+knows why its stack differs.
+
+## If something goes wrong
+
+| What you see | What it means |
+| --- | --- |
+| "no Stage 3 run with per_image.json" | Stage 3 has not run, or ran with `--no-cache`; run it again without those flags |
+| every verdict is "untestable: too few pairs" | the per-image records were missing and the analysis fell back to seed means |
+| "transfer coefficient not reported" | fewer than three family-seed points, or the Stage 2 run recorded no LPIPS |
+| the run stops on the baseline reproduction | the split, the labels or the preprocessing in this session differ from the Stage 1 run; the message names the field |
+
+## What the grid has to produce before these columns can exist
+
+Both of the columns that came out "not reported" have a hard minimum in the code,
+and neither is a tuning choice:
+
+* **Transfer coefficient** (`stage4.transfer_min_points`, 3 in `configs/stage4.yaml`):
+  the slope needs **3** finite points, where a point is one family on one seed that
+  has both a Stage 3 detection row and a Stage 2 run with LPIPS recorded. So three
+  families measured in Stage 3 at one seed each is exactly the minimum, and two
+  families is not enough however many seeds they have. Fewer than three, or a
+  constant delta-LPIPS, and no slope is reported.
+* **Image quality against detection** (Spearman): the same points, and
+  `src.stats.spearman` returns "not reported" below **3** pairs. Same minimum, same
+  source.
+
+Why it was not reported in the first real run: Stage 3 measured one checkpoint, the
+base-recipe `ae` run, so there was one point against a minimum of three. Nothing was
+wrong with the statistics; there was one pair to compare.
+
+With three seeds the grid produces 9 points (3 families x 3 seeds) instead of 3, and
+the coefficient's bootstrap interval narrows accordingly. Three points is a reported
+number with a wide interval, not a broken one, so the single-seed grid is worth
+running before the third seed exists.
+

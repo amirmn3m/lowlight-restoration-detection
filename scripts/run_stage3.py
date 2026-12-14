@@ -1,0 +1,762 @@
+#!/usr/bin/env python
+"""Measure the frozen detector on ExDark frames restored by a Stage 2 checkpoint.
+
+One command produces one row: a checkpoint goes in, and the row that comes out is
+the detector's mAP on the frames that checkpoint restored, scored by the Stage 1
+protocol and written in the baseline table's own columns. Point it at several
+checkpoints and it produces the whole grid, one row per checkpoint per detector.
+
+The expensive half - restoring 2,563 frames and detecting on them - is cached per
+chunk next to the checkpoint that produced it, so a session that ends early
+resumes at the chunk it was in. The cheap half - scoring, the figures and the
+table - is recomputed every time, which is why a run over a full cache takes
+seconds.
+
+Examples
+--------
+    # one checkpoint, one row, the primary detector
+    python scripts/run_stage3.py --checkpoints outputs/runs/20261212-214356_stage2-ae
+
+    # the whole grid: every finished Stage 2 run under outputs/runs
+    python scripts/run_stage3.py
+
+    # both detectors, from the best-by-validation checkpoints
+    python scripts/run_stage3.py --checkpoint best --models yolo26s yolo11s
+
+    # a smoke test: the first 12 test images, no cache, no cross-check
+    python scripts/run_stage3.py --checkpoints outputs/runs/<stamp>_stage2-ae \\
+        --limit 12 --no-cache --device cpu
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
+from src.constants import check_coco_names  # noqa: E402
+from src.external import EXTERNAL_FAMILIES, build_external, weights_cache_dir  # noqa: E402
+from src.evaluate import _load_model, build_ground_truth  # noqa: E402
+from src.logging_utils import write_json, write_text  # noqa: E402
+from src.preflight import APPROVED_RECIPE_FINGERPRINT  # noqa: E402
+from src.preprocess import describe as describe_preprocess  # noqa: E402
+from src.runtime import resolve_device, seed_everything  # noqa: E402
+from src.stage3 import (  # noqa: E402
+    GEOMETRY_COLUMNS,
+    STAGE3_SUBDIR,
+    aggregate_table,
+    baseline_cache_dir,
+    cache_fingerprint,
+    ground_truth_sha256,
+    collect_baseline_records,
+    compare_baseline_rows,
+    discover_restoration_runs,
+    load_restoration,
+    published_checkpoint,
+    blend_label,
+    measure_row,
+    per_image_index,
+    result_frame,
+    with_geometry,
+    read_baseline_rows,
+    reproduce_baseline_row,
+    slice_ground_truth,
+    table_markdown,
+    write_row_outputs,
+)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the command line."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    add_config_arguments(parser)
+    parser.set_defaults(config=Path("configs/stage3.yaml"))
+    parser.add_argument(
+        "--external",
+        nargs="+",
+        default=[],
+        choices=list(EXTERNAL_FAMILIES),
+        help=(
+            "also measure these published external arms (zero_dce, retinexformer). Their "
+            "weights are fetched and hash-verified, their licence is recorded on every row, "
+            "and amp is forced off for them whatever the config says."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoints",
+        nargs="+",
+        type=Path,
+        default=None,
+        metavar="RUN_DIR",
+        help="Stage 2 run directories to measure (default: every finished run under outputs/runs)",
+    )
+    parser.add_argument(
+        "--any-recipe",
+        action="store_true",
+        help=(
+            "measure every finished Stage 2 run whatever recipe it was trained with. Off by "
+            "default: a run of another recipe is skipped and named, because the withdrawn "
+            "amp-on runs must not enter a table beside the re-measured ones."
+        ),
+    )
+    parser.add_argument(
+        "--checkpoint",
+        choices=("last", "best"),
+        default=None,
+        help="which checkpoint of each run to measure (default: stage3.checkpoint)",
+    )
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        default=None,
+        metavar="NAME",
+        help="detectors to run (default: the primary one from configs/stage1.yaml)",
+    )
+    parser.add_argument(
+        "--blend",
+        action="store_true",
+        help=(
+            "also measure the alpha-blend dose response: one row per value in "
+            "stage3.blend_alphas, the detector on alpha*restored + (1-alpha)*raw. "
+            "alpha 1.0 is the plain row and is measured once, not twice."
+        ),
+    )
+    parser.add_argument("--device", default=None, help="cuda, cuda:0 or cpu")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="measure only the first N test images; a smoke test, marked as a subset",
+    )
+    parser.add_argument(
+        "--chunk-images",
+        type=int,
+        default=None,
+        help="images per cached chunk (default: stage3.chunk_images)",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="where chunks and row outputs go (default: <stage2 run>/stage3)",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="keep nothing next to the checkpoints; every row is recomputed from image one",
+    )
+    parser.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="ignore cached chunks and rows and recompute them",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="re-measure a row even when its row.json is already there",
+    )
+    parser.add_argument(
+        "--no-cross-check",
+        action="store_true",
+        help="skip re-scoring the row's detections with Ultralytics' metric",
+    )
+    parser.add_argument(
+        "--no-baseline",
+        action="store_true",
+        help="do not put the Stage 1 baseline rows at the top of the table",
+    )
+    parser.add_argument(
+        "--baseline-only",
+        action="store_true",
+        help="run only the baseline per-image pass (the records Stage 4 pairs on) and "
+             "stop: chunked and resumable, no Stage 2 checkpoint needed. Use it to "
+             "produce or repair outputs/cache/stage3-baseline without measuring rows.",
+    )
+    parser.add_argument(
+        "--no-baseline-per-image",
+        action="store_true",
+        help=(
+            "skip measuring the none/gamma/clahe variants per image; Stage 4 then has no "
+            "per-image pairs for the baselines and falls back to the seed level"
+        ),
+    )
+    parser.add_argument(
+        "--exact-baseline-check",
+        action="store_true",
+        help=(
+            "require the recomputed baseline rows to match Stage 1 to 1e-9 instead of "
+            "within the documented tolerance; for a proof on one machine, not for a run"
+        ),
+    )
+    parser.add_argument(
+        "--allow-baseline-mismatch",
+        action="store_true",
+        help=(
+            "downgrade a baseline reproduction that does not match Stage 1 to a warning "
+            "instead of stopping the run"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def _row_dir(
+    args: argparse.Namespace,
+    run_dir: Path,
+    detector: str,
+    which: str,
+    fallback: Path,
+    alpha: float = 1.0,
+    arm: str | None = None,
+) -> Path:
+    """Where one row's cache, figures and JSON live.
+
+    Every axis a row varies on has to be in this path, or two rows share one directory and the
+    second overwrites the first. A blended row gets its own directory for exactly that reason
+    (two alphas are two pixel paths with two fingerprints). A published arm needs its own too:
+    every external family's ``run_dir`` is the same weights cache, so a path built from
+    ``run_dir.name`` alone resolved zero_dce and retinexformer to one directory - the second
+    arm's fingerprint deleted the first arm's chunks, both rows wrote the same ``row.json`` and
+    ``results.csv``, and the run's own results.csv carried the second arm twice with the first
+    arm's numbers missing. Stage 3's in-memory table looked right, so the file that lied was the
+    one the paper reads.
+    """
+    suffix = "" if float(alpha) == 1.0 else f"__alpha{float(alpha):g}"
+    if args.no_cache:
+        return fallback / "rows" / f"{arm or run_dir.name}__{detector}__{which}{suffix}"
+    # A published arm's run_dir is the weights cache, which is ~/.cache and dies with the
+    # session. Its rows go under outputs/cache/stage3-external instead, so the Drive copy
+    # carries them and per_image.json does not point at a path the next session cannot see.
+    if str(run_dir).startswith(str(weights_cache_dir())):
+        base = args.cache_dir or (
+            fallback / "cache" / "stage3-external" / str(arm or run_dir.name)
+        )
+    else:
+        base = args.cache_dir or (run_dir / STAGE3_SUBDIR)
+    return base / f"{detector}__{which}{suffix}"
+
+
+def _cached_row(path: Path, fingerprint: dict, images: int) -> dict | None:
+    """The row already measured there, when it still describes this measurement."""
+    if not path.is_file():
+        return None
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if row.get("cache_fingerprint") != fingerprint:
+        return None
+    if int(row.get("images", -1)) != images:
+        return None
+    return row
+
+
+def _stored_baseline_frame(cfg: Any, model_name: str, label: str):
+    """The Stage 1 frame for one detector and variant, or ``None`` when none holds it.
+
+    Read straight from ``results.csv`` rather than from the table's overall rows,
+    because the reproduction is checked per class as well as overall.
+    """
+    found: list[tuple[float, Any]] = []
+    for path in sorted(Path(cfg.outputs.runs_root).glob("*baseline*/results.csv")):
+        try:
+            frame = pd.read_csv(path)
+        except (OSError, ValueError):
+            continue
+        if not {"model", "preprocessing", "level"} <= set(frame.columns):
+            continue
+        selected = frame[(frame["model"] == model_name) & (frame["preprocessing"] == label)]
+        if not selected.empty:
+            found.append((path.stat().st_mtime, selected))
+    if not found:
+        return None
+    found.sort(key=lambda item: item[0])
+    return found[-1][1]
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Measure every requested row, then write the table."""
+    args = parse_args(argv)
+    cfg = read_config(args)
+    context = start_run(cfg, "stage3")
+    logger = context.logger
+    device = str(resolve_device(args.device or cfg.device, logger))
+    seed_everything(cfg.seed)
+    which = args.checkpoint or cfg.stage3.checkpoint
+    chunk_images = int(args.chunk_images or cfg.stage3.chunk_images)
+    resume = not args.no_resume
+    alphas = list(cfg.stage3.blend_alphas) if args.blend else [1.0]
+    if args.blend and not alphas:
+        logger.error("--blend was asked for but stage3.blend_alphas is empty")
+        return 2
+
+    # The detectors: the primary one unless asked otherwise. Loading them once and
+    # reusing them keeps the weights identical across every row in the run.
+    wanted = [spec for spec in cfg.baseline.models if not args.models or spec.name in set(args.models)]
+    if not wanted:
+        logger.error(
+            "none of the requested detectors %s is configured; available: %s",
+            args.models,
+            [spec.name for spec in cfg.baseline.models],
+        )
+        finish_run(context, {"error": "unknown detector"}, ok=False)
+        return 2
+    if args.models is None:
+        wanted = [cfg.baseline.models[0]]
+    detectors = {}
+    for spec in wanted:
+        model = _load_model(spec.weights)
+        check_coco_names(model.names)
+        detectors[spec.name] = model
+
+    gt = build_ground_truth(cfg, logger)
+    subset = False
+    if args.limit is not None:
+        if args.limit < 1:
+            logger.error("--limit must be at least 1, got %d", args.limit)
+            finish_run(context, {"error": "bad --limit"}, ok=False)
+            return 2
+        gt = slice_ground_truth(gt, 0, args.limit)
+        subset = True
+        logger.warning(
+            "--limit %d: this run measures the first %d test images, not the split. "
+            "Its rows are a smoke test and are marked as a subset.",
+            args.limit,
+            len(gt.image_paths),
+        )
+
+    if args.baseline_only:
+        # No Stage 2 run is needed to measure the raw, gamma and CLAHE frames, and
+        # requiring one would make the pass impossible to run in a session that has not
+        # trained yet.
+        runs: list[Path] = []
+        logger.info("--baseline-only: measuring the baseline per-image records and stopping")
+    else:
+        runs = args.checkpoints or discover_restoration_runs(
+            cfg.outputs.runs_root,
+            # Only runs of the approved recipe: the restore cell can bring back the withdrawn
+            # amp-on runs, and measuring one of those would put it in the same table as the
+            # re-measured ones with nothing saying so.
+            recipe=None if args.any_recipe else APPROVED_RECIPE_FINGERPRINT,
+            logger=logger,
+        )
+    if not runs and not args.baseline_only:
+        logger.error(
+            "no Stage 2 run directories found under %s. Train a model first "
+            "(python scripts/train_restoration.py --family ae --seed 0).",
+            cfg.outputs.runs_root,
+        )
+        finish_run(context, {"error": "no Stage 2 runs"}, ok=False)
+        return 2
+
+    # One list of arms: the trained families, then any published external ones. An external
+    # arm is measured in fp32 whatever the config says, because its weights were not trained
+    # here and the fp16 pass is a property of this project's trainer, not of the model.
+    arms: list[tuple[Any, Any, bool]] = []
+    for run_dir in runs:
+        try:
+            model, restoration = load_restoration(run_dir, which, device, logger)
+        except (FileNotFoundError, ValueError) as exc:
+            logger.warning("skipping %s: %s", run_dir, exc)
+            continue
+        arms.append((model, restoration, bool(cfg.stage3.amp)))
+    for family in list(getattr(args, "external", None) or []):
+        model = build_external(family, device=device)
+        restoration = published_checkpoint(family)
+        logger.info(
+            "external arm %s: published weights sha256 %s, licence %s, amp forced OFF",
+            family,
+            restoration.weights_sha256[:12],
+            restoration.licence,
+        )
+        arms.append((model, restoration, False))
+    if not arms and not args.baseline_only:
+        logger.error(
+            "nothing to measure: no Stage 2 run was loaded and no --external family was "
+            "requested"
+        )
+        finish_run(context, {"error": "no arms"}, ok=False)
+        return 2
+
+    rows: list[dict] = []
+    row_csvs: list[Path] = []
+    strata_csvs: list[Path] = []
+    for model, restoration, amp in arms:
+        run_dir = Path(restoration.run_dir)
+        for spec in wanted:
+          for alpha in alphas:
+            label = blend_label(restoration.family, restoration.seed, alpha)
+            row_dir = _row_dir(
+                args,
+                Path(run_dir),
+                spec.name,
+                which,
+                context.run_dir,
+                alpha,
+                # The arm's identity, not the directory it happens to live in: two published
+                # families share one weights cache.
+                arm=str(getattr(restoration, "family", None) or run_dir.name),
+            )
+            if resume and not args.force:
+                cached = _cached_row(
+                    row_dir / "row.json",
+                    cache_fingerprint(
+                        cfg, spec, restoration, chunk_images, int(cfg.stage3.max_restore_pixels),
+                        gt_sha256=ground_truth_sha256(gt), alpha=alpha,
+                        # measure_row always measures the quality axis, and puts that axis in
+                        # the fingerprint it writes into row.json. A resume check that left it
+                        # out computed "none" and never matched the row it was checking, so
+                        # every resumed run re-measured rows it already had.
+                        quality="brisque",
+                    ),
+                    len(gt.image_paths),
+                )
+                if cached is not None:
+                    logger.info("row %s on %s: reusing %s", label, spec.name, row_dir / "row.json")
+                    rows.append(cached)
+                    row_csvs.append(row_dir / "results.csv")
+                    strata_csvs.append(row_dir / "results_strata.csv")
+                    continue
+            logger.info("=== %s on %s, %d images ===", label, spec.name, len(gt.image_paths))
+            result, row = measure_row(
+                cfg=cfg,
+                gt=gt,
+                detector=detectors[spec.name],
+                detector_spec=spec,
+                restoration=restoration,
+                model=model,
+                device=device,
+                logger=logger,
+                row_dir=row_dir,
+                chunk_images=chunk_images,
+                cache_dir=None if args.no_cache else row_dir,
+                resume=resume,
+                amp=bool(amp),
+                cross_check=bool(cfg.stage3.metric_cross_check) and not args.no_cross_check,
+                subset=subset,
+                max_pixels=int(cfg.stage3.max_restore_pixels),
+                alpha=alpha,
+            )
+            written = write_row_outputs(result, row, row_dir)
+            logger.info(
+                "%s on %s: mAP@0.5 %.4f [%.4f, %.4f], mAP@0.5:0.95 %.4f, "
+                "%d of %d frames changed, row written to %s",
+                label,
+                spec.name,
+                row["map50"],
+                row["map50_ci"][0],
+                row["map50_ci"][1],
+                row["map50_95"],
+                row["blend_changed_frames"],
+                row["images"],
+                written["row_json"],
+            )
+            rows.append(row)
+            row_csvs.append(Path(written["results_csv"]))
+            strata_csvs.append(Path(written["results_strata_csv"]))
+        del model
+
+    if not rows and not args.baseline_only:
+        logger.error("nothing was measured: every Stage 2 run was skipped")
+        finish_run(context, {"error": "no rows"}, ok=False)
+        return 1
+
+
+    # ------------------------------------------------------------------
+    # the baseline variants, measured frame by frame
+    # ------------------------------------------------------------------
+    # Stage 4 needs one pair per image for the raw frame and for gamma and CLAHE as
+    # well as for the restored ones, and Stage 1 kept aggregate rows only. So those
+    # three variants are measured again here through the same per-image path, cached,
+    # and then compared field by field against the Stage 1 row: if the recomputation
+    # moves a single number, this run stops rather than shipping a second baseline.
+    baseline_reproduction: dict[str, Any] = {}
+    if not args.no_baseline_per_image:
+        for spec in wanted:
+            for preprocess in cfg.evaluation.preprocessing:
+                label = describe_preprocess(preprocess)
+                records, speed, counts = collect_baseline_records(
+                    detectors[spec.name],
+                    cfg,
+                    gt,
+                    spec,
+                    preprocess,
+                    device,
+                    logger,
+                    chunk_images=chunk_images,
+                    resume=resume,
+                )
+                result = reproduce_baseline_row(
+                    records,
+                    speed,
+                    spec,
+                    preprocess,
+                    detectors[spec.name],
+                    cfg,
+                    gt,
+                    logger,
+                    context.run_dir,
+                )
+                entry: dict[str, Any] = {
+                    "detector": spec.name,
+                    "preprocessing": label,
+                    "images": len(records),
+                    "chunks": counts,
+                    # The geometry this baseline was measured at, recorded for the same
+                    # reason a restored row records it: a baseline at native size next to a
+                    # restoration at 640 compares two things, not one.
+                    "working_size": int(getattr(cfg.stage3, "working_size", 0)),
+                    "network_input_imgsz": int(cfg.baseline.imgsz),
+                    "frames_downscaled": int(counts.get("frames_downscaled", 0)),
+                    # The other half of the count, as a restored row reports it: frames already
+                    # at or below the working size and left untouched. Without it Stage 4's
+                    # geometry summary reported zero for every baseline row.
+                    "frames_kept_at_size": int(len(records))
+                    - int(counts.get("frames_downscaled", 0)),
+                    "largest_source_area_px": int(counts.get("largest_source_area_px", 0)),
+                    "cache": str(baseline_cache_dir(cfg, spec, preprocess)),
+                    "map50": float(result.map50),
+                    "map50_ci": [float(result.map50_low), float(result.map50_high)],
+                    "map50_95": float(result.map50_95),
+                }
+                stored = _stored_baseline_frame(cfg, spec.name, label)
+                if stored is None:
+                    entry["comparison"] = {
+                        "matched": None,
+                        "note": "no Stage 1 run under outputs/runs holds this row, so there was nothing to compare against",
+                    }
+                    logger.warning(
+                        "no Stage 1 row for %s on %s to compare the reproduction against",
+                        label,
+                        spec.name,
+                    )
+                elif subset:
+                    entry["comparison"] = {
+                        "matched": None,
+                        "note": "--limit measured a subset, so the numbers are not the split's and were not compared",
+                    }
+                else:
+                    comparison = compare_baseline_rows(
+                        frame, stored, exact=bool(args.exact_baseline_check)
+                    )
+                    entry["comparison"] = comparison
+                    largest_column, largest_value = next(
+                        iter(comparison["largest"].items()), ("", 0.0)
+                    )
+                    if comparison["within_tolerance"]:
+                        logger.info(
+                            "baseline row %s on %s agrees with Stage 1 %s: %d value(s) compared, "
+                            "largest difference %.4f on %s%s",
+                            label,
+                            spec.name,
+                            "exactly" if comparison["matched"] else "within tolerance",
+                            comparison["compared"],
+                            largest_value,
+                            largest_column,
+                            "" if comparison["matched"] else
+                            " (the stack is not bit-identical to the one that measured Stage 1)",
+                        )
+                    else:
+                        detail = "; ".join(
+                            f"{item['level']}/{item['class']} {item['column']}: Stage 1 "
+                            f"{item['stored']:.6f}, recomputed {item['recomputed']:.6f}, "
+                            f"difference {item['difference']:.6f} (limit {item['limit']})"
+                            for item in comparison["failures"][:5]
+                        ) or f"rows missing from one side: {comparison['missing'][:4]}"
+                        # The likeliest cause is now geometry, not labels: this row was measured
+                        # at stage3.working_size and the Stage 1 row was measured at native size,
+                        # so the frames themselves differ. Saying "check the labels" would send a
+                        # reader after the wrong thing for an hour.
+                        working = int(getattr(cfg.stage3, "working_size", 0))
+                        geometry_note = (
+                            f" Check geometry first: this row was measured with frames downscaled "
+                            f"to a long side of at most {working} px "
+                            f"({entry.get('frames_downscaled', 0)} frame(s) resized), while the "
+                            "Stage 1 row it is compared with was measured at native frame size. The "
+                            "two rows are then not the same pictures at the same scale, and the "
+                            "difference between them is a difference of geometry as well as of "
+                            "preprocessing. Compare against a row measured at the same working "
+                            "size, or pass --allow-baseline-mismatch knowing which difference you "
+                            "are accepting. If the sizes do agree, check that this session holds "
+                            "the same labels and the same detector weights as the Stage 1 run."
+                            if working
+                            else ""
+                        )
+                        message = (
+                            f"the recomputed {label} row on {spec.name} is outside the tolerance of the "
+                            f"Stage 1 row ({len(comparison['failures'])} of {comparison['compared']} values). "
+                            f"{detail}.{geometry_note}"
+                        )
+                        if args.allow_baseline_mismatch:
+                            logger.warning("%s", message)
+                        else:
+                            logger.error("%s", message)
+                            write_json(context.run_dir / "baseline_reproduction.json", baseline_reproduction)
+                            finish_run(context, {"error": "baseline reproduction mismatch"}, ok=False)
+                            return 1
+                # The baseline row carries the geometry it was measured at into the CSV that
+                # Stage 4 reads, so the guard can compare it with a restored row's. Stamped
+                # here, after `entry` exists: it was one line above the dict that defines it,
+                # which raised on the first baseline row of every run.
+                frame = with_geometry(result_frame(result), entry)
+                baseline_reproduction[f"{spec.name}|{label}"] = entry
+                frame.to_csv(
+                    context.run_dir / f"baseline_reproduction_{spec.name}_{preprocess.name}.csv",
+                    index=False,
+                )
+        write_json(context.run_dir / "baseline_reproduction.json", baseline_reproduction)
+        # One row per baseline arm, in the summary layout Stage 4 reads, and carrying the
+        # geometry it was measured at: the field list below used to be nine keys wide with none
+        # of the geometry columns, so Stage 4 read this file as a table of rows measured at 0 px
+        # and refused the run for mixing geometries the file never had.
+        pd.DataFrame(
+            [
+                {
+                    "detector": entry["detector"],
+                    "preprocessing": entry["preprocessing"],
+                    "map50": entry["map50"],
+                    "map50_low": entry["map50_ci"][0],
+                    "map50_high": entry["map50_ci"][1],
+                    # The second metric, for the same reason: the seed-level fallback reads this
+                    # column, and a file without it gave that path a NaN instead of a number.
+                    "map50_95": entry["map50_95"],
+                    "images": entry["images"],
+                    "matches_stage1": (entry.get("comparison") or {}).get("matched"),
+                    "within_tolerance": (entry.get("comparison") or {}).get("within_tolerance"),
+                    "max_difference": (entry.get("comparison") or {}).get("max_difference"),
+                    # The same numbers the row's own CSV carries, from the same entry.
+                    **{column: entry.get(column) for column in GEOMETRY_COLUMNS},
+                }
+                for entry in baseline_reproduction.values()
+            ]
+        ).to_csv(context.run_dir / "baseline_reproduction.csv", index=False)
+
+    if args.baseline_only:
+        missing = [key for key in baseline_reproduction if not baseline_reproduction[key]["images"]]
+        logger.info(
+            "baseline per-image pass finished: %d row(s) in %s",
+            len(baseline_reproduction),
+            ", ".join(sorted(baseline_reproduction)) or "none",
+        )
+        for key, entry in sorted(baseline_reproduction.items()):
+            logger.info("  %s: %d images, cache %s", key, entry["images"], entry["cache"])
+        finish_run(
+            context,
+            {
+                "stage": "stage3",
+                "baseline_only": True,
+                "rows": baseline_reproduction,
+                "incomplete": missing,
+            },
+            ok=not missing,
+        )
+        return 0 if not missing else 1
+
+    baseline_rows = [] if args.no_baseline else read_baseline_rows(
+        cfg.outputs.runs_root, [row["model"] for row in rows]
+    )
+    if not baseline_rows:
+        logger.warning(
+            "no Stage 1 baseline run found under %s, so the table carries the restoration "
+            "rows only. Run scripts/run_baseline.py, or pass --no-baseline to silence this.",
+            cfg.outputs.runs_root,
+        )
+    table = aggregate_table(rows, baseline_rows)
+
+    # The row files are already in the baseline table's columns, so the run's
+    # results.csv is their concatenation and needs no second formatter.
+    combined = pd.concat([pd.read_csv(path) for path in row_csvs if path.is_file()], ignore_index=True)
+    results_csv = context.run_dir / "results.csv"
+    combined.to_csv(results_csv, index=False)
+    strata_present = [pd.read_csv(path) for path in strata_csvs if path.is_file()]
+    strata_csv = context.run_dir / "results_strata.csv"
+    if strata_present:
+        pd.concat(strata_present, ignore_index=True).to_csv(strata_csv, index=False)
+
+    entries: list[dict[str, Any]] = []
+    for position, row in enumerate(rows):
+        cache = row_csvs[position].parent
+        entries.append(
+            {
+                "detector": row["model"],
+                "preprocessing": row["preprocessing"],
+                "family": row.get("family"),
+                "seed": row.get("seed"),
+                "images": int(row.get("images", 0)),
+                "cache": str(cache),
+                "kind": "restoration",
+            }
+        )
+    for entry in baseline_reproduction.values():
+        entries.append(
+            {
+                "detector": entry["detector"],
+                "preprocessing": entry["preprocessing"],
+                "family": None,
+                "seed": None,
+                "images": int(entry["images"]),
+                "cache": entry["cache"],
+                "kind": "baseline",
+            }
+        )
+    if entries:
+        write_json(context.run_dir / "per_image.json", per_image_index(entries))
+
+    write_text(context.run_dir / "stage3_table.md", table_markdown(table))
+    write_json(context.run_dir / "stage3.json", table)
+    pd.DataFrame(
+        [
+            {
+                "detector": entry["model"],
+                "family": entry["family"],
+                "seeds": ",".join(str(seed) for seed in entry["seeds"]),
+                "map50_mean": entry["map50"]["mean"],
+                "map50_std": entry["map50"]["std"],
+                "map50_95_mean": entry["map50_95"]["mean"],
+                "map50_95_std": entry["map50_95"]["std"],
+                "restore_ms": entry["restore_ms"]["mean"],
+                "images": entry["images"],
+                "subset": entry["subset"],
+            }
+            for entry in table["families"]
+        ]
+    ).to_csv(context.run_dir / "stage3_table.csv", index=False)
+
+    logger.info("=" * 78)
+    for line in table_markdown(table).splitlines():
+        if line.startswith("|") or line.startswith("#"):
+            logger.info("%s", line)
+    logger.info("=" * 78)
+    logger.info("table and figures written to %s", context.run_dir)
+    finish_run(
+        context,
+        {
+            "rows": len(rows),
+            "detectors": sorted({row["model"] for row in rows}),
+            "families": sorted({row["family"] for row in rows}),
+            "subset": subset,
+            "baseline_reproduction": {
+                key: {
+                    "map50": entry["map50"],
+                    "matches_stage1": (entry.get("comparison") or {}).get("matched"),
+                }
+                for key, entry in baseline_reproduction.items()
+            },
+            "per_image_rows": len(entries),
+        },
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

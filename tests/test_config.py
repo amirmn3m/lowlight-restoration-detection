@@ -1,0 +1,109 @@
+"""Configuration loading: validation, overrides, path resolution, run directories."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+import yaml
+
+from src.config import ConfigError, load_config
+from src.logging_utils import create_run_dir
+
+CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml"
+
+
+def test_stage1_loads_and_resolves_paths(tmp_path: Path) -> None:
+    cfg = load_config(CONFIG_PATH, [f"paths.data_root={tmp_path}"])
+    assert cfg.stage == "stage1"
+    assert cfg.paths.data_root == tmp_path.resolve()
+    assert cfg.paths.exdark_raw == (tmp_path / "raw" / "exdark").resolve()
+    assert cfg.paths.exdark_yolo == (tmp_path / "processed" / "exdark_yolo").resolve()
+    assert cfg.paths.exdark_coco == (tmp_path / "processed" / "exdark_yolo_coco80").resolve()
+    assert cfg.paths.lol_root == (tmp_path / "raw" / "lol" / "lol_dataset").resolve()
+
+
+def test_dataset_vocabulary_is_consistent() -> None:
+    cfg = load_config(CONFIG_PATH)
+    assert len(cfg.data.classes) == 12
+    assert cfg.data.classes[9] == "motorbike"
+    assert list(cfg.data.coco_class_map) == list(cfg.data.classes)
+    assert cfg.data.coco_class_map["table"] == "dining table"
+    assert [model.name for model in cfg.baseline.models] == ["yolo26s", "yolo11s"]
+    assert cfg.baseline.models[0].role == "primary"
+
+
+def test_unknown_nested_key_is_rejected() -> None:
+    with pytest.raises(ConfigError, match="unknown key"):
+        load_config(CONFIG_PATH, ["baseline.typo=1"])
+
+
+def test_unknown_top_level_key_is_rejected() -> None:
+    with pytest.raises(ConfigError, match="unknown top-level"):
+        load_config(CONFIG_PATH, ["nonsense=1"])
+
+
+def test_wrong_type_is_rejected() -> None:
+    with pytest.raises(ConfigError, match="expected an integer"):
+        load_config(CONFIG_PATH, ["seed=not-a-number"])
+
+
+def test_bad_enum_is_rejected() -> None:
+    with pytest.raises(ConfigError, match="image_mode"):
+        load_config(CONFIG_PATH, ["conversion.image_mode=magic-link"])
+
+
+def test_missing_file_is_reported(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="config file not found"):
+        load_config(tmp_path / "nope.yaml")
+
+
+def test_later_override_wins() -> None:
+    cfg = load_config(CONFIG_PATH, ["seed=1", "seed=7"])
+    assert cfg.seed == 7
+
+
+def test_snapshot_is_yaml_serialisable(tmp_path: Path) -> None:
+    cfg = load_config(CONFIG_PATH, [f"paths.data_root={tmp_path}"])
+    snapshot = cfg.to_dict()
+    text = yaml.safe_dump(snapshot, sort_keys=False)
+    assert str(tmp_path) in text
+    assert snapshot["data"]["classes"][0] == "bicycle"
+    assert snapshot["baseline"]["models"][0]["weights"] == "yolo26s.pt"
+
+
+def test_run_directories_never_collide(tmp_path: Path) -> None:
+    when = datetime(2026, 12, 11, 9, 30, 0)
+    first = create_run_dir(tmp_path / "runs", "baseline", when=when)
+    second = create_run_dir(tmp_path / "runs", "baseline", when=when)
+    assert first != second
+    assert first.is_dir() and second.is_dir()
+    assert second.name.endswith("-01")
+
+
+def test_every_run_records_provenance(tmp_path: Path) -> None:
+    """start_run must leave git.json, pip-freeze.txt and the record in metadata."""
+    import json
+
+    from src.cli import finish_run, start_run
+
+    cfg = load_config(
+        CONFIG_PATH,
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}"],
+    )
+    context = start_run(cfg, "provenance_test")
+    for name in ("git.json", "pip-freeze.txt", "run.log", "config.yaml", "config.source.yaml"):
+        assert (context.run_dir / name).is_file(), name
+    finish_run(context, {"ok": True})
+    metadata = json.loads((context.run_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert metadata["provenance"]["pip_freeze"] == "pip-freeze.txt"
+    assert metadata["ok"] is True
+
+
+def test_a_working_size_below_the_detector_imgsz_is_refused_with_the_reason() -> None:
+    """Downscaling below imgsz would be undone by the detector's own scaleup."""
+    from src.config import ConfigError, load_config
+
+    with pytest.raises(ConfigError, match="upscaled straight back"):
+        load_config("configs/stage3.yaml", ["stage3.working_size=320"])

@@ -1,0 +1,263 @@
+"""End-to-end smoke test: convert, data card, COCO space, baseline, outputs.
+
+The last test loads a real detector and needs Ultralytics plus the published
+weights (about 20 MB on first use). It is marked ``slow`` and skips with a clear
+reason when the weights cannot be fetched, so the rest of the suite still runs
+offline.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from src.config import Config
+from src.data.exdark_to_yolo import build_coco_space_dataset, convert_exdark_to_yolo, write_visual_samples
+from src.datacard import build_exdark_data_card
+from src.logging_utils import get_logger
+
+LOGGER = get_logger("tests.smoke")
+
+
+def test_pipeline_end_to_end_without_a_detector(smoke_config: Config, tmp_path: Path) -> None:
+    """Ten-plus images through conversion, the data card and the COCO remap."""
+    report = convert_exdark_to_yolo(smoke_config, LOGGER)
+    assert report["images_per_split"] == {"train": 2, "val": 2, "test": 12}
+    assert report["boxes_per_split"] == {"train": 2, "val": 2, "test": 12}
+
+    samples = write_visual_samples(smoke_config, LOGGER, tmp_path / "samples", count=3)
+    assert len(samples) == 3
+
+    card = build_exdark_data_card(
+        smoke_config.paths.exdark_yolo,
+        tmp_path / "card",
+        class_names=smoke_config.data.classes,
+        sample_size=0,
+        brightness_bins=10,
+        seed=0,
+        logger=LOGGER,
+    )
+    assert card.csv_paths["per_class"].is_file()
+    assert card.csv_paths["brightness_histogram"].is_file()
+    assert card.figure_paths and all(path.is_file() for path in card.figure_paths)
+    assert card.summary["measured_images"] == 16
+
+    per_class = pd.read_csv(card.csv_paths["per_class"])
+    assert per_class["boxes"].sum() == 16
+    assert per_class["class_name"].nunique() == 12
+
+    coco_report = build_coco_space_dataset(smoke_config, LOGGER)
+    assert coco_report["total_instances"] == {"train": 2, "val": 2, "test": 12}
+    assert coco_report["label_space"] == "COCO-80"
+
+    coco_yaml = Path(coco_report["data_yaml"])
+    assert coco_yaml.is_file()
+    assert "dining table" in coco_yaml.read_text(encoding="utf-8")
+
+
+@pytest.mark.slow
+def test_baseline_smoke_run_over_twelve_images(smoke_config: Config, tmp_path: Path) -> None:
+    """The whole Stage 1 pipeline including a real frozen detector.
+
+    ``cross_check=False``: these images are 64x48 noise, so the detector matches
+    nothing, both evaluators score zero and the comparison would be vacuous. The
+    cross-check has its own test over real images below, which is the only place
+    it can be checked honestly.
+    """
+    pytest.importorskip("ultralytics")
+    from src.evaluate import evaluate_baseline
+
+    convert_exdark_to_yolo(smoke_config, LOGGER)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    try:
+        payload = evaluate_baseline(
+            smoke_config,
+            LOGGER,
+            run_dir,
+            models=["yolo26s"],
+            device="cpu",
+            cross_check=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - offline machines skip instead of failing
+        message = str(exc).lower()
+        if "download" in message or "connection" in message or "offline" in message:
+            pytest.skip(f"pretrained weights are not available offline: {exc}")
+        raise
+
+    assert payload["protocol"].startswith("A:")
+    assert payload["dataset"]["instances"] == 12
+    assert len(payload["dataset"]["instances_per_class"]) == 12
+
+    model = payload["models"][0]
+    assert len(model["per_class"]) == 12
+    assert 0.0 <= model["map50"] <= 1.0
+    assert 0.0 <= model["map50_95"] <= 1.0
+    assert model["map50_95"] <= model["map50"] + 1e-9
+    assert model["speed"]["inference"] > 0
+
+    for name in ("results.csv", "results.json", "summary.md"):
+        assert (run_dir / name).is_file(), name
+    assert (run_dir / "figures" / "fig_ap50_per_class.png").is_file()
+
+    frame = pd.read_csv(run_dir / "results.csv")
+    assert set(frame["class"]) == set(smoke_config.data.classes) | {"ALL"}
+    overall = frame[frame["class"] == "ALL"].iloc[0]
+    # The CSV gives every row the same metric columns; the JSON keeps the
+    # model-level names used in the thesis tables.
+    assert overall["level"] == "overall"
+    assert overall["ap50"] == pytest.approx(model["map50"], abs=1e-4)
+    assert overall["ap50_95"] == pytest.approx(model["map50_95"], abs=1e-4)
+
+    stored = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+    assert stored["settings"]["conf"] == smoke_config.baseline.conf
+    assert stored["environment"]["gpu"]["available"] in (True, False)
+
+
+def test_summary_tables_cover_every_model(smoke_config: Config) -> None:
+    """The per-bin tables used to keep only the first model and drop the second."""
+    from src.evaluate import ClassResult, VariantResult, _markdown_summary
+
+    def variant(model: str, value: float) -> VariantResult:
+        classes = [
+            ClassResult(exdark_class=name, coco_class=name, coco_id=index + 1, instances=10,
+                        ap50=value, ap50_95=value - 0.1)
+            for index, name in enumerate(smoke_config.data.classes)
+        ]
+        strata = {
+            kind: [
+                {"bin": 0, "lower": 0.0, "upper": 0.1, "objects": 5, "classes_present": 2, "map50": value, "map50_95": value},
+                {"bin": 1, "lower": 0.1, "upper": 1.0, "objects": 5, "classes_present": 2, "map50": value, "map50_95": value},
+            ]
+            for kind in ("brightness", "size")
+        }
+        return VariantResult(
+            model=model, role="primary", weights="w.pt", preprocessing="none", parameters=1,
+            gflops=1.0, images=10, instances=20, map50=value, map50_95=value - 0.1,
+            classes=classes, strata=strata,
+        )
+
+    text = _markdown_summary(
+        [variant("yolo26s", 0.8), variant("yolo11s", 0.6)],
+        smoke_config,
+        {name: 10 for name in smoke_config.data.classes},
+        {"iterations": 10, "confidence": 0.95, "seed": 1, "unit": "image"},
+    )
+    assert "By image brightness - yolo26s" in text
+    assert "By image brightness - yolo11s" in text
+    assert "By relative object size - yolo11s" in text
+
+
+@pytest.mark.slow
+def test_cross_check_on_real_images_agrees_and_is_not_vacuous(
+    real_exdark_config: Config, tmp_path: Path
+) -> None:
+    """The cross-check over real ExDark images: it must agree, and it must have something to compare.
+
+    Two assertions carry the weight. ``map50 > 0`` says the fixture produced
+    detections that match, so the comparison is not zero against zero. And the
+    metric check, which re-scores this run's own detections with Ultralytics'
+    matcher and AP code, has to agree to within 1e-4. On a real run this pair of
+    numbers disagreed by 0.024 because the validator scores every class hypothesis
+    of a box while the predictor scores only the best one; the settings block now
+    records which convention was used, and the patch is asserted here so removing
+    it fails the suite instead of a run.
+    """
+    pytest.importorskip("ultralytics")
+    from src.evaluate import evaluate_baseline
+
+    convert_exdark_to_yolo(real_exdark_config, LOGGER)
+    run_dir = tmp_path / "real_run"
+    run_dir.mkdir()
+
+    try:
+        payload = evaluate_baseline(
+            real_exdark_config,
+            LOGGER,
+            run_dir,
+            models=["yolo26s"],
+            variants=["none"],
+            device="cpu",
+        )
+    except Exception as exc:  # noqa: BLE001 - offline machines skip instead of failing
+        message = str(exc).lower()
+        if "download" in message or "connection" in message or "offline" in message:
+            pytest.skip(f"pretrained weights are not available offline: {exc}")
+        raise
+
+    model = payload["models"][0]
+    check = model["cross_check"]
+    assert check is not None
+    assert model["map50"] > 0.0, "the fixture must produce matching detections or the check proves nothing"
+
+    # The metric itself, compared on this run's own detections. This is the verdict.
+    assert check["metric_check"]["difference"] < 1e-4
+    assert check["metric_check"]["within_tolerance"] is True
+    assert check["metric_check"]["map50"] == pytest.approx(model["map50"], abs=1e-4)
+
+    # The end-to-end pass runs the same NMS convention, and says so.
+    assert check["settings"]["nms_patched"] is True
+    assert check["settings"]["multi_label_ultralytics"] is False
+    assert check["settings"]["multi_label_predict"] is False
+    # Only the hard failure threshold is asserted here. Twelve images carry one or two
+    # objects per class, so one object found or missed by the two pipelines' different
+    # image transforms moves mAP by several thousandths; the tolerance verdict belongs
+    # to the metric check above, which has no such noise. On the full 2,563-image split
+    # the same end-to-end comparison lands within 1e-4 of the metric check.
+    assert check["difference"] < 0.10
+
+    # Enough of a per-class record to localise a future disagreement.
+    assert len(check["ultralytics_per_class"]) == 12
+    assert set(check["per_class_difference"]) == set(real_exdark_config.data.classes)
+    stored = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+    assert stored["models"][0]["cross_check"]["metric_check"]["difference"] < 1e-4
+
+
+def test_summary_states_the_cross_check_convention(smoke_config: Config) -> None:
+    """summary.md has to carry the multi-label caveat and this run's own cross-check numbers.
+
+    A reader of the report sees a passing cross-check. Without the convention written
+    beside it, that reads as clean agreement with a stock ``model.val``, which scores
+    every class hypothesis of a box and reads about 0.024 mAP@0.5 higher on ExDark.
+    This test keeps the caveat, and the numbers it qualifies, in the generated text.
+    """
+    from src.evaluate import ClassResult, VariantResult, _markdown_summary
+
+    classes = [
+        ClassResult(exdark_class=name, coco_class=name, coco_id=index + 1, instances=10, ap50=0.65, ap50_95=0.35)
+        for index, name in enumerate(smoke_config.data.classes)
+    ]
+    check = {
+        "own_map50": 0.65089,
+        "ultralytics_map50": 0.65084,
+        "difference": 5e-05,
+        "metric_check": {"map50": 0.65089, "difference": 0.0, "within_tolerance": True},
+        "settings": {},
+    }
+    checked = VariantResult(
+        model="yolo26s", role="primary", weights="w.pt", preprocessing="none", parameters=1,
+        gflops=1.0, images=2563, instances=7117, map50=0.65089, map50_95=0.35846,
+        classes=classes, strata={}, cross_check=check,
+    )
+    plain = VariantResult(
+        model="yolo26s", role="primary", weights="w.pt", preprocessing="gamma(0.6)", parameters=1,
+        gflops=1.0, images=2563, instances=7117, map50=0.62876, map50_95=0.34586,
+        classes=classes, strata={},
+    )
+
+    text = _markdown_summary(
+        [checked, plain],
+        smoke_config,
+        {name: 10 for name in smoke_config.data.classes},
+        {"iterations": 10, "confidence": 0.95, "seed": 1, "unit": "image"},
+    )
+
+    assert "multi-label" in text
+    assert "single-label convention model.predict uses" in text
+    assert "own mAP@0.5 0.6509" in text and "difference 0.00000" in text
+    # One line for the model that was cross-checked, none for the variants that were not.
+    assert text.count("own mAP@0.5") == 1

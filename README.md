@@ -1,1 +1,920 @@
-# lowlight-restoration-detection
+# Restoration before detection - Stage 1
+
+Python project for the MSc thesis *"Restoration before detection: a controlled comparison of autoencoder, VAE and GAN as a step before object detection in low-light images"*.
+
+**Stage 1 builds the ground the rest of the thesis stands on:** the two datasets, the verified ExDark labels in YOLO format, the descriptive statistics, and the frozen-detector baseline that every later enhancement will be compared against. Nothing is trained in Stage 1, and every number this stage produces comes from a run that is reproducible from the config file.
+
+| What | Where it comes from | Status |
+| --- | --- | --- |
+| LOL (500 pairs: 485 train / 15 test) | Hugging Face `geekyrakshit/LoL-Dataset` | downloaded, verified |
+| ExDark (7,363 images, 23,710 boxes, official 3,000 / 1,800 / 2,563 split) | boxes from the authors' own `ExDark_Annno` release, images from Hugging Face `fuhao7i/ExDark`, split list from the ExDark repository | downloaded, verified, converted to YOLO |
+| Baseline: frozen YOLO26s (primary) and YOLO11s (reference) on raw ExDark | published COCO weights, no training | implemented |
+| Data card: per-class counts, brightness, image sizes | computed from the converted dataset | implemented |
+| Dataset browser and statistics GUI | Streamlit | implemented |
+| Stage 2: the three restoration families (AE, VAE, GAN) on one backbone | LOL pairs (485 train / 15 test), 256 px crops | trained by `scripts/train_restoration.py`; resumable, CPU dry run included |
+| Stage 3: the frozen detector on the restored ExDark test split | each Stage 2 checkpoint, Stage 1 protocol, one row per checkpoint | `scripts/run_stage3.py`; chunked and resumable, one row or the whole grid |
+| Stage 4/5: paired tests, Holm correction, effect sizes, transfer coefficient | the per-image detections Stage 3 caches, one pair per image | `scripts/run_stats.py`; `RUN_STAGE4.md` |
+
+`docs/PAPER_NOTES.md` is the prose a reader of the thesis needs: the protocol against the published conventions, the limitations stated plainly, and how to read each number. `DEFECTS.md` is the ledger of the faults found while building this project, each with the gate that now prevents it from coming back. Read it before changing anything. Mixed precision is off in every training config: on a T4 it cost the run its stability and bought no measurable time, and `DEFECTS.md` and `RUN_STAGE2.md` carry the numbers.
+
+---
+
+## 0. Get the code and run it once
+
+**What this is.** The code, configs and notebooks behind the thesis. Stage 1 builds the two
+datasets, the verified labels, the descriptive statistics and the frozen-detector baseline;
+Stages 2 to 4 train the three restoration families, measure the detector on their output, and
+run the paired statistics. Every number in the thesis comes from a run of one of the scripts
+here, and every run records the commit that produced it.
+
+**Clone it.** The repository is private, so sign in to an account that has access first:
+
+```bash
+git clone https://github.com/amirmn3m/lowlight-restoration-detection.git
+cd lowlight-restoration-detection
+```
+
+**Run it.** One command runs the whole grid, in order, and is safe to run again after a crash:
+
+```bash
+python run_grid.py
+```
+
+It runs the six steps as subprocesses of this project's own scripts, so the commands are exactly
+the ones section 3 lists: the data (download when absent, verify, convert the labels), a
+one-step VRAM probe per family, training ae, vae and gan at seed 0 for 100 epochs each with
+resume, `eval15` once per trained model, the frozen detector on the raw, gamma, CLAHE and
+restored frames, and finally the paired statistics. It stops before training if the recipe in
+`configs/stage2_strong_stable.yaml` is not the approved one.
+
+Two things it will not do quietly. It refuses to run on the CPU: `--device cuda` is the
+default, and a machine without a visible GPU stops at the first check with what to do about it,
+because a grid on the CPU takes about a day instead of a few hours. And it probes VRAM with one
+training step per family before an hour is spent, so a batch size that does not fit in the card
+is reported before training starts, not during it. `--allow-cpu` is there for a deliberate CPU
+run, and `--smoke` proves the whole plumbing on a synthetic tree in about a minute.
+
+**The test suite** needs no data, no GPU and no download, and takes about two minutes:
+
+```bash
+python -m pytest -q
+```
+
+**The steps by hand**, if you would rather see the parts (section 3 has the details):
+
+```bash
+python scripts/download_data.py      # about 1.9 GB, resumable
+python scripts/verify_data.py
+python scripts/convert_labels.py
+python scripts/run_baseline.py
+```
+
+**What it fetches, and from where.** All of it lands in `data/`, which git ignores, and none of
+it is in the repository (both datasets carry research-only terms):
+
+| What | Where from |
+| --- | --- |
+| LOL, 500 pairs (485 train / 15 test) | Hugging Face `geekyrakshit/LoL-Dataset` |
+| ExDark images, 7,363 frames | Hugging Face `fuhao7i/ExDark` |
+| ExDark boxes, 23,710 | the authors' own `ExDark_Annno` release |
+| Detector weights, YOLO26s and YOLO11s | the published COCO weights, fetched by `ultralytics` on first use |
+
+`scripts/download_data.py` is the only thing that fetches data, and `scripts/verify_data.py`
+checks it against the published totals and the official split before anything uses it.
+
+**The frozen snapshot.** The first commit on `main` is the frozen Stage 1-4 tree (134 files),
+tagged `frozen-stage1-2026-12-14`. To run exactly what the thesis numbers were produced with:
+
+```bash
+git checkout frozen-stage1-2026-12-14
+```
+
+Nothing in the code names a path outside the checkout: the project root is found from the file
+that is running (`Path(__file__).resolve().parents[1]`), and every data and output path is
+resolved from `configs/base.yaml`'s `paths.data_root` and `outputs.root`, which are relative.
+
+---
+
+## 1. Prerequisites
+
+* Windows 11 (developed and tested against it; the code also runs on Linux, on a free Colab T4 - section 13, and on a free Kaggle GPU - section 14)
+* Python 3.11 (64-bit) - `python --version` must say 3.11.x
+* An NVIDIA GPU with a recent driver. The project targets the RTX 3060 Laptop (6 GB VRAM); `nvidia-smi` must work in a terminal
+* About 6 GB of free disk: ~1.5 GB ExDark images, ~350 MB LOL, plus outputs. The converted datasets are hard links to the downloaded images (`conversion.image_mode: hardlink`), so they cost a few megabytes of labels, not a second copy; set it to `copy` and you need about 2 GB more
+* Internet access for the first download and for the pretrained detector weights
+
+Everything is pinned in `requirements.txt`, and in `requirements-colab.txt` for Colab and Kaggle (the same file: both platforms ship their own torch, so it is left out there).
+
+## 2. One-time setup
+
+Run these from the project root in PowerShell.
+
+```powershell
+# 1. virtual environment
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+
+# 2. PyTorch with CUDA - install this BEFORE the rest, from the CUDA index.
+#    The Windows wheel on PyPI is CPU-only and would silently make every run
+#    unusably slow.
+pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
+
+# 3. everything else
+pip install -r requirements.txt
+```
+
+If PowerShell refuses to activate the environment, run once:
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+**Check the GPU before anything else:**
+
+```powershell
+python scripts/check_gpu.py
+```
+
+It prints the torch version, the CUDA version, the GPU name and its VRAM, and exits with status 1 if PyTorch cannot see a GPU. Fix that before running the pipeline: every script defaults to `cuda` and refuses to fall back to the CPU silently.
+
+## 3. Running the pipeline
+
+Each stage is one command, and each command writes a fresh directory under `outputs/runs/`.
+
+```powershell
+# 1. download LOL and ExDark (~2 GB, resumable). ExDark also fetches the authors'
+#    ExDark_Annno annotation archive (~5 MB) and uses it for the boxes
+python scripts/download_data.py
+
+# 2. check the download against the published ExDark totals and the official split
+python scripts/verify_data.py
+
+# 2b. hash every downloaded image once, so any run can name the exact files it used
+#     (the notebooks run this right after the conversion step; the order does not
+#     matter, it hashes the raw images and conversion does not touch them)
+python scripts/make_manifest.py
+
+# 3. convert ExDark annotations to YOLO labels + draw checkable samples
+python scripts/convert_labels.py
+
+# 4. descriptive statistics: per-class counts, brightness, image sizes
+python scripts/make_data_card.py
+
+# 5. the baseline: frozen YOLO26s and YOLO11s on the raw ExDark test split,
+#    every preprocessing variant, with intervals, strata and figures
+python scripts/run_baseline.py
+
+# 6. latency and throughput per model, on GPU and on CPU
+python scripts/benchmark_latency.py
+
+# 7. the side-by-side detection grid: raw versus preprocessed, boxes drawn
+python scripts/make_detection_grid.py
+
+# the GUI
+streamlit run app/streamlit_app.py
+```
+
+Stage 2 is its own command, and it needs the data from steps 1-3:
+
+```powershell
+# 0. write the 440 / 45 split of the 485 training pairs (already committed; --check verifies it)
+python scripts/make_lol_split.py --check
+
+# 1. prove the training code works on this machine before spending a GPU-night on it
+python scripts/dry_run_stage2.py
+
+# 2. train the families the config lists (ae, vae, gan x seeds 0, 1, 2)
+python scripts/train_restoration.py
+
+# 3. or one family and one seed, which is what a first real look costs
+python scripts/train_restoration.py --family ae --seed 0
+
+# 4. continue a run a Colab or Kaggle session cut short
+python scripts/train_restoration.py --family ae --seed 0 --resume outputs/runs/<run>/last.pt
+
+# 5. the test number: eval15, scored once per trained model, never during training
+python scripts/evaluate_stage2.py
+
+# Stage 3: the detector on frames restored by a trained checkpoint. One row per
+# checkpoint; point it at every run to build the whole grid. Chunked and resumable.
+python scripts/run_stage3.py
+python scripts/run_stage3.py --checkpoints outputs/runs/<stamp>_stage2-ae
+
+# the Stage 3 figure: the same scenes raw, restored and with boxes
+python scripts/make_stage3_grid.py
+
+# the VAE ablation the config lists but does not run
+python scripts/train_restoration.py --family vae --beta-kl 0.0001
+```
+
+Useful flags:
+
+| Flag | Where | What it does |
+| --- | --- | --- |
+| `--dataset exdark` / `lol` | `download_data.py` | download only one dataset |
+| `--force` | `download_data.py`, `convert_labels.py` | redo work that already exists |
+| `--no-official-totals` | `verify_data.py` | skip the published-count comparison (only for a deliberate subset) |
+| `--limit 200` | `make_data_card.py` | measure 200 images per split instead of all |
+| `--models yolo26s` | `run_baseline.py` | evaluate a subset of the configured detectors |
+| `--variants none gamma` | `run_baseline.py` | evaluate a subset of the preprocessing variants |
+| `--no-cross-check` | `run_baseline.py` | skip the Ultralytics comparison pass (faster) |
+| `--force-dataset` | `run_baseline.py` | rebuild the COCO-space dataset before evaluating |
+| `--verify` | `make_manifest.py` | check the data against an existing manifest |
+| `--scenes 6` | `make_detection_grid.py` | how many scenes the grid shows |
+| `--device cpu` | `run_baseline.py`, `train_restoration.py` | run without a GPU (slow, correct) |
+| `--family ae` / `--seed 0` | `train_restoration.py` | train a subset of the configured grid |
+| `--epochs 5` | `train_restoration.py` | override the epoch count (a short run, or extending one) |
+| `--resume <run>/last.pt` | `train_restoration.py` | continue a run at the next epoch |
+| `--limit-batches 3` | `train_restoration.py` | stop each epoch after three batches (a smoke run) |
+| `--beta-kl 0.0001` | `train_restoration.py` | the VAE KL ablation, one value at a time |
+| `--checkpoint best` | `evaluate_stage2.py` | score the best-by-validation checkpoint instead of the last |
+| `--no-lpips` | `evaluate_stage2.py` | PSNR and SSIM only |
+| `--override key=value` | every script except `check_gpu.py`, which takes no arguments | change any config value, e.g. `--override paths.data_root=D:/data` |
+
+### What each stage checks
+
+* **`verify_data.py`** compares the download with the published ExDark numbers: 7,363 images, 23,710 boxes, 3,000 / 1,800 / 2,563 images in the train / validation / test split, and the per-class image counts from the dataset README. It also checks that every LOL dark frame has its bright frame, that every listed image exists on disk, that the annotation source is the authors' own release, and that the converted labels still carry every box. With the authors' files present it re-derives all 23,710 boxes from them and compares each with the line that was written, and it compares the two annotation sources image by image so a source that quietly loses boxes is named. A failure exits with status 1; a discrepancy it can account for (one ExDark image whose header says 1920x2560 while the file is 2560x1920) is reported as a warning and the converter normalises that image by its real size.
+* **`convert_labels.py`** writes one YOLO text file per image (normalised `class cx cy w h`), keeps the official split, and drops nothing silently: boxes that stick out of the image are clipped and counted, boxes with no area are counted, and an image with no boxes is kept as a background image and reported.
+* **`run_baseline.py`** scores the frozen detectors exactly as the protocol says: confidence 0.001, one fixed NMS IoU of 0.6, 640 px input, for every model, on every configured preprocessing variant (`none`, `gamma`, `clahe`). ExDark's twelve classes are mapped into COCO label space on the *ground truth* (bicycle, boat, bottle, bus, car, cat, chair, cup, dog, motorcycle, person, dining table), so predictions of the other COCO classes have no ground truth and are ignored instead of being counted as false positives. On top of the mAP it reports a bootstrap confidence interval over images, mAP per brightness bin and per object-size bin, and it cross-checks the unprocessed variant against Ultralytics' own evaluator.
+* **`make_manifest.py`** writes `data/manifest.json` with a SHA-256 and a byte count per image, and `--verify` compares the data on disk against it, reporting missing, changed and extra files.
+
+## 4. What appears in `outputs/`
+
+Every run gets `outputs/runs/<YYYYMMDD-HHMMSS>_<stage>/` and never overwrites an earlier one: a second run in the same second gets a `-01` suffix instead. A baseline run writes the following, in this order. Every script that starts a run (`check_gpu.py` does not) writes the same first six entries and then its own results.
+
+```
+outputs/runs/20261211-093000_baseline/
+  1  run.log                    the full log; opened before anything else is written
+  2  config.yaml                merged, resolved configuration the run actually used
+  3  config.source.yaml         the stage file you pointed at, untouched
+  4  metadata.json              command, seed, requested device, Python/torch/Ultralytics versions,
+                                GPU name and VRAM, and the provenance record; rewritten at
+                                the end with the duration and the outcome
+  5  git.json                   commit, branch, whether the tree was dirty
+  6  pip-freeze.txt             the exact package set of this run
+  7  figures/fig_curves_<model>_<variant>_precision_recall.png              written while
+     figures/fig_curves_<model>_<variant>_f1_confidence.png                 each model and
+     figures/fig_curves_<model>_<variant>_precision_recall_confidence.png   variant is scored
+     figures/fig_confusion_<model>_<variant>_raw.png
+     figures/fig_confusion_<model>_<variant>_normalised.png
+  8  ultralytics/cross_check/   Ultralytics' own run directory for the cross-check pass, kept
+                                because it is where that evaluator writes. Empty unless
+                                Ultralytics' plotting is switched on, which the cross-check
+                                keeps off; the numbers it produced are in results.json
+  9  results.csv                per-class and overall mAP with intervals, latency, parameters
+ 10  results_strata.csv         mAP per brightness bin and per object-size bin
+ 11  figures/fig_map50_by_variant.png        the summary figures, drawn once every model
+     figures/fig_ap50_per_class.png           and variant has been scored
+     figures/fig_map50_by_brightness.png
+     figures/fig_map50_by_size.png
+     figures/fig_pipeline.png
+ 12  summary.md                 markdown tables ready for the thesis
+ 13  results.json               the same, nested, with the class map, environment and cross-check
+```
+
+What the other stages add, each in its own run directory:
+
+| Stage | Files |
+| --- | --- |
+| `verify_data.py` | `verification.json`, every check with its result |
+| `convert_labels.py` | `figures/label_samples/`, a handful of images with the converted boxes drawn on them |
+| `make_data_card.py` | `exdark/` with `data_card_per_class.csv`, `data_card_images.csv`, `data_card_brightness_histogram.csv`, `data_card_lighting.csv`, `data_card_summary.json` and six figures (`fig_brightness_histogram.png`, `fig_class_counts.png`, `fig_image_sizes.png`, `fig_label_distribution.png`, `fig_box_density.png`, `fig_lighting_distribution.png`); `lol/` with `data_card_lol_pairs.csv`, `data_card_lol_summary.json` and `fig_lol_brightness_pairs.png` |
+| `benchmark_latency.py` | `benchmark.csv`, `benchmark.md` (a table that names the hardware), `benchmark.json` and `figures/fig_benchmark.png` |
+| `make_detection_grid.py` | `figures/fig_detection_grid.png` |
+| `make_manifest.py` | writes `data/manifest.json` rather than a run directory of results; with `--verify` it also writes `manifest_check.json` into the run directory |
+
+The figures a baseline run writes:
+
+| File | What it shows |
+| --- | --- |
+| `fig_map50_by_variant.png` | mAP@0.5 per model and preprocessing, with the bootstrap interval as error bars |
+| `fig_ap50_per_class.png` | AP@0.5 per class for the unprocessed variant, with intervals |
+| `fig_map50_by_brightness.png` | mAP@0.5 per brightness bin, per preprocessing, with intervals |
+| `fig_map50_by_size.png` | mAP@0.5 per object-size bin, per preprocessing, with intervals |
+| `fig_curves_<model>_<variant>_precision_recall.png` | precision-recall curve at IoU 0.5, one line per class |
+| `fig_curves_<model>_<variant>_f1_confidence.png` | F1 against confidence |
+| `fig_curves_<model>_<variant>_precision_recall_confidence.png` | precision and recall against confidence |
+| `fig_confusion_<model>_<variant>_raw.png` | confusion matrix in counts, including background |
+| `fig_confusion_<model>_<variant>_normalised.png` | the same, row-normalised |
+| `fig_pipeline.png` | the evaluated pipeline, with the preprocessing branch and the planned Stage 2 restoration drawn as planned |
+
+A Stage 2 run writes its own directory per family and seed:
+
+```
+outputs/runs/20261212-214500_stage2-ae/
+  1  run.log                    the full log
+  2  config.yaml                merged configuration, including the restoration block
+  3  config.source.yaml         the stage file, untouched
+  4  metadata.json              command, seed, device, packages, GPU, provenance
+  5  git.json, pip-freeze.txt   commit and the exact package set
+  6  history.csv                one row per epoch: every loss term, PSNR, SSIM, LPIPS,
+                                the dark-frame baseline, the learning rate, seconds
+  7  history.json               the same, for a script
+  8  last.pt                    the primary checkpoint: generator, EMA, discriminator, both
+                                optimisers, the AMP scaler, the history, the RNG states
+  9  best.pt                    the best-by-validation epoch, kept as a secondary result
+ 10  figures/fig_training_<family>_s<seed>.png   loss, PSNR, SSIM (and LPIPS when measured)
+ 11  figures/fig_samples_<family>_s<seed>.png    low-light / restored / reference frames
+ 12  results.json               primary and secondary metrics, the split and its fingerprint,
+                                the parameter budget, the objective, the KL series, the guard
+                                verdict, the checkpoint paths
+ 13  summary.md                 a short markdown table ready for notes
+```
+
+and `evaluate_stage2.py` writes one more directory, `outputs/runs/<stamp>_stage2-test/`, with
+`test_table.csv`, `test_table.md` and `test_results.json`: the test split scored once per model,
+per family and per seed, with the mean and spread across seeds.
+
+`run_stage3.py` writes the same six entries into `outputs/runs/<stamp>_stage3/`, then
+`stage3_table.md`, `stage3_table.csv`, `results.csv` (every row, in the baseline table's own
+columns), `results_strata.csv` and `stage3.json`. Each row also leaves its own directory beside the
+checkpoint that produced it, `outputs/runs/<stage2-run>/stage3/<detector>__<checkpoint>/`, holding
+`row.json`, that row's `results.csv` and `results_strata.csv`, its figures and the resumable chunk
+cache. Section 6 describes both.
+
+The training figure draws the loss and the three validation numbers on separate panels, because a loss near 0.1, a PSNR in tens of dB and an SSIM in 0..1 would flatten each other on one axis. The PSNR and SSIM panels also draw the dark frame's own score against the reference, which is the number a restorer has to beat: a curve that never crosses it has learned nothing worth reporting. When EMA is on, both the averaged weights (the reported ones) and the weights before averaging are drawn, so a lagging average is visible instead of being hidden. The detection-training figure `plot_training_history` (training-split box/cls/DFL losses and validation mAP, plus the classification head's training-batch top-1) is untouched and still exists for the detector-aware stage that reuses the detector-training block.
+
+### How the baseline is scored
+
+* **Preprocessing variants.** Every configured variant is evaluated for every model, so one run answers whether simply brightening the image already closes the gap. `none` is the untouched ExDark frame and is required; `gamma` applies `out = 255 * (in / 255) ** gamma` through a 256-entry lookup table (gamma < 1 brightens); `clahe` applies contrast-limited adaptive histogram equalisation to the L channel of CIELAB. All three are deterministic and configured in `configs/stage1.yaml` under `evaluation.preprocessing`.
+* **Bootstrap intervals.** mAP is recomputed on `evaluation.bootstrap_iterations` resamples of the test images (with replacement), and the percentile interval is reported at `evaluation.bootstrap_confidence`. The seed is fixed, so the interval is reproducible. Resampling images rather than boxes is what keeps the interval honest about image-level variation.
+* **Strata.** Each annotated object is placed in a brightness bin (mean luminance of its image) and a size bin (`sqrt(box area) / sqrt(image area)`, so it does not depend on resolution). A bin scores only the objects in it: a detection that matched an object in another bin is ignored, the way COCO's area ranges ignore it, and a detection that matched nothing counts as a false positive in the bin its own box falls in. Dropping those unmatched detections instead would leave each bin with nothing but hits and pin its precision at one. Per-bin intervals use `evaluation.strata_bootstrap_iterations` resamples.
+* **Confusion matrix.** Matched class-agnostically at IoU 0.5 and `evaluation.confusion_confidence`, so a car called a truck lands in the car row and the truck column instead of vanishing. The last row and column are background.
+* **Which head ran.** YOLO26 ships an end-to-end, NMS-free head, but the released weights load with `end2end=False`, so the numbers come from the one-to-many head with NMS at IoU 0.6. `results.json` records `head` per model (end2end flag, NMS, input size, confidence, IoU, detection cap) instead of leaving it to be assumed, and the run log prints it.
+* **Cross-check.** On the unprocessed variant the run compares its mAP with Ultralytics' twice, and records both. The **metric check** re-scores this run's own detections with Ultralytics' matcher (`_match_iou`) and AP code (`ap_per_class`): the detections are held fixed, so a difference there is a difference in the metric itself, and this is the check the verdict rests on. The **end-to-end check** runs `model.val` on the same data yaml with its NMS `multi_label` flag pinned to the single-label convention `model.predict` uses, which exercises the labels on disk, the data yaml and the loader without that convention's offset. Each is compared to `evaluation.cross_check_tolerance` and warns above it; a metric difference above 0.10 fails the run. `results.json` records both numbers, the settings behind them (`conf`, `iou`, `max_det`, `imgsz`, both `multi_label` flags, whether the patch was applied), and the per-class AP of both sides, so a later disagreement can be localised to the classes that moved instead of being investigated from scratch.
+
+### Limits of these numbers
+
+Written down so they are not discovered in a viva.
+
+* **Where the boxes come from.** The boxes are the authors' own: `ExDark_Annno`, one text file per image, from the archive the ExDark repository links to and from the Universiti Malaya data repository deposit (DOI `10.22452/RD/JUSQEK`, deposited by Chee Seng Chan). Both copies were downloaded and compared file by file on 2026-12-12 and are byte-identical: 7,363 annotation files, 23,710 boxes. The conversion re-derives every one of those boxes from the authors' file and compares it with the written label, so a lost, moved or relabelled box fails `verify_data.py` instead of surviving into a table.
+* **What the mirror cost, and why it is only a fallback.** The `fuhao7i/ExDark` mirror's boxes are an exact copy of the authors': all 23,703 of its boxes matched an official box with zero pixel difference and no class label differed, but it carries 7 fewer, because its annotation file for `2015_00391` is named `2015_00391.jpg.txt` while the image is `2015_00391.JPG`, the one image in the dataset whose annotation and image extensions differ in case. That image is in the *validation* split, so it changes no Stage 1 number, but a run built from the mirror is short those 7 boxes and `verify_data.py` now says so. `scripts/download_data.py` fetches the archive itself under `annotations_source: auto` or `official` and only warns when it cannot, so the authors' files are the ones on disk; `verify_data.py` prints `exdark.annotation_source` with the folder it read, and `convert_labels.py` writes the same value into its conversion report, so a reader can tell which files a run used without opening the code. The mirror remains the fallback for a machine that cannot reach either archive.
+* **The intervals are percentile bootstrap intervals over images**, 500 resamples, not BCa intervals. They describe how much the number would move if a different sample of test images had been drawn. They do not include any variance from training, because nothing is trained in Stage 1.
+* **Per-bin intervals use 100 resamples** (`evaluation.strata_bootstrap_iterations`), so the error bars on the per-bin charts are coarser than the headline interval. A resample can empty a sparse bin; those resamples are dropped from the interval rather than turning it into NaN, and every bin records how many were dropped (`empty_resamples` in `results_strata.csv`). A bin whose interval is unavailable is hatched in the figure and says so in `summary.md`, rather than showing a bar that looks measured.
+* **The bin edges are a choice.** Brightness is cut at 0.10 and 0.20 with a wide 0.20-1.0 bin, because ExDark is dark by construction. Size is cut at 0.05 and 0.15 of `sqrt(box area) / sqrt(image area)`; on a 640x480 frame those are boxes about 28 px and 83 px on a side, close to but not identical to COCO's 32 px and 96 px small/medium boundaries. Different edges give different per-bin numbers; the edges are in the config so a reader can see them.
+* **Detections are capped at `baseline.max_det`, set to 1000.** At confidence 0.001 a COCO detector returns about 110 detections per image on ExDark across all 80 classes, with a 95th percentile near 300 and a maximum near 570, measured on 150 test images; Ultralytics' default of 300 truncates a handful of images and truncates a different number for each preprocessing variant, which would confound the none/gamma/clahe comparison. The cap is in the config (`baseline.max_det`, default 1000, so a config written before the key existed still loads), applied to the run and to the cross-check alike, and recorded in `results.json`.
+* **One image in the dataset disagrees with its own header.** `2015_05337.jpeg` carries EXIF orientation 6: the annotation file declares 1920x2560 while the stored pixels are 2560x1920, and the boxes are written in the stored frame. The converter now normalises it by the real file size and the evaluator reads pixels with EXIF orientation ignored, so the labels are right. That image sits in the *validation* split, so no Stage 1 number depends on it; Ultralytics' own loader honours EXIF, so if a later stage evaluates the validation split, its cross-check would differ on that single image.
+* **One run per model.** The detector is frozen, so repeating a run reproduces the number apart from nondeterministic GPU kernels; there is no seed spread to report for Stage 1, and none should be invented for it.
+* **The cross-check against Ultralytics' evaluator** compares like with like, and the convention it had to pin is worth stating in a methods section. This project scores one class per box: `model.predict` keeps the highest-scoring class for each detection. Ultralytics' detection validator does not: `DetectionValidator.postprocess` asks for `multi_label=True`, which turns every (box, class) pair above the confidence threshold into its own detection, so a dark image where the model gives a box 0.30 for dog and 0.29 for horse scores a dog detection under the validator and nothing under the predictor. On ExDark at conf 0.001 that is worth about **0.024 mAP@0.5** (measured: 0.65089 single-label against 0.67483 multi-label for yolo26s, 0.63339 against 0.66032 for yolo11s), which is larger than any tolerance worth setting. So a stock `model.val` will read higher than the numbers in this README, by roughly that much, and that is expected rather than a discrepancy. With the two conventions matched, the two evaluators agree to 5e-5 on mAP@0.5; the remaining 0.003 on mAP@0.5:0.95 comes from the two pipelines' image transforms (the predictor upscales images whose long side is under 640, the val dataset pads them) and is recorded as `difference_95`. The tolerance is 0.005 for that reason: a wider one leaves room for a real disagreement to pass unnoticed, which is how a 0.024 gap survived a 0.02 tolerance and a fixture that scored zero on both sides.
+
+## 5. Stage 2: the three restoration families
+
+The question this stage answers is whether low-light restoration actually helps a detector. To answer it, three families are trained on one backbone, on one data pipeline, with one budget, so that the only thing that differs between the runs is the training objective.
+
+### The backbone
+
+`src/models/` holds it. Three down stages and three up stages at 32-64-128 channels, a spatial attention block after each of the six stages, the bottleneck at an eighth of the input resolution, and a sigmoid head so a restored frame is in `[0, 1]`, the range the data loader produces and the range PSNR, SSIM and L1 are defined in.
+
+| Family | What differs | Generator parameters |
+| --- | --- | --- |
+| `ae` | a deterministic 1x1 latent code | 1,560,085 |
+| `vae` | the same code, twice: a mean map and a log-variance map | 1,576,597 |
+| `gan` | the same generator as `ae`, trained adversarially | 1,560,085 |
+
+The spread is **1.06 percent**, against the 5 percent the proposal allows, and it comes from the one thing that cannot be shared: a VAE needs two statistics per latent element and the others need one. `check_parameter_budget` runs before training starts and raises rather than training a comparison that is secretly a capacity comparison.
+
+The GAN's discriminator is a conditional 70x70 PatchGAN (2.77 M parameters, three stride-2 convolutions and two stride-1 ones, instance norm, leaky ReLU). It is a training device that is thrown away afterwards and is deliberately outside the budget; counting it would make the GAN look twice the size of the autoencoder it shares a generator with.
+
+### The objectives
+
+| Family | Loss | Where it is defined |
+| --- | --- | --- |
+| `ae` | `1.0 * L1 + 1.0 * (1 - SSIM)` | `src/losses.py` |
+| `vae` | the same reconstruction `+ 1e-3 * KL` | `src/losses.py` |
+| `gan` | `1.0 * L1 + 0.1 * perceptual(VGG16) + 0.1 * BCE(D(low, restored), real)` | `src/losses.py` |
+
+The weights are `stage2.restoration.loss` in `configs/stage2.yaml`, not constants in a function, so the recipe is part of the run's record. PSNR and SSIM are implemented in `src/image_metrics.py` rather than imported, so the window, the range and the reduction are written down and unit-tested; LPIPS uses the published `lpips` package, because the learned linear weights are what make LPIPS LPIPS, and a run without the package records `null` and says so instead of reporting a different distance under the same name.
+
+### The split: 440 train, 45 validation, and eval15 untouched
+
+LOL ships 485 pairs for training and 15 for testing. Using the 15 to choose the best epoch is model selection on the test set, and the number reported afterwards would be the best of many looks at the same 15 frames. So the 485 are split once, by `scripts/make_lol_split.py`, into **440 train / 45 validation** with a fixed seed, and the result is committed as `configs/lol_split_440_45.json` (440 stems, 45 stems, the seed, and a SHA-256 fingerprint of both lists).
+
+* The trainer reads that file and hands each loader only its half; `eval15` is never opened during training.
+* The split is a deterministic function of the sorted stem list and the seed, so it is identical on every machine and in every clone. If the data on disk is not the standard release, the file no longer matches and the split is regenerated with the same function and a warning naming the file - the trainer never trains on a split that disagrees with the data.
+* The trainer also refuses to start if a filename appears in both `eval15` and the train/validation halves.
+* The test number comes from `scripts/evaluate_stage2.py`, which loads a saved checkpoint, scores `eval15` once and writes the table. Nothing in the training loop can produce it.
+
+`python scripts/make_lol_split.py --check` verifies the committed file against the data on disk.
+
+### A fixed budget, and what "the result" means
+
+Every family and every seed trains the configured **100 epochs**, and the **last epoch is the primary result** - the number the comparison uses. A run that stopped at epoch 62 would not be comparable with one that ran to 91.
+
+Two things are kept beside it:
+
+* **best by validation** - the epoch with the highest validation PSNR, what `best.pt` holds. It is a secondary result, recorded so the two can be compared, and it never decides how long a run is.
+* **the divergence guard** - the only thing that can end a run early. It fires on a non-finite loss, a training loss more than 10x its best, or a validation metric that stays more than 5 dB below its best for 10 epochs. When it fires, `results.json` says `budget_completed: false` and the run's numbers are marked incomparable rather than quietly reported. A plateau is not in the list, because a plateau is what a fixed budget expects.
+
+### The loop
+
+* **Data.** The 440 training pairs, random 256 px **crops** from the native 600x400 frames rather than resizing them to a square, which would squash the scene the detector is later run on. The 45 validation pairs are scored whole, at native size, so the PSNR is comparable with the published LOL numbers. Horizontal flip and a plus-or-minus 10 percent brightness jitter, applied identically to both frames of a pair.
+* **Optimiser.** AdamW at a peak learning rate of 1e-4 (the proposal's number), weight decay 1e-4, one epoch of linear warmup, cosine decay to 1 percent of the peak, gradient-norm clipping at 1.0, and an EMA of the weights at 0.999.
+* **What is reported, stated plainly.** Every number in `results.json`, `summary.md` and the figures is measured with **the EMA average of the generator weights**, not the raw weights of the last step. The raw weights are scored in the same pass and recorded as `val_*_raw`, and both curves are drawn, so a lagging average is visible instead of hidden. The test step reports the EMA weights too, and writes `reported_weights` into every row of its table.
+* **Resumability.** Every epoch writes `last.pt` with the generator, the EMA, the discriminator, both optimisers, the AMP scaler, the history and the RNG states; `--resume <run>/last.pt` continues at the next epoch, which is what makes a free Colab or Kaggle session usable for a 100-epoch run.
+* **Its own health report.** The finished history goes through `src/diagnostics.py`, and the run summary states where the validation metric peaked, whether the loss gap opened, and whether the guard fired.
+
+### The VAE, and the question it invites
+
+The VAE is spatially latent: the bottleneck produces a mean map and a log-variance map at `128 x H/8 x W/8`, the KL is averaged **per latent element** (a per-image sum is in the thousands of nats and 1e-3 would swamp the reconstruction), the reconstruction term is L1 + SSIM like the autoencoder, and evaluation uses the mean rather than a sample. That is the only formulation that keeps the backbone identical across the three families.
+
+The obvious question - "then how is this different from the autoencoder?" - has a number behind it: the KL is recorded every epoch (`train_kl` in `history.csv`) and summarised in `results.json` and `summary.md` as its mean over the run and its value at the last epoch, next to beta. The configured ablation is `stage2.restoration.ablation.beta_kl: [0.001, 0.0001, 0.01]`, run one value at a time with `--beta-kl`; nothing is swept unless it is asked for.
+
+### What the dry run proves, and what it does not
+
+`python scripts/dry_run_stage2.py` writes a synthetic LOL-shaped tree in a temporary directory and trains all three families on the CPU for a few epochs: about 15 seconds on one core for three families at 64 px. It asserts that a forward pass returns a frame of the right shape inside `[0, 1]`, that the backward pass reaches **every** generator parameter with a finite gradient, that `last.pt` and `best.pt` are written, that a resume continues at the next epoch rather than starting over, that both figures come out of that run, and that the separate test step scores the held-out frames and nothing else.
+
+What it cannot prove: how long a real epoch takes, whether batch 8 at 256 px fits in 6 GB, and what the numbers look like on real pairs. Those need the GPU and the downloaded data.
+
+### Overfitting controls for the detector-aware stage
+
+The `stage2` block above the restoration block in `configs/stage2.yaml` (patience counted in mAP, mosaic and mixup augmentation, the detector learning rate) belongs to the detector-aware fine-tuning that comes after this stage. It is kept as written so the two recipes cannot be confused: the restoration trainer reads `stage2.restoration` and nothing else.
+
+| Control | Default | What it does |
+| --- | --- | --- |
+| `stage2.restoration.guard.enabled` | `true` | Stop a run that has diverged (never one that has merely plateaued) |
+| `stage2.restoration.guard.nonfinite_patience` | `2` | Consecutive epochs with a non-finite loss that end a run |
+| `stage2.restoration.guard.explosion_factor` | `10.0` | Training loss this many times its best value ends a run |
+| `stage2.restoration.guard.collapse_drop_db` / `collapse_patience` | `5.0` / `10` | Validation PSNR this far below its best, for this many epochs, ends a run |
+| `stage2.restoration.optimizer.weight_decay` | `0.0001` | L2 regularisation, the first knob to raise when overfitting |
+| `stage2.restoration.optimizer.ema` | `true` | Exponential moving average; the reported checkpoint |
+| `stage2.restoration.optimizer.ema_decay` | `0.999` | EMA horizon, ramped in over about eight epochs |
+| `stage2.restoration.optimizer.warmup_epochs` | `1.0` | Linear warmup before the cosine decay |
+| `stage2.restoration.optimizer.grad_clip_norm` | `1.0` | Gradient-norm clip; a guard, not a knob |
+| `stage2.restoration.param_tolerance` | `0.05` | Largest allowed spread between the three generators |
+
+`src/diagnostics.py` reads a finished history and reports, in the run summary rather than only in a plot:
+
+* the epoch where the validation metric peaked, and how many epochs since;
+* the gap between the validation loss and the training loss at the start and at the end of the run;
+* whether that gap opened, and a plain warning when overfitting is likely, with what to change;
+* where the validation metric peaked and how far the last epoch is from it.
+
+It keeps two signals apart: the loss gap (training loss falling while validation loss rises) and the stall (the validation metric peaking and then not improving). A run whose validation loss is simply higher throughout is not accused of overfitting.
+
+### Where ExDark enters
+
+Not in this stage. The supervised training is LOL pairs, because that is the only paired source: PSNR, SSIM and LPIPS all need a reference. ExDark has no bright reference, so the only objective a family could train on there is unsupervised, and an autoencoder or a VAE trained to reconstruct its own input learns the identity. ExDark therefore enters at the next stage, as the detection benchmark the restored frames are scored on, and as a qualitative check of frames the restorer never saw. Training only the GAN on it would break the controlled comparison the thesis rests on, so it is a decision for the supervisor rather than a default.
+
+## 6. Stage 3: the detector on restored frames
+
+Stage 3 is the measurement the thesis turns on: does a restoration network help the detector? One command takes a trained Stage 2 checkpoint, restores the ExDark test split with it, runs the frozen detector on the restored frames, and writes one row that belongs in the baseline table next to `none`, `gamma(0.6)` and `clahe`.
+
+```powershell
+# one checkpoint, one row
+python scripts/run_stage3.py --checkpoints outputs/runs/<stamp>_stage2-ae
+
+# the whole grid: every finished Stage 2 run under outputs/runs
+python scripts/run_stage3.py
+
+# both detectors, from the best-by-validation checkpoints
+python scripts/run_stage3.py --checkpoint best --models yolo26s yolo11s
+
+# a smoke test: the first 12 test images, nothing cached, on the CPU
+python scripts/run_stage3.py --checkpoints outputs/runs/<stamp>_stage2-ae `
+    --limit 12 --no-cache --device cpu
+```
+
+**What makes a new row comparable to the baseline row above it.** Four things, and each of them is enforced by code rather than by care:
+
+* **The same detector run.** The frames go through `_predict_records`, the function the baseline uses: the same weights, `imgsz`, `conf`, `iou`, `max_det`, batch size, the same filtering to the twelve ExDark classes in COCO space, and the same per-image timings.
+* **The same scoring.** `score_records` is the code that produces a baseline row - one mAP implementation, one bootstrap over images, one set of strata, one per-class AP - and the row is written in `results.csv`'s own column layout, so a Stage 3 file concatenates with a Stage 1 file instead of merely looking similar.
+* **The same frame geometry.** Every frame, restored or not, goes through the same downscale to `stage3.working_size` (640 by default) before it is preprocessed or restored, and its ground-truth boxes are scaled by the same factor, so object scale and aspect ratio do not move between rows. No restored image is written to disk: the detector consumes each frame in memory. Section 6e has the rule and why it is ours.
+* **Two independent checks.** The row re-scores its own detections with Ultralytics' matcher and AP code and records the difference (`metric_cross_check`), and the frame path itself is tested: an identity restorer reproduces the baseline's `none` detections bit for bit (`tests/test_stage3.py`).
+
+**What it costs.** Measured on one CPU core, and estimated for a T4 from those measurements divided by the 20-40x factor this project states for a CPU against a laptop GPU:
+
+| Step | Measured here (1 CPU core) | Measured on a Colab T4 |
+| --- | --- | --- |
+| Restore 2,563 frames (U-Net, 32-64-128, fp16) | 670 ms per frame at 640x480 | 65 ms per frame, so 2 min 46 s |
+| Detect 2,563 frames (YOLO26s, 640 px) | 170 ms per frame | 10.9 ms per frame, so 28 s |
+| Score, bootstrap, strata, figures | 3-5 s | 1-2 min |
+| **One restored row** | - | **4 min 34 s** (measured, `20261213-144346_stage3`) |
+| **One baseline row** | - | **1 min 50 s to 2 min 51 s** (measured) |
+| **One training run** (100 epochs, 440 pairs, 256 px) | - | **about 23 min** (14 s per epoch, measured) |
+| **The full grid (9 training runs + 9 rows + 3 baselines)** | - | **about 5 hours** |
+
+A free Colab session holds that comfortably, and nothing about it has to fit in one session: the run is chunked and resumable.
+
+**Resumable, by chunk.** The split is processed `stage3.chunk_images` images at a time (512 by default, so six chunks over the 2,563 test images). Each chunk's per-image detections are cached beside the checkpoint that produced them, in `outputs/runs/<stage2-run>/stage3/<detector>__<checkpoint>/chunks/`, together with a fingerprint of the settings that produced them. Re-running the same command skips every finished chunk and finishes a row in seconds; a chunk from another detector, another checkpoint or another image size is discarded rather than mixed in. `--no-cache` keeps nothing on disk, `--no-resume` recomputes, `--force` re-measures a row that already exists, and `--cache-dir` puts the cache somewhere else. Nothing else is cached: re-scoring a fully cached row is what a table rebuild costs.
+
+**Frames larger than one forward pass.** At the default working size this cannot happen: a frame whose long side is at most 2048 has an area of at most 2048^2 = 4,194,304 px, which is exactly `stage3.max_restore_pixels`, so no frame reaches the tiling path. The path is still there for a run that raises the working size: a frame above `max_restore_pixels` is restored **at its own resolution in overlapping 1024 px tiles with 128 px of context**, never downscaled, and the tiled output is bit-identical to a single pass (`tests/test_stage3.py`). Before the working-size rule existed, 69 of the 2,563 test frames took that path, the largest being 4320x3240. Stage 4 refuses to run unless every row, restored and baseline, was scored on exactly the same frames in the same order and at the same working size.
+
+**What a Stage 3 run writes.**
+
+```
+outputs/runs/<stamp>_stage3/
+  stage3_table.md      the headline table: baseline rows, then one line per family
+  stage3_table.csv     the same, per detector and family, with the spread over seeds
+  results.csv          every row, in the baseline table's columns
+  results_strata.csv   every row's per-brightness and per-object-size bins
+  stage3.json          the rows in full: intervals, per-class AP, timings, cross-checks
+  run.log, metadata.json, config.yaml, git.json, pip-freeze.txt
+
+outputs/runs/<stage2-run>/stage3/<detector>__<checkpoint>/
+  row.json             this row, complete
+  results.csv          this row, in the baseline table's columns
+  results_strata.csv   this row's strata
+  figures/             confidence curves and confusion matrices, as in Stage 1
+  chunks/              the resumable per-image detections
+```
+
+The table reports one line per family as the mean and the sample standard deviation over seeds, because a single run says nothing about how much the number moves between runs. Two checkpoints of the same seed (a run and its resumed continuation, or `last` next to `best`) count once, and the extra rows are named in the notes instead of being averaged in as if they were another seed. A row measured on part of the split (`--limit`) is marked as a subset everywhere it appears.
+
+**The figure.** `python scripts/make_stage3_grid.py` draws the same scene raw, raw with the detector's boxes, and restored with the boxes, one column per trained family and seed, for `figures.detection_grid_scenes` scenes drawn from the same deterministic sample the Stage 1 grid uses. It is the figure a reader looks at to judge whether the boxes moved, appeared or disappeared.
+
+## 6b. External restoration arms: Zero-DCE and Retinexformer
+
+The three in-house families answer "which objective helps". These two answer "does a
+published low-light restorer help a detector". Both are used at their published weights and
+both expose the same interface as the in-house families - a `torch.nn.Module` whose
+`forward` takes `[B, 3, H, W]` RGB `float32` in `[0, 1]` and returns `.restored` - so a Stage
+3 row, the chunk cache, the tiling and the scoring work on them unchanged.
+
+The weights are **downloaded at run time**, never committed and never vendored
+(`.gitignore` refuses `*.pth`), and are verified by byte size and sha256 before the first
+forward pass:
+
+| Arm | File | Bytes | sha256 | Licence |
+| --- | --- | --- | --- | --- |
+| `zero_dce` | `Epoch99.pth`, Li-Chongyi/Zero-DCE | 320,017 | `a4395acb...f74c3612` | CC BY-NC 4.0, non-commercial, academic research only (code **and** weights) |
+| `retinexformer` | `LOL_v1.pth`, HF CaiYuanhao/Retinexformer | 6,475,021 | `9b4810dc...a2ff32cd1` | MIT for the code; the checkpoint repository declares no licence of its own |
+
+Both URLs are pinned to a commit or revision, so a moved branch cannot change what this
+project measured. `einops` is pinned in both requirements files because the vendored
+Retinexformer architecture imports it.
+
+**They are measured through the same Stage 3 loop.** `python scripts/run_stage3.py --external
+zero_dce retinexformer` builds each arm from its published weights, records it as
+`published: true` with the licence verbatim on every row, and forces `amp` off for it whatever
+the config says: the fp16 pass was this project's trainer's defect, and a model that was never
+trained here has no such history. The seed on such a row is 0 by convention, and the `published`
+flag is what says so.
+
+**Zero-DCE is non-commercial.** Its repository has no LICENSE file and its README states
+that the implementation is for non-commercial use only, under Attribution-NonCommercial 4.0.
+That covers the code and the published weights. This thesis and its paper are academic,
+non-commercial work, so the arm is usable here, but the paper has to say so in the
+implementation section, and the weights must not be redistributed with the code. The
+architecture is vendored (`src/vendor/zero_dce_model.py`) precisely because the weights
+cannot be.
+
+### Prove both arms before they may produce a row
+
+```
+python scripts/validate_external.py                 # both arms, CPU, downloads the weights
+python scripts/validate_external.py --family zero_dce --cache-dir /content/weights
+```
+
+Four checks per arm, and the script exits non-zero if any of them fails: frame-level
+equality with the method's own reference implementation on `tests/fixtures/external_frame.png`
+(1e-6 Zero-DCE, 1e-5 Retinexformer), range and shape assertions that raise rather than clip,
+determinism across two passes, and a 37x53 frame plus the tiling behaviour of that arm. The
+same four run offline against seeded weights in `tests/test_external.py`.
+
+### One behaviour that differs from the in-house families
+
+Retinexformer attends over the whole frame, so its output at a pixel depends on every pixel.
+Tiling it does not approximate the single pass, it computes a different image.
+`src/stage3.py::RestorerTransform` therefore **refuses** to tile a restorer that declares
+`GLOBAL_CONTEXT = True` instead of quietly restoring those frames differently. Zero-DCE is
+seven 3x3 convolutions with no stride, so it tiles like the in-house backbones.
+
+## 6c. The alpha dose response
+
+A restored row either helps the detector or destroys it, and one number cannot say which
+of two different things happened: the restorer's output is wrong, or any change to the
+frame hurts this detector. `--blend` shows the detector
+`alpha * restored + (1 - alpha) * raw` for each value in `stage3.blend_alphas`
+(default 0.25, 0.5, 0.75, 1.0):
+
+```
+python scripts/run_stage3.py --blend
+python scripts/run_stage3.py --blend --override stage3.blend_alphas="[0.5, 1.0]"
+```
+
+What makes those rows comparable and honest:
+
+* **alpha 1.0 is the plain row.** It returns the restorer's frame untouched, not a
+  weighted sum that happens to equal it, and it keeps the plain row's name, so a sweep
+  cannot put two entries in the table for one measurement.
+* **alpha 0 is refused.** That row is the baseline, and Stage 1 already measured it.
+* **each alpha has its own identity**: its own cache fingerprint (a chunk from one alpha
+  is never served to another), its own row directory, and its own row name
+  (`ae(seed=0,alpha=0.5)`).
+* **each row records how many frames changed** (`blend_changed_frames`), the effective n
+  of that row: a frame the restorer left byte-identical contributes nothing to the
+  comparison. The table prints it beside the alpha and names any alpha whose rows are
+  measured on fewer frames than the split.
+* **the curve is not a slope.** The alphas are chosen, not sampled, so the table reports
+  rows through fixed points and says so; a slope across them would be a description of
+  these rows, not an estimate of a dose response.
+
+## 6d. The quality axis: BRISQUE, pinned
+
+The transfer coefficient is measured against BRISQUE, so which implementation produced the
+score is part of the result. `src/quality.py` calls the reference implementation and nothing
+else: `opencv-contrib-python` (pinned in both requirements files, because `cv2.quality` is
+contrib-only) with the two model files from `opencv_contrib` 4.x, downloaded at run time into
+the same cache the external weights use and verified by byte size and sha256:
+
+| file | bytes | sha256 |
+| --- | --- | --- |
+| `brisque_model_live.yml` | 567,815 | `4c44c7ee...e2782ff4` |
+| `brisque_range_live.yml` | 1,356 | `a18427f4...1f914a9c` |
+
+The model files are never committed. `tests/test_quality.py` pins the exact scores the pinned
+build produces on `tests/fixtures/external_frame.png` (24.360801696777344, and 44.29161071777344
+for the same frame at half brightness), so a version bump that moves the number fails the suite
+instead of the paper. It also checks that the axis is computed on luma: a pure colour change
+that leaves luma untouched does not move the score.
+
+**Stated limitation, not a footnote: BRISQUE scores luma, so a restorer's colour cast does not
+enter the primary axis.** For the in-house families, trained on RGB pairs, that is a small
+omission. For the external arms it is a large one - Zero-DCE and Retinexformer are exactly the
+methods that shift colour while brightening - so a row where BRISQUE improves and the detector
+does not may be saying something about colour this axis cannot see. Any claim about the
+external arms has to carry that.
+
+`piq`'s BRISQUE is computed on the same frames and the two orderings are compared with
+Spearman (`compare_orderings`). The absolute scales differ and are not compared; what matters
+is whether the two order frames the same way, because a slope is read off that ordering. A
+disagreement is reported as a property of the metric, and neither implementation is treated as
+the correct one.
+
+**The axis reaches the report at image level.** Stage 3 scores BRISQUE on the raw and the
+restored frame of every image, through an observer on the detection loop that is off by default
+so Stage 1 and the baseline rows are untouched, and writes `quality.json` beside the row's
+chunks keyed by image id. `image_level_transfer` regresses the per-image change in AP on the
+per-image change in BRISQUE, **paired by image id**: a quality file holding ids the records do
+not have raises (it describes another run's frames), and missing ids are refused with the count
+named rather than fitted on a subset nobody chose. Because a chunk cache hit skips the frames
+the axis needs, giving an observer switches chunk reuse off, and both cache fingerprints carry
+the axis.
+
+**The second axis is an amount of change, not a quality score.** LPIPS between the raw and the
+restored frame says how far the restorer moved the picture, and a large value is neither good
+nor bad on its own; it is stored under `change` in the same file and never merged with the
+scores. The report reads the slope on both axes and prints one paragraph per comparison. If they
+agree about the sign, that is consistent with a transfer effect and does not establish one,
+because the axes are correlated by construction. If they disagree, the coefficient is not
+identified by these data, and the report says so rather than keeping whichever axis suits the
+argument. If one axis has no slope, that is neither agreement nor disagreement.
+
+## 6e. One working size, and what the network actually sees
+
+Every frame, in every arm, is reduced to one documented working size before it is preprocessed
+or restored. `stage3.working_size` defaults to 640. The rule is downscale-only:
+
+* a frame whose long side exceeds the working size is resized with `INTER_AREA` until it fits;
+* **nothing is cropped**, because a crop changes which objects are in the frame and the ground
+  truth would no longer describe the picture;
+* **nothing is upscaled**, because a restorer scored on invented pixels is a different
+  experiment, and the detector's own letterbox already handles small frames the same way in
+  every arm;
+* the ground-truth boxes are scaled by the same factor, so predictions and labels stay in one
+  coordinate frame.
+
+**The size comes from the data, not from taste.** The preflight prints a dimension histogram of
+the split (`640x480 x2400, ...; largest long side 4320 px`) and recommends a size by one rule:
+the modal long side, rounded up to a multiple of 32, clamped to `[640, 2048]`. The data gate
+fails when `stage3.working_size` is 0, disagrees with that recommendation, or is outside the
+clamp, so a run cannot start on a size the split does not support. The clamps are not taste
+either: below 640 the detector's letterbox would upscale the frame straight back, and above 2048
+a frame's area would exceed `stage3.max_restore_pixels` and the restore path would tile again.
+
+**What the network is shown is a different number, and both are recorded.** The detector
+letterboxes every frame to a square `imgsz` canvas (640x640), preserving aspect ratio and
+padding, with `scaleup` on and `rect=False` in `ultralytics==8.4.233`. A 4:3 frame therefore
+reaches the network as 640x480 of content inside a 640x640 canvas, in every arm. So the working
+size is the resolution a frame was preprocessed or restored at, and `network_input_imgsz` is
+what the network saw; every row carries both, and the Stage 4 report prints both, because a
+reader who compares our 640 with a paper's 640 needs to know which one it is.
+
+**The baselines are re-measured at the same size.** A restored row at 640 next to a baseline row
+measured at native size would differ in geometry as well as in treatment, and no number in that
+table could be attributed to restoration. `scripts/run_stage3.py --baseline-only` re-measures
+`none`, `gamma` and CLAHE at the working size, both cache fingerprints carry the size, and
+`require_same_geometry` stops the statistics before it computes anything if rows disagree.
+
+**Why this convention is ours.** The published conventions are 608 long side with keep-ratio
+padding (mmdetection family) and 640x640 (Ultralytics family). Downscale-only at the detector's
+`imgsz` is neither, and it is stated as ours in `docs/PAPER_NOTES.md`; what it buys is that no
+pixel the network sees was invented.
+
+## 7. The GUI
+
+```powershell
+streamlit run app/streamlit_app.py
+```
+
+Opens in the browser at `http://localhost:8501`.
+
+* **Dataset browser** - pick ExDark and a split, browse or filter images, see the boxes drawn on the image and the brightness of the raw frame (mean, median, 5th percentile, share of pixels below 0.10, luminance histogram). Switch to LOL to see a dark frame next to its bright reference with the PSNR between them.
+* **Stats** - the newest data card (per-class counts, brightness distribution, image sizes, saved figures) and the newest baseline results, as tables and charts.
+
+The sidebar takes a config path and an optional data root, so the GUI follows the same configuration as the scripts.
+
+## 8. Tests
+
+```powershell
+pytest                       # fast suite: 276 tests, no downloads, no GPU, under a minute
+pytest -m slow               # the end-to-end runs that load a real detector
+pytest -m ""                 # everything, slow included
+```
+
+`pytest.ini` deselects the `slow` marker by default, so the plain command never downloads weights.
+
+The suite covers the label geometry against hand-computed values, the official split, the failure paths that matter (missing image, stem collision, missing LOL pair, out-of-range coordinates), configuration validation, and an end-to-end run over a small synthetic dataset that converts, builds the data card, remaps the labels into COCO space and (in the slow test) evaluates a real frozen detector.
+
+`tests/test_stage3.py` adds twenty tests around the measurement. Three of them are the ones that matter: a Stage 3 row is written through `write_results`, the function a baseline run uses, and the two files must be equal column for column; an identity restorer must give back the frame the baseline would have detected on, to the last bit, including on a frame whose size needs padding; and a chunked, cached collection must produce exactly the records an unchunked one produces, with the second pass reading them off the disk instead of running the detector again. A quality observer (BRISQUE) is the one case that used to force a recompute, because the frames are what it measures; each chunk now writes its scores to a sidecar beside itself, so a reused chunk brings its scores back with it and the restore is not repeated either.
+
+Two of the slow tests cover the cross-check, and they are the ones that keep it honest. `tests/test_crosscheck.py` pins this project's matching and AP against Ultralytics' own (`_match_iou`, `ap_per_class`) on a fixed synthetic detection set, and builds the NMS disagreement in miniature: one box that clears the confidence threshold under two classes, which the predictor scores once and the stock validator scores twice. `test_cross_check_on_real_images_agrees_and_is_not_vacuous` runs the whole evaluation over twelve real ExDark test images, one per class, fetched from the mirror, and asserts that mAP is above zero as well as that the two agree. That assertion exists because the synthetic fixture cannot fail: on 64x48 noise the detector matches nothing, both evaluators score 0.0000 and a zero-against-zero comparison passes whatever the metric does. That is how a 0.024 disagreement reached a full run unnoticed.
+
+## 9. Windows troubleshooting
+
+**`num_workers` and multiprocessing.** Every script guards its entry point with `if __name__ == "__main__":`, which Windows needs because worker processes re-import the module. If a data-loading run hangs or prints the same log line many times, set the worker count to zero:
+
+```powershell
+python scripts/make_data_card.py --override num_workers=0
+```
+
+`num_workers: 2` in `configs/base.yaml` is the default; 0 is always safe.
+
+**Long paths.** Windows still limits paths to 260 characters unless it is enabled. A deep project folder plus `data/processed/exdark_yolo_coco80/images/test/...` can get close. Either keep the project near the drive root (`C:\thesis\...`) or enable long paths once, in an elevated PowerShell:
+
+```powershell
+New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force
+git config --system core.longpaths true
+```
+
+**Out of memory on the 6 GB card.** The baseline is inference only and fits easily at `imgsz: 640, batch: 16`. If a later stage runs out of memory, lower `baseline.batch` first, then `baseline.imgsz`, then the training batch size. Close other GPU users (browsers with hardware acceleration, other notebooks) and check with `nvidia-smi`.
+
+**"CUDA was requested but PyTorch cannot see a GPU."** PyTorch is the CPU build or the driver is missing. Run `python scripts/check_gpu.py`, then reinstall torch from the CUDA index (step 2). Do not work around it by editing the config to `cpu`: fix the install, or pass `--device cpu` deliberately when you mean it.
+
+**The first run downloads things.** Ultralytics fetches the pretrained weights (`yolo26s.pt`, `yolo11s.pt`, about 20 MB each) and a font on first use. Behind a proxy, set `HTTPS_PROXY` before running.
+
+**Hugging Face rate limits.** The ExDark download is 7,363 small files. If it stalls, run `download_data.py` again: `huggingface_hub` resumes and skips what is already on disk.
+
+## 10. Layout
+
+```
+configs/            base.yaml (machine settings), stage1.yaml (this stage),
+                    stage2.yaml (training controls, extends stage1)
+src/
+  config.py         typed, validated config loader; unknown keys are errors
+  constants.py      ExDark/COCO vocabulary, official totals
+  logging_utils.py  logging, run directories
+  runtime.py        device selection, seeding, environment metadata
+  visualize.py      box drawing and brightness statistics
+  cli.py            shared plumbing for the scripts
+  datacard.py       descriptive statistics
+  metrics.py        matching, COCO AP, bootstrap intervals, strata, confusion matrix
+  preprocess.py     the none / gamma / clahe variants
+  plots.py          every figure, one style, 300 dpi, tolerant of missing data;
+                    apply_style + save_figure are the only way a figure is written
+  manifest.py       SHA-256 manifest of the data
+  benchmark.py      latency and throughput per model and device
+  training.py       training-time measurements (classification top-1), used by Stage 2
+  diagnostics.py    overfitting check and early-stopping signal for a finished history
+  provenance.py     git commit and pip freeze, per run
+  evaluate.py       Stage 1 baseline (protocol A)
+  train.py          Stage 2 trainer: the loop, checkpoints, resume, results
+  evaluate_restoration.py  Stage 2 test step: a checkpoint scored on eval15, once
+  stage3.py         Stage 3: restore a split with a checkpoint, detect, score one row
+  losses.py         the three objectives and their pieces (L1, SSIM, KL, perceptual, GAN)
+  image_metrics.py  PSNR, SSIM and LPIPS, with the accumulator that averages them
+  ema.py            the exponential moving average the reported checkpoint is built from
+  models/
+    blocks.py       convolution blocks, up/down sampling, spatial attention
+    unet.py         the one backbone the three families share, and the parameter count
+    discriminator.py  the conditional 70x70 PatchGAN of the GAN family
+  data/
+    download.py     LOL and ExDark download
+    verify.py       integrity checks against the official numbers
+    exdark_to_yolo.py  label conversion, COCO label space, visual samples
+    datamodule.py   paired (LOL) and unpaired (ExDark) datasets for Stage 2
+    synthetic.py    a tiny synthetic LOL tree for the dry run and the tests
+    lol_split.py    the 440/45 split of the 485 pairs, and the file that records it
+scripts/            one command per stage (see section 3): download, verify, convert,
+                    data card, baseline, make_lol_split, train_restoration, evaluate_stage2,
+                    dry_run_stage2, run_stage3, stage 3 grid, benchmark, detection grid,
+                    manifest, GPU check
+notebooks/colab_stage1.ipynb  the same pipeline on a free Colab T4 (section 13)
+notebooks/kaggle_stage1.ipynb the same pipeline on a free Kaggle T4 x2 (section 14)
+notebooks/kaggle_helpers.py   Kaggle paths, attached-data detection, GPU gate
+requirements-colab.txt        the cloud pins: everything except torch, torchvision, streamlit
+tests/              pytest suite
+app/streamlit_app.py  dataset browser and statistics dashboard
+LICENSE             MIT licence (section 15)
+outputs/            run directories (git-ignored)
+```
+
+## 11. Data, licences and attribution
+
+* **LOL** - Wei et al., *Deep Retinex Decomposition for Low-Light Enhancement* (BMVC 2018). Research use; the images are not redistributed here.
+* **ExDark** - Loh and Chan, *Getting to Know Low-light Images with the Exclusively Dark Dataset* (CVIU 2019). Research use; the images are not redistributed here. The object annotations are the authors' `ExDark_Annno` release, fetched from the Universiti Malaya Research Data Repository (DOI `10.22452/RD/JUSQEK`, CC0) or from the Google Drive file the authors' `Groundtruth/README.md` links to; the split comes from the authors' `Groundtruth/imageclasslist.txt`, and the copy of that list inside the archive is identical to it. The images come from the `fuhao7i/ExDark` mirror on Hugging Face, with `ShantyCam/exdark` configured as the fallback; `SatwikKambham/ex-dark` also exists but carries 7,361 images, so it would fail the official count check and is not configured.
+* **Detectors** - Ultralytics YOLO26 and YOLO11, under their stated licences.
+* The restoration networks of Stage 2 are this project's own code. The perceptual term of the GAN uses torchvision's ImageNet VGG16 weights, and LPIPS uses the `lpips` package (Zhang et al., 2018) with its AlexNet backbone.
+
+## 12. Reproducibility notes
+
+* Every run records the seed, the device the config asked for, the GPU name and VRAM, and the versions of torch, Ultralytics, NumPy, OpenCV and Pillow in `metadata.json`. The device a run actually resolved and used is in `results.json` under `settings.device`, which is the field to trust when `--device` was passed.
+* Latency numbers are per machine. Compare models inside one run, never across runs on different hardware.
+* mAP is computed in `src/metrics.py` from the per-image match records at confidence 0.001 and NMS IoU 0.6, which is what makes the bootstrap interval, the strata and the confusion matrix possible. The unprocessed variant is cross-checked against Ultralytics' own COCO-style evaluator in the same run, and any difference is recorded in `results.json` instead of being hidden.
+* Every run writes `git.json` (commit, branch, dirty flag) and `pip-freeze.txt` (the exact installed packages) next to its results, so a table in the thesis can be traced back to the code and the environment that produced it.
+* `data/manifest.json` holds a SHA-256 per downloaded image. `python scripts/make_manifest.py --verify` reports missing, changed and extra files, which is how you prove a later run used the same data.
+
+## 13. Running on Google Colab (T4)
+
+The project also runs on a free Colab T4, from the notebook `notebooks/colab_stage1.ipynb`. It is not a fork: every cell calls the same script the Windows setup calls, with the same configuration.
+
+**Steps, in order.**
+
+1. Put `lowlight-restoration-detection.zip` in the top level of your Google Drive (My Drive).
+2. In Colab: `File > Open notebook > Upload` (or `Google Drive` and pick it), choose `notebooks/colab_stage1.ipynb`.
+3. `Runtime > Change runtime type > T4 GPU`, then `Runtime > Run all`.
+4. The notebook checks the GPU, mounts your Drive, unpacks the zip to `/content/lowlight-restoration-detection`, installs `requirements-colab.txt` and then imports every package in a fresh interpreter to prove the install took (a kernel still holding the old numpy fails here with the exact fix, not later with an unrelated ImportError). It then downloads and caches the data and runs verify, convert, the manifest, data card, baseline, benchmark, detection grid and the test suite.
+5. The last cell copies `outputs/runs/` to `My Drive/lowlight-results/`, so the results survive the session.
+
+**What a full run costs.** Measured on this project's own machine where a number is given, and marked as an estimate where it depends on the T4:
+
+| Step | Time | Basis |
+| --- | --- | --- |
+| Install the pinned packages | 1-2 min | estimate, pip over Colab's link |
+| Data: first session | 5-10 min | measured 18.3 files/s and 3.0 MB/s on the ExDark mirror (953 files, 155 MB, 52 s); Colab's link is usually faster |
+| Data: later sessions | 1-3 min | restoring `lowlight-data.tar` (about 1.9 GB) from Drive |
+| Verify and convert | under a minute | measured 0.4 s + 2.1 s on the converted tree |
+| Data card, every image | 2-4 min | measured 79 s for 3,600 images, so about 160 s for all 7,363 |
+| Baseline, both models, three variants | 2-4 min | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4 at 3-5 ms per image, plus about 30 s of CPU work (the 500-resample bootstrap costs 2.8 s per variant, measured) |
+| Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
+| Test suite | under a minute | measured 37 s for 251 tests; 276 with the Stage 3 tests |
+| **First session** | **15-25 min** | sum of the above |
+| **Later sessions** | **8-15 min** | the data comes from the Drive cache |
+
+**What is different from the Windows setup, and why.**
+
+* **OpenCV takes two steps, not one.** Three distributions provide `cv2` and they all install into the same directory, which pip does not treat as a conflict; `ultralytics` also declares `opencv-python`, so a plain install of the pins puts a second OpenCV back over the headless one. The install cell removes all three, installs the pins, and reinstalls the pinned headless wheel last. Afterwards pip reports `ultralytics`' `opencv-python` requirement as unsatisfied, which is expected: `cv2` comes from the headless wheel.
+* **torch is Colab's, not the pinned one.** `requirements-colab.txt` deliberately omits torch and torchvision: Colab ships a CUDA build matched to its runtime, and installing a PyPI wheel over it is the usual way a Colab session ends up on a CPU-only torch. Everything else is pinned to the same versions as `requirements.txt`, and the notebook prints the versions it found.
+* **The data lives in `/content`, not on a disk you keep.** `/content` is wiped when the session ends, so the notebook caches `data/` as one tar on your Drive and restores it next time. Turn the cache off with `USE_CACHE = False` in cell 5 if you would rather not spend 1.9 GB of Drive space.
+* **No bf16.** A T4 is Turing, so `torch.cuda.is_bf16_supported()` is `False`. Nothing here needs it: the detectors run in fp16, and the notebook prints the answer rather than assuming it.
+* **16 GB of VRAM instead of 6.** The configured batch sizes fit either way; nothing has to be raised for the T4, and leaving them alone keeps Colab and the 3060 producing comparable runs.
+* **The GUI is local.** The free runtime exposes no port, so the Streamlit app stays on your machine.
+* **Cells do not depend on each other.** The helpers the notebook uses live in `notebooks/colab_helpers.py`, which each cell imports, so running cells out of order fails with a message that says what is missing instead of a NameError.
+
+**What genuinely cannot work there.**
+
+* The Streamlit GUI, for the port reason above.
+* A full Stage 2 training run in one session: 100 epochs across three families and three seeds does not fit in a free session. The trainer does resume (`--resume outputs/runs/<run>/last.pt` continues at the next epoch), so the recipe is to run one family and one seed per session and copy `outputs/runs/` to Drive afterwards, which the notebook's last cell already does.
+* Anything not copied to Drive before the session ends or disconnects, including a half-finished baseline run. The results cell exists for that reason; run it even when an earlier cell failed.
+
+## 14. Running on Kaggle (T4 x2)
+
+The same pipeline runs on a free Kaggle GPU from `notebooks/kaggle_stage1.ipynb`. It is not a fork either: every cell calls the same script the Windows setup calls, with the same configuration, and `notebooks/kaggle_helpers.py` holds only the Kaggle wiring.
+
+**Steps, in order.**
+
+1. Create a private dataset from `lowlight-restoration-detection.zip` (`kaggle.com/datasets` -> `New Dataset` -> drop the zip in). Kaggle extracts zips on upload, so the extracted folder inside the dataset works just as well.
+2. In Kaggle: `Notebooks` -> `New Notebook`, then `File > Import notebook` and pick `notebooks/kaggle_stage1.ipynb`.
+3. Right-hand panel, `Session options`: set `Accelerator` to `GPU T4 x2` (two T4 cards of 16 GB each; the pipeline uses the first, `cuda:0`) and `Internet` to `On` (Kaggle offers that only on a phone-verified account). Kaggle retired the P100 in September 2026, so `GPU T4 x2` is the only free accelerator.
+4. Top-right `Add Data` -> your dataset -> `Attach`.
+5. `Run all`. The first code cell stops with the exact fix if no GPU is visible, and the results section stops if the baseline's own `results.json` does not say `cuda`, so a CPU run cannot be mistaken for a GPU result. The cell that unpacks the project also stops if two copies are attached, rather than guessing which code to run.
+
+**What a run costs.** Kaggle gives about 30 GPU hours a week (more at quiet times), 12 hours per session, and 20 GB of auto-saved output.
+
+| Step | Time | Basis |
+| --- | --- | --- |
+| Install the pinned packages | 1-2 min | estimate, pip over Kaggle's link |
+| Data: first session | a few minutes | about 1.9 GB from the Hugging Face mirrors; measured 3.0 MB/s on this machine, usually faster on Kaggle |
+| Data: later sessions | seconds | copied from an attached prepared dataset |
+| Verify, convert, manifest | under a minute | measured 0.4 s to verify and 2.1 s to convert; the manifest then hashes about 1.9 GB |
+| Data card, every image | 2-4 min | measured 79 s for 3,600 images |
+| Baseline, both models, three variants | the longest cell | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4, never measured |
+| Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
+| Test suite | under a minute | measured 37 s for 251 tests; 276 with the Stage 3 tests |
+| **First session** | **15-30 min** | sum of the above, about 2 percent of the weekly quota |
+| **Later sessions** | **10-15 min** | with the prepared data attached |
+
+The GPU timings are estimates: no Stage 1 run has been made on Kaggle yet, and the first real run is what turns them into measurements. Stop the session when you are done instead of closing the tab, because an idle session keeps burning GPU time.
+
+**What is different from the Colab notebook, and why.**
+
+* **No Drive mount.** Colab caches `data/` as a tar on your Drive; Kaggle has no Drive, so the project arrives as a dataset and the prepared data, if you cache it, is a second dataset. The notebook detects the attached data and skips the download.
+* **`/kaggle/working` instead of `/content`.** It is the only directory that survives the session, and it becomes the notebook's output. Everything else, including a half-finished baseline, goes with the session.
+* **The accelerator is a per-notebook setting**, not stored in the file (Colab stores the runtime type with the notebook), so it is checked twice: by the first code cell before anything runs, and by the results section against what the baseline recorded.
+* **The hardware.** Two T4 cards of 16 GB each (Turing; the first is used). Kaggle retired the P100 in September 2026, so this is the only free accelerator, and a T4 is the same card a free Colab gives, so the configured batch sizes stand unchanged. That is what keeps Kaggle, Colab and the 3060 producing comparable runs. A T4 has no bf16, and nothing here needs it.
+* **Internet is off by default** and needs a phone-verified account, where Colab has it on.
+* **`requirements-colab.txt`, unchanged.** Same pins, same reason: the platform's torch wins.
+* **OpenCV needs two steps here too.** Kaggle ships opencv-python and opencv-python-headless at one version and opencv-contrib-python at another, so the install cell clears all three and reinstalls the pinned headless wheel last. Same code as the Colab cell, from `notebooks/colab_helpers.py`.
+
+**Caching the data, Kaggle's way.** Run the notebook once, then `File > Save Version > Save & Run All (Commit)`. When that version finishes, its output holds the prepared `data/` tree; create a dataset from that folder and attach it next time; the data cell finds it and skips the download. If Kaggle will not build a dataset from a folder that size, skip the cache: re-downloading is only a few minutes.
+
+**What genuinely cannot work there.**
+
+* The Streamlit GUI: Kaggle exposes no port to you.
+* A full Stage 2 training run (three families, three seeds, 100 epochs) in one 12-hour session. One family and one seed at a time does fit, and the trainer resumes from `last.pt`, so save `outputs/runs/` as a dataset between sessions.
+* Google Drive paths from the Colab notebook, and any step that assumes `/content` exists.
+* Anything you did not save: the installed packages and the whole container disappear with the session, so a restart means running from the first cell again.
+
+**How this notebook was checked.** It has not been executed on Kaggle; the timings above say so where they are estimates. What was checked: every code cell compiles, and the bootstrap cell was executed against a simulated `/kaggle` tree with a zip dataset, with an extracted one, with two copies attached (it must refuse), and with nothing attached (it must fail loudly) (`tests/test_notebooks.py`). `tests/test_kaggle_helpers.py` covers the attached-data detection, the copy, the GPU gate and the device read-back.
+
+## 15. License
+
+This project is released under the MIT License; the full text is in [`LICENSE`](LICENSE). The datasets and the pretrained detectors keep their own terms, described in section 11, and are not covered by it.

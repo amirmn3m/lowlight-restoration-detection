@@ -1,0 +1,92 @@
+# CORRECTION (2026-12-13, after the mixed-precision finding). The recipe below was
+# designed against the wrong cause. The arm that isolated it: the same config and
+# seed on a T4 with amp on gave gradient norms of 21, 27, 61, 191, 123, 211, 253 and
+# validation 14.1 dB at epoch 5 falling to 11.6 by epoch 10; with amp off the same
+# recipe gave gradient norms of 1.213, 0.711, 0.652, 0.687, 0.690, 0.708, 0.824,
+# 0.807, 0.799, 0.781 and validation rising to 17.719 dB at epoch 9 with the training
+# loss monotone from 0.5741 to 0.2879. One variable, same data, same seed. Mixed
+# precision was the destabiliser, through the SSIM term's half-precision variance.
+# This file is kept because its knobs are still reasonable and its records are real,
+# but it is not the fix. amp is off in every training config now.
+#
+# Stage 2, stabilised stronger recipe: the anti-overfitting intent, without the
+# ingredient that destabilised the run.
+#
+# What happened with configs/stage2_strong.yaml, ae seed 0 on the T4 (EMA-reported
+# validation PSNR, raw training loss):
+#   ep 9   train 0.5097  val 14.149
+#   ep 10  train 0.5525  val 14.504   <- peak
+#   ep 11  train 0.5552  val 11.615
+#   ep 13  train 0.5233  val 14.940
+#   ep 17  train 0.5865  val  9.011
+#   ep 19  train 0.6231  val 12.290
+# The training loss climbs while the learning rate decays, and the validation
+# swings several dB between neighbouring epochs. That is not slow overfitting; the
+# base recipe never left 12.5-15.5 dB in 100 epochs.
+#
+# What the checks ruled out, with the numbers in RUN_STAGE2_STABLE.md:
+# * the targets are not corrupt: over all 440 pairs the augmented high frame keeps
+#   a mean of 0.18-0.84 and a bounded clipped fraction, and the pair
+#   correspondence survives every transform;
+# * the optimiser is not the cause: the rate at epoch 10-12 is 9.8e-5, i.e. the
+#   peak, warmup is one epoch, clipping at norm 1.0 is already on and fires, and
+#   weight decay in AdamW is decoupled, so it does not raise the step size;
+# * the dropout-before-BatchNorm story does not hold either: scoring the
+#   validation set with batch statistics instead of running statistics shows the
+#   same 0.7-1.3 dB gap with dropout 0.1 and with dropout 0, so that gap is a
+#   property of the evaluation, not of this recipe.
+#
+# What is left is the two changes that alter the loss surface itself: dropout in a
+# BatchNorm trunk, and a photometric jitter strong enough to pin target pixels at
+# 1.0 on 53 of the 440 pairs (worst pair 24 percent of its pixels). This file
+# removes the first and softens the second, and keeps everything that made the
+# recipe worth trying.
+#
+# Still unproven: that this is stable over the full 100-epoch budget on a T4, and
+# that it beats the base recipe on the last epoch. The crossing test in
+# RUN_STAGE2_STABLE.md is evidence over 22 epochs, not a result.
+#
+# Run it with:
+#   python scripts/train_restoration.py --config configs/stage2_strong_stable.yaml --family ae --seed 0
+
+extends: stage2.yaml
+stage: stage2
+
+stage2:
+  restoration:
+    # Inherited from stage2.yaml and restated here: see the correction at the top.
+    amp: false
+    # No dropout. It sits on the bottleneck, upstream of the decoder's BatchNorm
+    # layers, so during training those layers normalise activations that a random
+    # mask has rescaled, and the running statistics they accumulate describe a
+    # distribution that the validation pass never sees. Removing it is the
+    # conservative choice: the regularisation it was there for is available from
+    # weight decay and from the augmentation, neither of which touches the
+    # normalisation statistics.
+    dropout: 0.0
+
+    optimizer:
+      # Kept from the strong recipe. Decoupled in AdamW, so it shrinks the weights
+      # without touching the step size: it cannot cause the instability above.
+      weight_decay: 0.01
+      # Tighter than the inherited 1.0, and it does NOT bound the step: with AdamW
+      # the clip runs before the step and Adam then divides by the RMS of the
+      # gradient that was just clipped, so a uniform rescale cancels. Measured on
+      # identical gradients, one step moved the weights by 6.4014e-03 with no clip
+      # and 6.4014e-03 with a clip at 0.5, ratio 1.000, and the same at a gradient
+      # norm of 429. It is kept only as a NaN/inf guard. The gradient norm is
+      # logged every epoch (train_grad_norm in history.json): a symptom to read,
+      # not a control to turn.
+      grad_clip_norm: 0.5
+
+    data:
+      # The geometric augmentation is kept as it was: it never touches pixel
+      # values, and it cannot unpair a sample.
+      rotate: 5.0
+      scale: 0.15
+      # The photometric jitter is halved. Contrast and colour both push the bright
+      # reference upward, and combined with the inherited brightness they pinned
+      # 53 of the 440 targets at 1.0 (one pair at 24 percent of its pixels). A
+      # target the network cannot reach is a gradient that never stops pushing.
+      contrast: 0.1
+      colour: 0.02

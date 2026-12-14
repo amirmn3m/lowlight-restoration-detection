@@ -1,0 +1,103 @@
+# What must never be committed, and why. One rule per reason; no blanket
+# patterns. If a new artefact appears, add the line that names it here rather
+# than widening one that already exists.
+
+# --- Python bytecode -------------------------------------------------------
+# Rebuilt on every import. A committed .pyc is stale the moment a .py changes,
+# and Python will happily run the stale one.
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# --- The virtual environment ----------------------------------------------
+# README section 2 builds it; it is machine specific and several hundred MB.
+# A committed .venv/ would also commit a torch build for one OS and one driver.
+.venv/
+venv/
+env/
+
+# --- The datasets ---------------------------------------------------------
+# About 1.9 GB, and both carry research-only terms (LOL and ExDark are licensed
+# for academic use, not redistribution), so neither may sit in a repo:
+#   data/raw/            the downloaded LOL pairs, ExDark images and the
+#                        authors' ExDark_Annno archive
+#   data/processed/      the YOLO label trees and the hard-linked image tree
+#                        built by scripts/convert_labels.py (minutes to rebuild
+#                        from data/raw)
+#   data/manifest.json   SHA-256 of every downloaded image, written by
+#                        scripts/make_manifest.py (one hash per file, ~7,400 lines)
+data/raw/
+data/processed/
+data/manifest.json
+# run_grid.py --smoke writes its own miniature tree here (four synthetic frames,
+# eight synthetic pairs) with its run directories under data/smoke/outputs, so that
+# a one-epoch run can never sit in outputs/runs looking like a result. It is
+# generated, meaningless as science, and must not be committed.
+data/smoke/
+
+# --- Archives -------------------------------------------------------------
+# The delivery archive scripts/build_archive.py writes, and the Drive-era
+# project zip. Both are copies of the tree that git already holds.
+*.zip
+*.tar
+*.tar.gz
+
+# --- Run outputs ----------------------------------------------------------
+# Every script writes a fresh <outputs.root>/runs/<stamp>_<stage>/ and never
+# overwrites an earlier one, so this directory is the history of every
+# experiment: results.csv, stats.csv/json/md, figures, run.log, pip-freeze.txt.
+# It is results, not code, and it grows without limit. The directory's own
+# README explains the layout and is tracked.
+outputs/*
+!outputs/README.md
+
+# The two grid scripts (make_detection_grid.py, make_stage3_grid.py) and every
+# other script write inside their run directory under outputs/runs/, so the line
+# above already covers what the grid writes. Anything a run leaves in the tree
+# root instead is a log, and logs are not evidence anyone can re-derive.
+*.log
+
+# --- Model weights --------------------------------------------------------
+# last.pt and best.pt per training run (Stage 2 writes both), the detector
+# weights ultralytics downloads on first use, and any exported model. A
+# checkpoint is reproduced by training and named in the run's metadata.json;
+# the detector weights are re-fetched from their published release.
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+*.torchscript
+
+# --- Experiment trackers --------------------------------------------------
+# No run in this project uses one today. If wandb or a TensorBoard writer is
+# ever switched on, its log duplicates outputs/runs/ and belongs outside git.
+wandb/
+*.wandb
+lightning_logs/
+events.out.tfevents.*
+
+# --- The setup log --------------------------------------------------------
+# The bootstrap writes the transcript of its own install here. It names one
+# machine's paths and wheel versions, nothing reads it, and it is the file most
+# likely to carry a local path by accident.
+setup-log.txt
+setup-log/
+
+# --- Test and lint caches -------------------------------------------------
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Notebook checkpoints -------------------------------------------------
+# Colab and Jupyter write these beside the notebook; they are stale copies of it.
+.ipynb_checkpoints/
+
+# --- Editors and OS -------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

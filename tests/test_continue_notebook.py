@@ -1,0 +1,257 @@
+"""colab_continue.ipynb: every cell compiles and points at things that exist.
+
+These are the checks that would have caught, before a session did: a cell calling a
+helper with the wrong signature, a cell reading a summary key that does not exist, a
+training cell that ignored the approved recipe, and a copy cell that left the evidence
+behind (D14).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from src.config import load_config
+
+ROOT = Path(__file__).resolve().parents[1]
+NOTEBOOK = ROOT / "notebooks" / "colab_continue.ipynb"
+
+
+def _cells() -> list[str]:
+    nb = json.loads(NOTEBOOK.read_text())
+    return ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+
+
+def test_every_code_cell_compiles() -> None:
+    for index, source in enumerate(_cells()):
+        compile(source, f"cell{index}", "exec")
+
+
+def test_every_script_and_config_a_cell_names_exists() -> None:
+    for source in _cells():
+        for ref in set(re.findall(r"(?:scripts|configs)/[\w.]+", source)):
+            assert (ROOT / ref).exists(), f"the notebook names {ref}, which is not in the project"
+
+
+def test_no_cell_reads_a_summary_shape_that_does_not_exist() -> None:
+    joined = "\n".join(_cells())
+    assert 'summary.get("runs"' not in joined and "summary.get('runs'" not in joined
+    assert "newest_resumable(\"stage2\"" not in joined
+
+
+def test_training_uses_the_approved_recipe_with_amp_off() -> None:
+    training = next(s for s in _cells() if "train_restoration.py" in s)
+    assert "configs/stage2_strong_stable.yaml" in training
+    cfg = load_config(ROOT / "configs" / "stage2_strong_stable.yaml", [])
+    assert cfg.stage2.restoration.amp is False
+    assert cfg.stage2.restoration.determinism is True
+
+
+def test_the_copy_cell_carries_the_baseline_evidence() -> None:
+    """The baseline per-image records live outside outputs/runs, and used to be left behind."""
+    helper = (ROOT / "notebooks" / "colab_helpers.py").read_text(encoding="utf-8")
+    assert 'project / "outputs" / "cache"' in helper
+    assert 'target / "cache"' in helper
+    assert "archive_source.json" in helper
+
+
+@pytest.mark.parametrize("name", ["stage2.yaml", "stage2_strong.yaml", "stage2_strong_stable.yaml"])
+def test_mixed_precision_is_off_in_every_training_config(name: str) -> None:
+    assert load_config(ROOT / "configs" / name, []).stage2.restoration.amp is False
+
+
+def test_the_resume_helper_keeps_its_documented_signature() -> None:
+    import inspect
+
+    import sys
+    sys.path.insert(0, str(ROOT / "notebooks"))
+    from colab_helpers import newest_resumable
+
+    assert list(inspect.signature(newest_resumable).parameters) == ["family", "seed", "project"]
+    with pytest.raises(TypeError):
+        newest_resumable("stage2", "ae", seed=0)  # the call the notebook once made
+
+
+def test_the_notebook_never_calls_the_helper_with_a_stage_name() -> None:
+    for source in _cells():
+        assert 'newest_resumable("stage2"' not in source
+
+
+def test_the_preflight_runs_before_data_and_before_training() -> None:
+    cells = _cells()
+    first = next(i for i, s in enumerate(cells) if "run_preflight" in s)
+    train = next(i for i, s in enumerate(cells) if "train_restoration.py" in s)
+    data = next(i for i, s in enumerate(cells) if "download_data.py" in s)
+    assert first < data < train
+    assert "expected_recipe_check" in cells[train]
+
+
+def test_the_data_cell_downloads_first_and_caps_the_drive_tar() -> None:
+    cell = next(s for s in _cells() if "TAR_TIMEOUT_MINUTES" in s)
+    assert cell.index("download_data.py") < cell.index('"tar"')
+    assert "timeout=TAR_TIMEOUT_MINUTES" in cell and "TimeoutExpired" in cell
+
+
+def test_the_restoration_pass_is_fp32() -> None:
+    assert load_config(ROOT / "configs" / "stage3.yaml", []).stage3.amp is False
+
+
+def test_the_clone_cell_records_which_commit_it_ran() -> None:
+    """The audit's case: a tree was used and nothing recorded which version of it."""
+    clone = next(s for s in _cells() if "clone_or_update" in s)
+    assert "CHECKOUT" in clone and "archive_source.json" in clone
+    assert "REPO_URL" in clone, "the cell does not name the repository it clones"
+    assert "PIN" in clone, "there is no way to run an older commit on purpose"
+
+
+def test_the_register_checks_behaviour_rather_than_source_text() -> None:
+    """The audit's case: a comment containing the right words satisfied every check."""
+    register = next(s for s in _cells() if "EXPECTED_FINGERPRINT" in s)
+    assert "run_pytest(" in register, "the fp16 SSIM test is not run"
+    assert "tests/test_image_metrics.py" in register
+    assert 'load_config(PROJECT / CONFIG, [])' in register
+    assert "format_epoch_line(" in register
+    for grep in ('in stage2', 'in metrics', 'in trainer', '"skipped %d/%d" in'):
+        assert grep not in register, f"the register still greps the source: {grep}"
+
+
+def test_the_training_cell_selects_a_finished_run_by_recipe() -> None:
+    training = next(s for s in _cells() if "train_restoration.py" in s)
+    assert "recipe_fingerprint(" in training
+    assert "recipe=RECIPE" in training
+
+
+def test_the_copy_cell_marks_its_folder_canonical() -> None:
+    """One implementation, called after each stage and again at the end.
+
+    The copy used to be inline in the last cell only, so a crash in Stage 3 or Stage 4 lost the
+    session's training. The marking now lives in ``copy_results_to_drive``, and every copy cell
+    calls it.
+    """
+    cells = _cells()
+    copy_cells = [s for s in cells if "copy_results_to_drive(" in s]
+    assert len(copy_cells) >= 3, f"the copy is not called after each stage: {len(copy_cells)} cell(s)"
+    helper = (ROOT / "notebooks" / "colab_helpers.py").read_text(encoding="utf-8")
+    assert "mark_results_folder(" in helper
+    assert "def copy_results_to_drive(" in helper
+
+
+def test_the_data_cell_counts_every_extension_and_takes_the_total_from_the_config() -> None:
+    """Two numbers a reader acts on: the frame count and the split size.
+
+    The data cell printed ``len(list(EXDARK.rglob("*.jpg")))``, which is 6,195 of the
+    7,363 frames on the mirror this project downloads, and the baseline cell carried
+    ``EXPECTED_FRAMES = 2563``, a second authority for a number that lives in
+    ``configs/stage1.yaml``.
+    """
+    cells = _cells()
+    data = next(s for s in cells if "data already on disk" in s)
+    assert "count_images" in data
+    assert "rglob('*.jpg')" not in data and 'rglob("*.jpg")' not in data
+    assert "glob('*.png')" not in data and 'glob("*.png")' not in data
+
+    baseline = next(s for s in cells if "EXPECTED_FRAMES" in s)
+    assert "EXPECTED_FRAMES = 2563" not in baseline
+    assert "data.exdark.expected.test_images" in baseline
+    config = load_config(ROOT / "configs" / "stage1.yaml", [])
+    assert config.data.exdark.expected.test_images == 2563
+
+
+def test_the_counter_the_data_cell_uses_sees_every_extension(tmp_path) -> None:
+    from PIL import Image
+
+    from src.data.download import count_images
+
+    directory = tmp_path / "exdark"
+    directory.mkdir()
+    for name in ("a.jpg", "b.JPG", "c.png"):
+        Image.new("RGB", (2, 2), (1, 2, 3)).save(directory / name)
+    (directory / ".DS_Store").write_bytes(b"clutter")
+    assert count_images(directory) == 3
+
+
+def test_a_module_from_the_previous_tree_cannot_survive_the_unpack(tmp_path: Path) -> None:
+    """The Colab proof: new file on disk, old code in memory.
+
+    The unpack replaces the project under a live kernel. Python serves the module it
+    already imported, so ``src.preflight`` kept running the previous tree's code while
+    its traceback pointed at the new file. This test builds that exact situation in a
+    subprocess (a throwaway ``src`` package has to be imported and dropped, which would
+    unload the real project's modules under the other tests) and requires the
+    invalidation to make the new code win.
+    """
+    import hashlib
+    import json
+    import subprocess
+    import sys
+
+    project = tmp_path / "project"
+    (project / "src").mkdir(parents=True)
+    (project / "src" / "__init__.py").write_text("", encoding="utf-8")
+    (project / "src" / "value.py").write_text("VALUE = 'old'\n", encoding="utf-8")
+
+    script = f'''
+import importlib, json, sys
+from pathlib import Path
+
+project = Path({str(project)!r})
+sys.path.insert(0, {str(ROOT / "notebooks")!r})
+sys.path.insert(0, str(project))
+from colab_helpers import assert_loaded_from_project, invalidate_project_modules
+
+import src.value as first
+before = first.VALUE
+
+# the unpack: the file on disk is replaced under the kernel that already imported it
+(project / "src" / "value.py").write_text("VALUE = 'new'\\n", encoding="utf-8")
+importlib.invalidate_caches()
+import src.value as still_old
+stale = still_old.VALUE
+
+dropped = invalidate_project_modules(project)
+fresh = importlib.import_module("src.value").VALUE
+loaded = assert_loaded_from_project(project, ["src.value"])
+print(json.dumps({{"before": before, "stale": stale, "fresh": fresh,
+                   "dropped": dropped, "file": loaded[0]["file"],
+                   "sha256": loaded[0]["sha256"]}}))
+'''
+    finished = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, cwd=str(project)
+    )
+    assert finished.returncode == 0, finished.stderr
+    report = json.loads(finished.stdout.strip().splitlines()[-1])
+
+    # The harness has to show the defect before the fix may claim anything: without the
+    # invalidation the cached module answers with the old value.
+    assert report["before"] == "old"
+    assert report["stale"] == "old", "a plain re-import must be shown to serve the old code"
+    assert report["fresh"] == "new", "the invalidation did not make the new code win"
+    assert "src" in report["dropped"] and "src.value" in report["dropped"]
+    assert report["file"] == str((project / "src" / "value.py").resolve())
+    assert report["sha256"] == hashlib.sha256(b"VALUE = 'new'\n").hexdigest()
+
+
+def test_the_register_refuses_a_module_loaded_from_outside_the_tree(tmp_path: Path) -> None:
+    """The proof has to be able to fail, or it is a printed assertion."""
+    import sys
+
+    sys.path.insert(0, str(ROOT / "notebooks"))
+    from colab_helpers import assert_loaded_from_project
+
+    with pytest.raises(RuntimeError, match="still running the previous tree"):
+        assert_loaded_from_project(tmp_path, ["json"])
+
+
+def test_the_unpack_cell_invalidates_and_the_install_cell_proves_the_loaded_code() -> None:
+    """Where the two steps live matters: the proof needs the dependencies installed."""
+    cells = _cells()
+    unpack = next(s for s in cells if "archive_source.json" in s)
+    install = next(s for s in cells if "requirements-colab.txt" in s)
+    assert "invalidate_project_modules" in unpack
+    assert "assert_loaded_from_project" in install
+    for module in ("src.preflight", "src.stage3", "src.external", "src.data.download"):
+        assert module in install, f"the proof does not cover {module}"
+    assert cells.index(unpack) < cells.index(install)

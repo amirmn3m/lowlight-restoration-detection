@@ -1,0 +1,77 @@
+# Stage 3: the measurement the thesis turns on.
+#
+# For every trained Stage 2 checkpoint, restore the ExDark test split with it, run
+# the frozen detector on the restored frames, and score them with the Stage 1
+# protocol, so the new row drops into the baseline table next to `none`, `gamma`
+# and `clahe`.
+#
+# It extends stage2.yaml (and through it stage1.yaml), so the detector, the image
+# size, the confidence threshold, the NMS IoU, the detection cap, the bootstrap and
+# the strata are the same objects the baseline used. Nothing in this file may
+# change any of them: a restored row that was measured with a different setting is
+# not comparable, and comparability is the whole point of the stage.
+extends: stage2.yaml
+stage: stage3
+
+stage3:
+  # Which checkpoint of each Stage 2 run to measure. `last` is the primary result
+  # (the end of the fixed 100-epoch budget, the same for every family and seed);
+  # `best` is the best-by-validation one, reported as a secondary result.
+  checkpoint: last
+
+  # Images per cached chunk. One chunk is the unit of resume: the per-image
+  # detections of a finished chunk are written to disk and never recomputed, so a
+  # Colab session that dies loses at most the chunk it was in. 512 puts six chunks
+  # over the 2,563 test images.
+  chunk_images: 512
+
+  # Reuse those chunks on the next attempt.
+  resume: true
+
+  # Largest frame, in pixels, restored in a single forward pass. ExDark's test split
+  # holds 69 frames above 4 MP (the largest is 4320x3240, 13,996,800 px). A single
+  # pass over 14 MP needs about 17 GB in fp32 (measured 1.2 GB per megapixel), more
+  # than a 15 GB T4 has. So a frame above this limit is restored at NATIVE
+  # resolution in overlapping 1024 px tiles with 128 px of context, never
+  # downscaled: no frame is resampled, every frame in the split is scored, and the
+  # tiled output is bit-identical to a single pass (tests/test_stage3.py). The
+  # count of tiled frames is written into every row. 4 MP = 2048x2048.
+  # 0 disables tiling and runs every frame in one pass.
+  max_restore_pixels: 4194304
+
+  # The size every frame is worked on at. One documented size for every frame in every
+  # arm: a frame whose long side exceeds this is DOWNSCALED (never cropped, never
+  # upscaled) before it is preprocessed or restored, and the ground-truth boxes are
+  # scaled by the same factor so predictions and labels stay in one coordinate frame.
+  # 640 is the detector's own imgsz - the size the frame would be letterboxed to anyway -
+  # so a restored frame and a baseline frame reach the detector at the same size, in one
+  # resample each. Every row records this value, how many frames it downscaled and the
+  # largest source frame; the Stage 4 report prints them and refuses to mix rows that
+  # disagree. 0 keeps native sizes (Stage 1 and the baselines).
+  working_size: 640
+
+  # The alpha dose response. `python scripts/run_stage3.py --blend` measures one row per
+  # value here, with the detector shown alpha * restored + (1 - alpha) * raw, which turns
+  # a binary "did restoration help" into a curve and separates "this restorer's output is
+  # wrong" from "any change to the frame hurts". 1.0 is the plain restored row and is
+  # measured once, as that row, never as a second entry. 0 is refused: that row is the
+  # baseline and Stage 1 already measured it. Each alpha has its own cache fingerprint,
+  # its own row directory and its own row name (`ae(seed=0,alpha=0.5)`), and every row
+  # records how many frames the restorer actually changed - the effective n of that row.
+  # Ascending, no duplicates, each in (0, 1]. Empty disables the sweep.
+  blend_alphas: [0.25, 0.5, 0.75, 1.0]
+
+  # The restoration pass is fp32. It produces the pixels the detector is scored on, and
+  # a half-precision path there would put a numerical difference between the restored
+  # rows and the baseline rows that the comparison is not about. Stage 2 training
+  # showed fp16 changing results badly (see DEFECTS.md, D9). Cost: the restoration
+  # pass is slower than fp16 on a T4 and uses about twice the activation memory
+  # (hence the 4 MP single-pass limit above). The timing is not yet measured on the
+  # T4; Stage 2 showed fp16 buying nothing measurable at training size. It is recorded
+  # in every row.
+  amp: false
+
+  # Re-score the row's own detections with Ultralytics' matcher and AP code. The
+  # row already carries the run's own mAP; this second number is the evidence that
+  # a restored row went through the same metric as a baseline row.
+  metric_cross_check: true

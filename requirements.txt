@@ -1,0 +1,55 @@
+# Pinned dependencies for Python 3.11 on Windows 11.
+#
+# IMPORTANT: install torch and torchvision FIRST, from the CUDA index, not from
+# PyPI. The PyPI Windows wheel is CPU-only, and a CPU build makes every run
+# unusably slow while still "working". See README, step 2:
+#
+#   pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
+#
+# After that, this file installs the rest and leaves the CUDA build alone.
+
+# --- deep learning -----------------------------------------------------------
+torch==2.14.1
+torchvision==0.29.1
+ultralytics==8.4.233
+
+# --- data and numbers --------------------------------------------------------
+numpy==2.2.6
+pandas==2.3.3
+# opencv-contrib-python, not opencv-python: it is the same build plus the extra modules,
+# and BRISQUE (src/quality.py) lives in cv2.quality, which is contrib-only. Installing both
+# distributions would put two cv2/ directories in one environment.
+opencv-contrib-python==4.14.0.94
+pillow==12.3.0
+matplotlib==3.10.9
+# scipy: the notebook's import check requires it, and pandas' statistical helpers
+# pull it in anyway; pinned here so the file is the whole story.
+scipy==1.15.3
+
+# --- data access, io, config -------------------------------------------------
+huggingface-hub==2.7.0
+requests==2.34.2
+pyyaml==6.0.4
+# einops: the vendored Retinexformer architecture (src/vendor/retinexformer_arch.py)
+# imports it, and that arch is one of the two external arms. Without it the
+# Retinexformer adapter cannot be built, so it is not optional.
+einops==0.8.2
+tqdm==4.70.1
+
+# --- gui ---------------------------------------------------------------------
+streamlit==1.65.0
+
+# --- Stage 2 evaluation ------------------------------------------------------
+# LPIPS, the learned perceptual distance the restoration models are scored with.
+# Optional: without it a training run still reports PSNR and SSIM and records
+# lpips as null, rather than reporting a different distance under the same name.
+# The package ships its own linear weights; the AlexNet backbone comes from
+# torchvision and is downloaded on first use.
+lpips==0.1.4
+
+# --- tests -------------------------------------------------------------------
+# piq: the second BRISQUE implementation used to check that the primary quality axis
+# orders frames the way the reference implementation does. Not used for any reported score.
+piq==0.8.0
+
+pytest==9.2.0

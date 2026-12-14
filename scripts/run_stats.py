@@ -1,0 +1,1191 @@
+"""Stage 4/5: the statistics that turn the detection rows into claims.
+
+Stage 3 measures a row per frame and per detector. This script answers the question the
+thesis is built on: is any of those differences real, is it large, and does image quality
+transfer to detection at all?
+
+It reads a Stage 3 run directory, which now holds the per-image detections behind every
+row (`per_image.json`), and produces:
+
+* a paired comparison of each restoration family against each baseline, per image where
+  the per-image records exist and per seed where they do not, with the Wilcoxon
+  signed-rank test the proposal names,
+* a percentile bootstrap interval on each difference,
+* Holm-Bonferroni across the whole family-by-baseline grid, because nine tests at once
+  will produce a "significant" result by chance about a third of the time,
+* effect sizes, so a small p-value is not mistaken for a large difference,
+* the proposal's decision rule, which needs the interval to exclude zero, the Holm
+  correction to survive, and the difference to beat the between-seed variance,
+* the transfer coefficient (delta-AP per unit delta-BRISQUE) at image level, where the
+  claim is made: one point per image, quality paired to detection by image id, read from
+  the `quality.json` each Stage 3 row writes. A row without one is named, not dropped
+  silently,
+* the same coefficient at seed level, which has three points per family and describes
+  almost nothing - it is reported because the proposal asks for it, and labelled as such,
+* Spearman's coefficient between image quality and detection over those same points.
+
+The output says in words which verdict each comparison earned, including the ones that
+decided nothing. A table that only printed p-values would let a reader believe a
+three-seed comparison had settled something.
+
+    python scripts/run_stats.py --stage3-run outputs/runs/<stamp>_stage3
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
+from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
+from src.logging_utils import write_json, write_text  # noqa: E402
+from src.stage3 import (  # noqa: E402
+    read_cached_records,
+    require_same_frames,
+    require_same_geometry,
+)
+from src.stats import (  # noqa: E402
+    ALPHA,
+    MIN_PAIRS,
+    PairedTest,
+    compare_grid,
+    correct_across_tables,
+    dataset_level_difference,
+    image_level_transfer,
+    two_axis_sign_check,
+    per_image_scores,
+    seed_level_compare,
+    spearman,
+    transfer_coefficient,
+)
+
+#: Metric columns the report carries, and what they are called in prose.
+METRICS = (("map50", "mAP@0.5"), ("map50_95", "mAP@0.5:0.95"))
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the command line."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    add_config_arguments(parser)
+    parser.set_defaults(config=Path("configs/stage4.yaml"))
+    parser.add_argument(
+        "--stage3-run",
+        type=Path,
+        default=None,
+        help="the Stage 3 run directory to analyse (default: the newest with per_image.json)",
+    )
+    parser.add_argument(
+        "--detector",
+        action="append",
+        default=None,
+        help="only this detector (repeatable; default: every detector in the run)",
+    )
+    parser.add_argument(
+        "--iterations",
+        type=int,
+        default=None,
+        help="bootstrap resamples (default: stage4.iterations)",
+    )
+    parser.add_argument(
+        "--allow-missing-caches",
+        action="store_true",
+        help=(
+            "analyse the rows whose per-image records are present even though others are "
+            "missing. Off by default: a resumed session that lost a row's cache used to drop "
+            "that row from every table with one warning line, which is how both published arms "
+            "could disappear from a report that still looked complete."
+        ),
+    )
+    parser.add_argument(
+        "--no-images",
+        action="store_true",
+        help="ignore the per-image records and compare seed means only, which decides nothing",
+    )
+    parser.add_argument(
+        "--no-dataset-level",
+        action="store_true",
+        help=(
+            "skip the dataset-level interval for the headline drop. It resamples images and "
+            "recomputes mAP on every resample for both arms, so it costs about two row "
+            "bootstraps per comparison; on by default because it is the interval the "
+            "headline sentence needs."
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def newest_stage3_run(runs_root: Path) -> Path | None:
+    """The newest Stage 3 run directory that has a per-image index."""
+    candidates = [
+        path for path in sorted(Path(runs_root).glob("*_stage3")) if (path / "per_image.json").is_file()
+    ]
+    return candidates[-1] if candidates else None
+
+
+def load_rows(run_dir: Path) -> pd.DataFrame:
+    """The Stage 3 run's own rows, in the baseline table's columns."""
+    path = Path(run_dir) / "results.csv"
+    if not path.is_file():
+        raise RuntimeError(f"{path} is missing, so there are no measured rows to analyse")
+    return pd.read_csv(path)
+
+
+def load_baseline_rows(run_dir: Path) -> pd.DataFrame:
+    """The recomputed baseline rows, when the run measured them.
+
+    The file is written from the same row layout as ``results.csv``, so its detector column is
+    ``model``. The analysis below asks for ``detector``, the name the older nine-field summary
+    used, so the column is carried under both names here rather than at every call site.
+    """
+    path = Path(run_dir) / "baseline_reproduction.csv"
+    if not path.is_file():
+        return pd.DataFrame()
+    frame = pd.read_csv(path)
+    if "detector" not in frame.columns and "model" in frame.columns:
+        frame["detector"] = frame["model"]
+    return frame
+
+
+def _label_alpha(label: str) -> float | None:
+    """The alpha a row's label carries, or ``None`` when the label carries none."""
+    if "alpha=" not in label:
+        return None
+    tail = label.split("alpha=", 1)[1].rstrip(")")
+    try:
+        return float(tail)
+    except ValueError:
+        return None
+
+
+def families_from(entries: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """``{family: [label per seed]}`` from the per-image index."""
+    families: dict[str, list[str]] = {}
+    for entry in entries:
+        if entry.get("kind") != "restoration":
+            continue
+        label = str(entry["preprocessing"])
+        # A blended row is a point on a dose-response curve, not a seed of the family: folding
+        # `ae(seed=0,alpha=0.5)` into the family mean would average four alphas into the
+        # headline and treat their spread as between-seed variance, which could let a family
+        # reach "supported" on an alpha spread. Stage 3 kept the two apart; this does too.
+        # The alpha is read out of the label rather than matched as text: the old guard tested
+        # for the substring ",alpha=1", which blend_label can never produce (alpha 1.0 keeps
+        # the plain name), so that clause was dead and the guard read stronger than it was.
+        if _label_alpha(label) not in (None, 1.0):
+            continue
+        families.setdefault(str(entry["family"]), []).append(label)
+    return {family: sorted(labels) for family, labels in sorted(families.items())}
+
+
+def stage2_metrics(row: dict[str, Any], checkpoint: str = "last") -> dict[str, float]:
+    """The image metrics a Stage 2 run recorded, as restored and as input.
+
+    Args:
+        row: One row of the Stage 3 ``results.csv``, which names its restoration run.
+        checkpoint: ``last`` or ``best``, matching the Stage 3 measurement.
+
+    Returns:
+        ``{psnr, lpips, input_psnr, input_lpips}`` with NaN for anything the run did not
+        record. LPIPS is NaN when the run could not compute it, which the transfer
+        coefficient then refuses rather than treating as zero.
+    """
+    empty = {"psnr": float("nan"), "lpips": float("nan"), "input_psnr": float("nan"), "input_lpips": float("nan")}
+    run = row.get("restoration_run")
+    if not run:
+        return empty
+    path = Path(str(run)) / "results.json"
+    if not path.is_file():
+        return empty
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return empty
+    metrics = payload.get("metrics") or payload
+    key = "primary" if checkpoint == "last" else "best_by_validation"
+    restored = metrics.get(key) or {}
+    baseline = metrics.get("input_baseline") or {}
+    return {
+        "psnr": float(restored.get("psnr", float("nan"))),
+        "lpips": float(restored.get("lpips", float("nan"))),
+        "input_psnr": float(baseline.get("psnr", float("nan"))),
+        "input_lpips": float(baseline.get("lpips", float("nan"))),
+    }
+
+
+def comparison_table(tests: list[PairedTest], metric: str, detector: str) -> pd.DataFrame:
+    """One row per comparison, with the numbers and the verdict in words."""
+    rows = []
+    for test in tests:
+        rows.append(
+            {
+                "detector": detector,
+                "metric": metric,
+                "comparison": test.label,
+                "unit": test.unit,
+                "n": test.n,
+                "effective_n": test.effective_n,
+                "dropped_zeros": test.dropped_zeros,
+                "dropped_non_finite": test.dropped_non_finite,
+                "holm_tests": test.holm_tests,
+                "mean_difference": test.mean_difference,
+                "ci_low": test.interval.low,
+                "ci_high": test.interval.high,
+                "p_value": test.p_value,
+                "p_holm": test.p_adjusted,
+                "rank_biserial": test.rank_biserial,
+                "cohens_dz": test.dz,
+                "seed_variance": (test.seed_rule or {}).get("between_seed_variance"),
+                "verdict": test.verdict,
+                "why": "; ".join(test.reasons),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def markdown_report(
+    run_dir: Path,
+    tables: dict[str, pd.DataFrame],
+    coefficients: list[dict[str, Any]],
+    correlations: list[dict[str, Any]],
+    notes: list[str],
+    iterations: int,
+    confidence: float,
+    dataset_level: list[dict[str, Any]] | tuple = (),
+    image_level: list[dict[str, Any]] | tuple = (),
+    geometry: dict[str, Any] | None = None,
+    one_seed: bool = False,
+    seeds_per_family: dict[str, int] | None = None,
+) -> str:
+    """The report a reader can put in front of a supervisor."""
+    lines: list[str] = []
+    lines.append("# Stage 4/5: what the detection table can support")
+    lines.append("")
+    lines.append(
+        "Every comparison below is paired: the same images go through both frames, so the "
+        "difference is the frame and not the difficulty of the sample. The test is the "
+        "Wilcoxon signed-rank test the proposal names, the interval is a percentile "
+        f"bootstrap over the paired units with {iterations} resamples at {confidence:.0%}, "
+        "and the correction is one Holm-Bonferroni pass over every test this report prints, "
+        "not one pass per table."
+    )
+    lines.append("")
+    lines.append(
+        "A difference is reported as supported only when the interval excludes zero, the "
+        "Holm-adjusted p-value is below "
+        f"{ALPHA}, and the difference is larger than the between-seed standard deviation. A row that "
+        "fails any of those says which condition failed, because \"not significant\" is not "
+        "an answer on its own."
+    )
+    lines.append("")
+    if geometry:
+        size = int(geometry.get("working_size") or 0)
+        if size:
+            lines.append(
+                f"**Frame geometry.** Every row in this report was measured on frames whose "
+                f"long side is at most **{size} px**. A frame above that was downscaled before "
+                f"it was preprocessed or restored, never cropped and never upscaled, and the "
+                f"ground-truth boxes were scaled by the same factor so the predictions and the "
+                f"labels stay in one coordinate frame. "
+                + (
+                    f"{geometry['frames_downscaled']} frame(s) were downscaled and "
+                    f"{geometry.get('frames_kept_at_size', 0)} were already at or below it, the "
+                    f"largest source frame being {geometry['largest_source_area_px']:,} px."
+                    if geometry.get("frames_downscaled")
+                    else "No frame exceeded it, so nothing was resampled before preprocessing."
+                )
+                + " A row measured at a different size would differ in geometry as well as in "
+                "treatment, so the report refuses to mix them."
+            )
+            if geometry.get("network_input_imgsz"):
+                lines.append("")
+                lines.append(
+                    f"**What the network is actually shown.** The working size above is the "
+                    f"resolution the frame was preprocessed or restored at, not the network's "
+                    f"input. The detector letterboxes every frame to a square "
+                    f"**{geometry['network_input_imgsz']}x{geometry['network_input_imgsz']}** "
+                    f"canvas (aspect preserved by padding, scaleup on, ultralytics "
+                    f"`rect=False`), so for a 4:3 frame the network sees "
+                    f"{geometry['network_input_imgsz']}x"
+                    f"{int(geometry['network_input_imgsz'] * 3 / 4)} of content inside that "
+                    f"square, in every arm. Our {size} and a paper's 640 are therefore not the "
+                    f"same statement unless the paper used the same letterbox."
+                )
+        else:
+            lines.append(
+                "**Frame geometry.** Every row in this report was measured at native frame "
+                "size; no frame was resized, cropped or upscaled."
+            )
+        lines.append("")
+    if one_seed:
+        counts = seeds_per_family or {}
+        detail = ", ".join(f"{family} {count}" for family, count in sorted(counts.items()))
+        lines.append(
+            "**Every row in this report measures one checkpoint per family.** The distinct "
+            f"seeds behind each family are: {detail or 'one each'}. These are measurements of "
+            "particular checkpoints on these 2,563 frames, not tests of a family: a second "
+            "training run of the same family could move any number here, and this design "
+            "cannot estimate by how much. The between-seed standard deviation, the seed-level "
+            "transfer coefficient and every verdict that depends on the third condition of the "
+            "decision rule are therefore reported as **not evaluable**, with the reason, rather "
+            "than as numbers. The image-level transfer coefficient is still reported, because "
+            "it is paired per image and needs no seeds."
+        )
+        lines.append("")
+    for metric, table in tables.items():
+        if table.empty:
+            continue
+        lines.append(f"## {metric}")
+        lines.append("")
+        header = (
+            "| comparison | unit | pairs | used | difference | 95% interval | p | Holm p | "
+            "rank-biserial | verdict |"
+        )
+        lines.append(header)
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        for row in table.to_dict("records"):
+            p_text = "not run" if pd.isna(row["p_value"]) else f"{row['p_value']:.4g}"
+            holm = "not run" if pd.isna(row["p_holm"]) else f"{row['p_holm']:.4g}"
+            effect = "n/a" if pd.isna(row["rank_biserial"]) else f"{row['rank_biserial']:+.2f}"
+            used = "-" if pd.isna(row["effective_n"]) else str(int(row["effective_n"]))
+            if row["dropped_zeros"]:
+                used += f" ({int(row['dropped_zeros'])} zero)"
+            # A refused row has no estimate. Printing "+nan" would put a number in a cell
+            # where the honest answer is that there is none, and the verdict column already
+            # says why.
+            if pd.isna(row["mean_difference"]) or pd.isna(row["ci_low"]) or pd.isna(row["ci_high"]):
+                difference_text, interval_text = "-", "-"
+            else:
+                difference_text = f"{row['mean_difference']:+.4f}"
+                interval_text = f"[{row['ci_low']:+.4f}, {row['ci_high']:+.4f}]"
+            lines.append(
+                f"| {row['comparison']} | {row['unit']} | {row['n']} | {used} | "
+                f"{difference_text} | {interval_text} | {p_text} | {holm} | {effect} | {row['verdict']} |"
+            )
+        lines.append("")
+        # The correction has to be checkable against the table it corrects. `holm_tests` is the
+        # size of the whole correction, stamped on every test, so the max over a table is the
+        # global count and not the table's own share: printing it as "this table contributes"
+        # had four tables each claiming the same 36 tests. The table's own share is counted
+        # here, and the global span is named beside it.
+        corrected_over = int(
+            pd.to_numeric(table["holm_tests"], errors="coerce").fillna(0).astype(int).max()
+        )
+        contributed = (
+            int(pd.to_numeric(table["p_value"], errors="coerce").notna().sum())
+            if "p_value" in table.columns
+            else 0
+        )
+        if corrected_over:
+            lines.append(
+                f"This table contributes **{contributed}** test"
+                f"{'' if contributed == 1 else 's'} to a single Holm correction over "
+                f"**{corrected_over}** reported test"
+                f"{'' if corrected_over == 1 else 's'} in all; every adjusted p-value in this "
+                "table was adjusted across that whole set, not within this table."
+            )
+        else:
+            lines.append(
+                "No test in this table contributed to the Holm correction: none of them "
+                "produced a p-value."
+            )
+        lines.append("")
+        lines.append(
+            "**used** is the effective n: the pairs the signed-rank test actually used. It "
+            "drops pairs whose difference is exactly zero, and a restorer that leaves a "
+            "frame unchanged produces those, so this can be smaller than the split. The "
+            "interval is a bootstrap over the **mean per-image difference**, which is the "
+            "per-image estimand; it is not an interval for the change in the dataset's mAP, "
+            "which is a different quantity."
+        )
+        lines.append("")
+        for row in table.to_dict("records"):
+            if row["why"]:
+                lines.append(f"- **{row['comparison']}**: {row['why']}.")
+        lines.append("")
+    lines.append("## The headline drop, dataset level")
+    lines.append("")
+    if dataset_level:
+        lines.append(
+            "A different quantity from the tables above, and the one a headline sentence "
+            "needs: the change in the dataset's own mAP, with an interval from resampling "
+            "images and recomputing mAP on every resample. The same images are drawn for "
+            "both arms, so the comparison stays paired. The per-image tables answer how much "
+            "an average image moves; this answers how much the number in the table moves, "
+            "and the two intervals are not interchangeable."
+        )
+        lines.append("")
+        lines.append(
+            "| detector | comparison | reference mAP | restored mAP | change | "
+            "95% interval | interval excludes zero |"
+        )
+        lines.append("| --- | --- | --- | --- | --- | --- | --- |")
+        for item in dataset_level:
+            interval = item["interval"]
+            lines.append(
+                f"| {item['detector']} | {item['comparison']} | {item['reference']:.4f} | "
+                f"{item['treatment']:.4f} | {item['difference']:+.4f} | "
+                f"[{interval.low:+.4f}, {interval.high:+.4f}] | "
+                f"{'yes' if interval.excludes_zero() else 'no'} |"
+            )
+        lines.append("")
+        lines.append(
+            "An interval that excludes zero is not a decision on its own: it is one of the "
+            "three conditions, and the Holm correction and the between-seed spread are in the "
+            "tables above."
+        )
+    else:
+        lines.append(
+            "Not computed: this run held no per-image records to resample, so the headline "
+            "drop has no dataset-level interval. The per-image tables above are not a "
+            "substitute for it."
+        )
+    lines.append("")
+    lines.append("## The quality axis, image level")
+    lines.append("")
+    if image_level:
+        lines.append(
+            "The transfer coefficient at the level the claim is made: one point per image, the "
+            "change in the detection score against the change in BRISQUE, paired **by image "
+            "id** so a reordered file cannot pair one frame's quality with another frame's "
+            "detection. BRISQUE is the primary axis and is scored on luma, so a restorer's "
+            "colour cast does not enter it - a stated limitation, not a footnote. The "
+            "`lpips-delta` rows are the secondary axis and are **an amount of change, not a "
+            "quality score**: LPIPS between the raw and the restored frame says how far the "
+            "restorer moved the picture, and a large value is neither good nor bad on its "
+            "own."
+        )
+        lines.append("")
+        lines.append(
+            "| detector | comparison | axis | images | slope (AP per unit of the axis) | "
+            "95% interval | r | note |"
+        )
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for item in image_level:
+            if item["slope"] is None:
+                lines.append(
+                    f"| {item['detector']} | {item['comparison']} | "
+                    f"{item.get('quality_axis', 'brisque')} | {item.get('n_paired', 0)} | "
+                    f"not reported | - | - | {item['note']} |"
+                )
+                continue
+            # A dict, because this row is transfer_coefficient's record, which serialises its
+            # interval with `to_dict()`. Reading `.low` here raised AttributeError, and it was
+            # only reachable once the row had at least 30 paired images - so every fixture and
+            # every test took the slope-is-None branch, Stage 4 wrote its CSV and its JSON and
+            # then died before stats.md, and the run directory read as interrupted.
+            interval = item["interval"]
+            r = "n/a" if item.get("r") is None else f"{item['r']:+.2f}"
+            lines.append(
+                f"| {item['detector']} | {item['comparison']} | {item.get('quality_axis', 'brisque')} | "
+                f"{item['n_paired']} | {item['slope']:+.5f} | "
+                f"[{interval['low']:+.5f}, {interval['high']:+.5f}] | {r} | "
+                f"paired by {item.get('paired_by', 'image id')} |"
+            )
+        lines.append("")
+        checked = [item for item in image_level if item.get("sign") is not None]
+        seen: set[tuple[str, str]] = set()
+        for item in checked:
+            key = (str(item["detector"]), str(item["comparison"]))
+            if key in seen:
+                continue
+            seen.add(key)
+            sign = item["sign"]
+            lines.append(
+                f"**{item['comparison']} ({item['detector']}).** Both axes were read on the "
+                f"same images, paired by image id. {sign['note']}"
+            )
+            if sign["agree"] is True:
+                lines.append(
+                    "Agreement about the sign is consistent with the restorer's change "
+                    "carrying through to detection, and it does not establish that: the two "
+                    "axes are correlated by construction, because a restorer that moves a "
+                    "frame further will usually move its BRISQUE as well, so agreement is "
+                    "the expected outcome of a single underlying change and not independent "
+                    "evidence of one."
+                )
+            elif sign["agree"] is False:
+                lines.append(
+                    "Disagreement about the sign means the coefficient is not identified by "
+                    "these data: the frame changing more and the frame being worse are "
+                    "different quantities, so which way the slope points depends on which of "
+                    "them is taken as the axis. The primary axis is the one the proposal "
+                    "names, and a disagreement is reported as a disagreement rather than "
+                    "settled by keeping whichever axis suits the argument."
+                )
+            elif sign.get("primary_slope") is None or sign.get("secondary_slope") is None:
+                lines.append(
+                    "With one slope missing there is nothing to compare, which is neither "
+                    "agreement nor disagreement; the axis that was not measured is named "
+                    "above with the reason."
+                )
+            else:
+                # agree is None for two different reasons, and they are not the same sentence.
+                # A slope of exactly zero is a measured axis that points nowhere; saying it was
+                # not measured contradicts the sign note printed one sentence above.
+                lines.append(
+                    "Both slopes were measured and one of them is exactly zero, so it points "
+                    "neither way: there is no direction to compare, which is neither agreement "
+                    "nor disagreement."
+                )
+            lines.append("")
+    else:
+        lines.append(
+            "Not computed: no row carried a `quality.json`, so there is no per-image BRISQUE to "
+            "regress detection against. Stage 3 writes one per row when it measures quality; a "
+            "run made before that has none, and the coefficient is not estimated from fewer "
+            "points without saying so."
+        )
+    lines.append("")
+    lines.append("## The transfer coefficient")
+    lines.append("")
+    lines.append(
+        "The proposal defines it as the change in mAP per unit change in LPIPS, and exactly "
+        "as the slope of delta-mAP on delta-LPIPS. LPIPS needs a reference image; ExDark has "
+        "none and LOL has no boxes, so the only level where both quantities exist is one "
+        "point per family per seed, and that is the level reported here."
+    )
+    lines.append("")
+    if coefficients:
+        lines.append("| detector | slope (mAP per LPIPS) | 95% interval | r | points |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for item in coefficients:
+            if item.get("slope") is None:
+                lines.append(f"| {item['detector']} | not reported | - | - | {item['n']} |")
+                continue
+            interval = item["interval"]
+            r = "n/a" if item.get("r") is None else f"{item['r']:+.2f}"
+            lines.append(
+                f"| {item['detector']} | {item['slope']:+.4f} | "
+                f"[{interval['low']:+.4f}, {interval['high']:+.4f}] | {r} | {item['n']} |"
+            )
+        lines.append("")
+        for item in coefficients:
+            if item.get("slope") is None:
+                lines.append(f"- **{item['detector']}**: {item['note']}.")
+    else:
+        lines.append("No coefficient was computed: no family had both a Stage 3 row and a Stage 2 LPIPS.")
+    lines.append("")
+    lines.append("## Image quality against detection")
+    lines.append("")
+    if correlations:
+        lines.append("| detector | metric | Spearman rho | p | points | method |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for item in correlations:
+            rho = "not reported" if item["rho"] is None else f"{item['rho']:+.3f}"
+            p_text = "-" if item["p_value"] is None else f"{item['p_value']:.4g}"
+            lines.append(
+                f"| {item['detector']} | {item['metric']} | {rho} | {p_text} | {item['n']} | {item['method']} |"
+            )
+        lines.append("")
+        lines.append(
+            "This is the family-by-seed level for the same reason as the transfer coefficient: "
+            "an image-level correlation needs a per-image LPIPS, which needs a reference image "
+            "for every ExDark frame, and there are none."
+        )
+    else:
+        lines.append("No correlation was computed.")
+    lines.append("")
+    lines.append("## What this cannot say")
+    lines.append("")
+    for note in notes:
+        lines.append(f"- {note}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Analyse one Stage 3 run and write the report."""
+    args = parse_args(argv)
+    cfg = read_config(args)
+    context = start_run(cfg, "stage4")
+    logger = context.logger
+    iterations = int(args.iterations or cfg.stage4.iterations)
+    confidence = float(cfg.stage4.confidence)
+    # Documented in configs/stage4.yaml and never read until now: the correction level and the
+    # minimum pair count are the run's own settings, not module constants.
+    alpha = float(cfg.stage4.alpha)
+    min_pairs = int(cfg.stage4.min_pairs)
+
+    run_dir = args.stage3_run or newest_stage3_run(cfg.outputs.runs_root)
+    if run_dir is None or not Path(run_dir).is_dir():
+        logger.error(
+            "no Stage 3 run with per_image.json under %s. Run scripts/run_stage3.py first; "
+            "without the per-image records the only paired unit left is the seed.",
+            cfg.outputs.runs_root,
+        )
+        finish_run(context, {"error": "no Stage 3 run"}, ok=False)
+        return 2
+    run_dir = Path(run_dir)
+    logger.info("analysing %s", run_dir)
+
+    index = json.loads((run_dir / "per_image.json").read_text(encoding="utf-8"))
+    entries: list[dict[str, Any]] = list(index.get("rows") or [])
+    rows = load_rows(run_dir)
+    baseline_rows = load_baseline_rows(run_dir)
+
+    # Every row in the paired comparison must have been measured on frames of the same size,
+    # or the difference between a restored row and a baseline is a difference of geometry too.
+    geometry: dict[str, Any] = {}
+    try:
+        # `rows` is a DataFrame, and iterating a DataFrame yields its column labels: this was
+        # `list(rows)`, so the geometry guard was handed strings and raised AttributeError on
+        # the first row of every run. The records are what the guard reads.
+        measured = list(rows.to_dict("records")) + list(baseline_rows.to_dict("records"))
+        geometry = {
+            "working_size": require_same_geometry(measured),
+            "frames_downscaled": int(
+                max((int(row.get("frames_downscaled") or 0) for row in measured), default=0)
+            ),
+            "largest_source_area_px": int(
+                max((int(row.get("largest_source_area_px") or 0) for row in measured), default=0)
+            ),
+            "frames_kept_at_size": int(
+                max((int(row.get("frames_kept_at_size") or 0) for row in measured), default=0)
+            ),
+            "network_input_imgsz": int(
+                max((int(row.get("network_input_imgsz") or 0) for row in measured), default=0)
+            ),
+        }
+    except ValueError as exc:
+        logger.error("%s", exc)
+        finish_run(context, {"error": "mixed geometry", "detail": str(exc)}, ok=False)
+        return 2
+
+    detectors = sorted({str(entry["detector"]) for entry in entries})
+    if args.detector:
+        detectors = [name for name in detectors if name in set(args.detector)]
+    if not detectors:
+        logger.error("no detector in %s matches the request", run_dir)
+        finish_run(context, {"error": "no detector"}, ok=False)
+        return 2
+
+    tables: dict[str, pd.DataFrame] = {}
+    pending: list[tuple[str, str, str, list[Any]]] = []
+    dataset_rows: list[dict[str, Any]] = []
+    image_level: list[dict[str, Any]] = []
+    #: Rows whose cached chunks are not in this session. A failure, not a warning.
+    missing_caches: list[str] = []
+    coefficients: list[dict[str, Any]] = []
+    # Set inside the detector loop; initialised here so the report call below cannot depend on
+    # the loop having run, and so a run with no rows still renders.
+    one_seed = False
+    seeds_per_family: dict[str, int] = {}
+    correlations: list[dict[str, Any]] = []
+    notes: list[str] = []
+    summary: dict[str, Any] = {}
+
+    for detector in detectors:
+        mine = [entry for entry in entries if str(entry["detector"]) == detector]
+        baselines = sorted(
+            str(entry["preprocessing"]) for entry in mine if entry.get("kind") == "baseline"
+        )
+        families = families_from(mine)
+        if not families:
+            logger.warning("%s: no restoration rows in this run, so there is nothing to compare", detector)
+            continue
+        if not baselines:
+            logger.warning(
+                "%s: no per-image baseline rows, so the comparison falls back to the seed level "
+                "and cannot decide anything. Re-run Stage 3 without --no-baseline-per-image.",
+                detector,
+            )
+
+        # Per-image scores for every frame that has cached records.
+        per_image: dict[str, dict[str, np.ndarray]] = {}
+        records_by_label: dict[str, Any] = {}
+        quality_by_label: dict[str, dict[str, Any]] = {}
+        change_by_label: dict[str, dict[str, Any]] = {}
+        usable = args.no_images is False
+        if usable:
+            for entry in mine:
+                cache = Path(str(entry["cache"]))
+                try:
+                    records = read_cached_records(cache)
+                except FileNotFoundError:
+                    # Not a warning: a row whose cache is gone is a row that will silently
+                    # vanish from every table, and a resumed session used to lose both published
+                    # arms this way while the report still looked complete.
+                    missing_caches.append(str(entry["preprocessing"]))
+                    logger.error(
+                        "%s: no cached chunks in %s. This row cannot enter any comparison; "
+                        "restore outputs/cache or re-run Stage 3 for it",
+                        entry["preprocessing"],
+                        cache,
+                    )
+                    continue
+                records_by_label[str(entry["preprocessing"])] = records
+                per_image[str(entry["preprocessing"])] = per_image_scores(
+                    records, classes=list(EXDARK_TO_COCO_ID.values())
+                )
+                quality_path = Path(str(entry["cache"])) / "quality.json"
+                if quality_path.is_file():
+                    stored = json.loads(quality_path.read_text(encoding="utf-8"))
+                    quality_by_label[str(entry["preprocessing"])] = dict(
+                        stored.get("rows") or {}
+                    )
+                    change_by_label[str(entry["preprocessing"])] = {
+                        str(key): {"change_lpips": float(value)}
+                        for key, value in (stored.get("change") or {}).items()
+                    }
+                    logger.info(
+                        "%s: %d per-image quality score(s) from %s",
+                        entry["preprocessing"],
+                        len(quality_by_label[str(entry["preprocessing"])]),
+                        quality_path,
+                    )
+                else:
+                    logger.warning(
+                        "%s: no quality.json in %s, so this row cannot enter the image-level "
+                        "coefficient",
+                        entry["preprocessing"],
+                        entry["cache"],
+                    )
+                logger.info(
+                    "%s: %d per-image scores from %s", entry["preprocessing"], len(records), cache
+                )
+
+        if missing_caches and not args.allow_missing_caches:
+            logger.error(
+                "no per-image records for %s, so the comparisons for this detector would be "
+                "built on whichever rows happened to be cached. Restore outputs/cache (the "
+                "notebook's section 7 restores the baseline rows; Stage 3 re-measures the rest), "
+                "or pass --allow-missing-caches to analyse what is here.",
+                ", ".join(sorted(set(missing_caches))),
+            )
+            finish_run(
+                context,
+                {"error": "missing caches", "rows": sorted(set(missing_caches))},
+                ok=False,
+            )
+            return 2
+
+        if records_by_label:
+            # Every row, restored and baseline, must be the same frames. A mismatch is
+            # a failure, not a warning: a paired test on different images is not a test.
+            shared = require_same_frames(records_by_label)
+            logger.info("frame set check: %d rows, identical %d frames", len(records_by_label), len(shared))
+
+        # The headline drop with an interval for its own estimand: resample images, recompute
+        # the dataset's mAP on each resample for both arms, and take the difference. This is
+        # the interval a sentence about "the change in mAP" needs; the per-image tables below
+        # answer a different question.
+        if records_by_label and baselines and not args.no_dataset_level:
+            for family, labels in families.items():
+                for label in labels:
+                    if label not in records_by_label:
+                        continue
+                    for baseline in baselines:
+                        if baseline not in records_by_label:
+                            continue
+                        try:
+                            measured = dataset_level_difference(
+                                records_by_label[label],
+                                records_by_label[baseline],
+                                classes=list(EXDARK_TO_COCO_ID.values()),
+                                iterations=iterations,
+                                confidence=confidence,
+                                seed=int(cfg.seed),
+                                metric="ap50",
+                            )
+                        except ValueError as exc:
+                            notes.append(
+                                f"{detector}, {label} vs {baseline}: the dataset-level interval "
+                                f"was refused ({exc})."
+                            )
+                            continue
+                        measured.update(
+                            {"detector": detector, "comparison": f"{label} vs {baseline}"}
+                        )
+                        dataset_rows.append(measured)
+                        logger.info(
+                            "%s vs %s, dataset level: mAP@0.5 %.4f against %.4f, change %+.4f "
+                            "with interval %s",
+                            label,
+                            baseline,
+                            measured["treatment"],
+                            measured["reference"],
+                            measured["difference"],
+                            measured["interval"],
+                        )
+
+        # The transfer coefficient at the level the paper claims: one point per image, with the
+        # quality axis paired to the detection score by image id.
+        if records_by_label and quality_by_label and baselines:
+            for family, labels in families.items():
+                for label in labels:
+                    if label not in quality_by_label or label not in records_by_label:
+                        continue
+                    ids = [str(record.image_id) for record in records_by_label[label]]
+                    for baseline in baselines:
+                        if baseline not in records_by_label:
+                            continue
+                        try:
+                            measured = image_level_transfer(
+                                quality_by_label[label],
+                                ids,
+                                per_image[label]["map50"],
+                                per_image[baseline]["map50"],
+                                iterations=iterations,
+                                confidence=confidence,
+                                seed=int(cfg.seed),
+                                label=f"{label} vs {baseline}",
+                            )
+                        except ValueError as exc:
+                            notes.append(
+                                f"{detector}, {label} vs {baseline}: the image-level transfer "
+                                f"coefficient was refused ({exc})."
+                            )
+                            continue
+                        measured.update(
+                            {"detector": detector, "comparison": f"{label} vs {baseline}"}
+                        )
+                        # The secondary axis: how much the frame changed, which is a
+                        # different quantity from how good it is. It exists so the sign of
+                        # the slope can be checked against a second reading.
+                        secondary = None
+                        if change_by_label.get(label):
+                            try:
+                                secondary = image_level_transfer(
+                                    change_by_label[label],
+                                    ids,
+                                    per_image[label]["map50"],
+                                    per_image[baseline]["map50"],
+                                    iterations=iterations,
+                                    confidence=confidence,
+                                    seed=int(cfg.seed),
+                                    label=f"{label} vs {baseline} (lpips-delta)",
+                                    x_of=lambda entry: entry["change_lpips"],
+                                    axis="lpips-delta",
+                                )
+                            except ValueError as exc:
+                                notes.append(
+                                    f"{detector}, {label} vs {baseline}: the lpips-delta "
+                                    f"coefficient was refused ({exc})."
+                                )
+                        measured["sign"] = two_axis_sign_check(measured, secondary)
+                        if secondary is not None:
+                            secondary.update(
+                                {
+                                    "detector": detector,
+                                    "comparison": f"{label} vs {baseline}",
+                                    "sign": measured["sign"],
+                                }
+                            )
+                            image_level.append(secondary)
+                        image_level.append(measured)
+                        if measured["slope"] is None:
+                            logger.warning(
+                                "%s vs %s, image level: coefficient not reported (%s)",
+                                label,
+                                baseline,
+                                measured["note"],
+                            )
+                        else:
+                            logger.info(
+                                "%s vs %s, image level: %+.5f per BRISQUE unit over %d images, "
+                                "interval %s",
+                                label,
+                                baseline,
+                                measured["slope"],
+                                measured["n_paired"],
+                                measured["interval"],
+                            )
+
+        for metric, prose in METRICS:
+            if usable and baselines and all(label in per_image for label in baselines) and all(
+                label in per_image for labels in families.values() for label in labels
+            ):
+                tests = compare_grid(
+                    {label: per_image[label][metric] for label in per_image},
+                    families=families,
+                    baselines=baselines,
+                    unit="image",
+                    iterations=iterations,
+                    confidence=confidence,
+                    seed=int(cfg.seed),
+                    alpha=alpha,
+                    min_pairs=min_pairs,
+                )
+            else:
+                # Name what is missing. The per-image branch is all-or-nothing, so one arm
+                # without cached records drops every family to the seed-level comparison that
+                # decides nothing, and the note used to say only that the records were absent.
+                absent = [label for label in baselines if label not in per_image] + [
+                    label for labels in families.values() for label in labels
+                    if label not in per_image
+                ]
+                if usable and absent:
+                    notes.append(
+                        f"{detector}, {prose}: no per-image records for "
+                        f"{', '.join(sorted(set(absent)))}, so this comparison falls back to "
+                        "seed means and decides nothing. The cached chunks for those rows are "
+                        "missing from this session - re-run Stage 3 for them, or restore the cache."
+                    )
+                means: dict[str, list[float]] = {}
+                for entry in mine:
+                    label = str(entry["preprocessing"])
+                    frame = rows[(rows["model"] == detector) & (rows["preprocessing"] == label)]
+                    if not frame.empty:
+                        means[label] = [float(frame.iloc[0][metric])]
+                for entry in baseline_rows.to_dict("records") if not baseline_rows.empty else []:
+                    if str(entry["detector"]) != detector:
+                        continue
+                    value = entry.get(metric)
+                    if value is None or (isinstance(value, float) and np.isnan(value)):
+                        # A row without this metric is refused, not carried as a NaN: the
+                        # fallback would then compare a number with a hole in it and report a
+                        # p-value over the hole.
+                        logger.warning(
+                            "%s: the baseline row %s carries no %s, so it is left out of the "
+                            "seed-level comparison",
+                            detector,
+                            entry.get("preprocessing"),
+                            metric,
+                        )
+                        continue
+                    means[str(entry["preprocessing"])] = [float(value)]
+                tests = seed_level_compare(
+                    means,
+                    families=families,
+                    baselines=baselines or [label for label in means if label in {"none", "gamma(0.6)", "clahe(clip=2.0, tile=8)"}],
+                    iterations=iterations,
+                    confidence=confidence,
+                    seed=int(cfg.seed),
+                )
+                notes.append(
+                    f"{detector}, {prose}: the per-image records were not available, so the comparison "
+                    "runs over seed means only. Three seeds cannot produce a p-value below 0.25, so "
+                    "these rows report the interval and the effect size and decide nothing."
+                )
+            # The tables are built after the loop, once one Holm correction has been applied
+            # across all of them; see correct_across_tables.
+            pending.append((f"{detector} {prose}", prose, detector, tests))
+
+        # The transfer coefficient: delta-mAP from ExDark, delta-LPIPS from LOL, one point
+        # per family per seed.
+        baseline_none = None
+        if not baseline_rows.empty:
+            match = baseline_rows[
+                (baseline_rows["detector"] == detector) & (baseline_rows["preprocessing"] == "none")
+            ]
+            if not match.empty:
+                baseline_none = float(match.iloc[0]["map50"])
+        if baseline_none is None:
+            stage1 = rows[rows["model"] == detector]
+            notes.append(
+                f"{detector}: no per-image 'none' row in this run, so delta-mAP is measured against "
+                "the first row in results.csv rather than the raw frame; the coefficient is withheld."
+            )
+        delta_map: list[float] = []
+        delta_lpips: list[float] = []
+        points: list[dict[str, Any]] = []
+        for family, labels in families.items():
+            for label in labels:
+                frame = rows[(rows["model"] == detector) & (rows["preprocessing"] == label)]
+                if frame.empty:
+                    continue
+                row = frame.iloc[0].to_dict()
+                metrics = stage2_metrics(row, str(row.get("checkpoint", "last")))
+                if baseline_none is None or not np.isfinite(metrics["lpips"]) or not np.isfinite(metrics["input_lpips"]):
+                    continue
+                delta_map.append(float(row["map50"]) - baseline_none)
+                delta_lpips.append(float(metrics["lpips"]) - float(metrics["input_lpips"]))
+                points.append(
+                    {
+                        "family": family,
+                        "seed": row.get("seed"),
+                        "delta_map50": delta_map[-1],
+                        "delta_lpips": delta_lpips[-1],
+                    }
+                )
+        # A coefficient fitted across families at one seed each is a cross-family slope, not a
+        # between-seed estimate: the points differ by architecture, not by training draw. With
+        # one seed per family there is nothing here to call a seed-level coefficient, and three
+        # points is exactly enough for the old code to print one anyway.
+        seeds_per_family: dict[str, int] = {}
+        for family, labels in families.items():
+            seeds = set()
+            for label in labels:
+                frame = rows[(rows["model"] == detector) & (rows["preprocessing"] == label)]
+                if not frame.empty:
+                    seeds.add(str(frame.iloc[0].get("seed")))
+            seeds_per_family[str(family)] = len(seeds)
+        one_seed = bool(seeds_per_family) and max(seeds_per_family.values()) < 2
+        if one_seed:
+            coefficient = {
+                "label": "transfer coefficient",
+                "level": "one point per family per seed",
+                "slope": None,
+                "interval": None,
+                "r": None,
+                "n": len(delta_map),
+                "detector": detector,
+                "note": (
+                    "not evaluable on a one-seed grid: these "
+                    f"{len(delta_map)} point(s) differ by family, not by training draw, so a "
+                    "slope through them is a cross-family slope and not the between-seed "
+                    "coefficient the proposal defines. Three seeds per family make it "
+                    "estimable; one does not, however many families there are."
+                ),
+            }
+        else:
+            coefficient = transfer_coefficient(
+                delta_map,
+                delta_lpips,
+                iterations=iterations,
+                confidence=confidence,
+                seed=int(cfg.seed),
+                min_points=int(cfg.stage4.transfer_min_points),
+            )
+            coefficient["detector"] = detector
+            coefficient["level"] = "one point per family per seed"
+        coefficients.append(coefficient)
+        if coefficient["slope"] is None:
+            logger.warning("%s: transfer coefficient not reported (%s)", detector, coefficient["note"])
+        else:
+            logger.info(
+                "%s: transfer coefficient %+.4f per LPIPS, interval %s over %d points",
+                detector,
+                coefficient["slope"],
+                coefficient["interval"],
+                coefficient["n"],
+            )
+        if points and one_seed:
+            # One point per family at one seed each: a rank correlation over those points is a
+            # correlation across architectures, and at n=3 no p-value is attainable anyway.
+            correlations.append(
+                {
+                    "detector": detector,
+                    "metric": "delta-mAP@0.5 against delta-LPIPS",
+                    "rho": None,
+                    "p_value": None,
+                    "n": len(points),
+                    "method": (
+                        "not evaluable on a one-seed grid: these points differ by family, not by "
+                        "training draw, and at n=3 the smallest attainable two-sided p is 0.333"
+                    ),
+                }
+            )
+        elif points:
+            correlation = spearman(delta_lpips, delta_map)
+            correlation.update({"detector": detector, "metric": "delta-mAP@0.5 against delta-LPIPS"})
+            correlations.append(correlation)
+
+        summary[detector] = {
+            "families": families,
+            "baselines": baselines,
+            "transfer_coefficient": coefficient,
+            "points": points,
+        }
+
+    # The tables are built from the tests collected above, before the guard that refuses an
+    # empty run: `tables` was only assigned at the end of this function, so the guard fired on
+    # every run, Stage 4 exited 1, and stats.csv, stats.json and stats.md were never written.
+    for key, prose, detector, tests in pending:
+        tables[key] = comparison_table(tests, prose, detector)
+    if not tables:
+        logger.error("nothing to compare: the run holds no usable rows")
+        finish_run(context, {"error": "nothing to compare"}, ok=False)
+        return 1
+
+    notes.append(
+        "The unit of the test is the image, so n is the number of test images, not the number of "
+        "seeds. The seed means still enter the decision rule as the between-seed variance, where "
+        "a family with one seed has none to estimate: that condition is then reported as not "
+        "evaluable, not as met."
+    )
+    notes.append(
+        "ExDark's test split is 2,563 images and LOL's is 15 pairs: a per-image interval on ExDark "
+        "is tight, and no per-image claim about LOL is made anywhere, because LOL has no boxes."
+    )
+    notes.append(
+        "A supported difference is a difference on this test split under this protocol. It is not "
+        "a claim about other datasets, other detectors or other lighting conditions."
+    )
+
+    # One correction over every test the report prints, not one per table, and applied before
+    # anything is written: stats.json used to be written from the uncorrected tables, with the
+    # correction note appended to `notes` afterwards, so the JSON and the report disagreed about
+    # the p-values and about how many tests the correction covered.
+    corrected = correct_across_tables(
+        {key: tests for key, _prose, _det, tests in pending}, alpha=alpha
+    )
+    for key, prose, detector, tests in pending:
+        tables[key] = comparison_table(tests, prose, detector)
+        for test in tests:
+            logger.info("%s | %s", test.label, test.sentence())
+    if corrected:
+        logger.info("Holm-Bonferroni applied once across all %d reported test(s)", corrected)
+        notes.append(
+            f"Holm-Bonferroni covers all {corrected} reported test(s) at once, not one table at "
+            "a time: the same delta is judged against the same correction wherever it appears."
+        )
+
+    combined = pd.concat(tables.values(), ignore_index=True) if tables else pd.DataFrame()
+    combined.to_csv(context.run_dir / "stats.csv", index=False)
+    write_json(
+        context.run_dir / "stats.json",
+        {
+            "stage": "stage4",
+            "stage3_run": str(run_dir),
+            "iterations": iterations,
+            "confidence": confidence,
+            # The levels this run actually judged against, not the module defaults: the config
+            # documents both, and a stats.json that reported a level the run did not use is the
+            # same defect as a report that claims a correction it did not apply.
+            "alpha": alpha,
+            "min_pairs": min_pairs,
+            "holm_tests_corrected": int(corrected),
+            "comparisons": combined.to_dict("records"),
+            "transfer_coefficients": coefficients,
+            "correlations": correlations,
+            "notes": notes,
+            "detectors": summary,
+        },
+    )
+
+    report = markdown_report(
+        run_dir,
+        tables,
+        coefficients,
+        correlations,
+        notes,
+        iterations,
+        confidence,
+        dataset_level=dataset_rows,
+        image_level=image_level,
+        geometry=geometry,
+        one_seed=one_seed,
+        seeds_per_family=seeds_per_family,
+    )
+    write_text(context.run_dir / "stats.md", report)
+    logger.info("=" * 78)
+    for line in report.splitlines():
+        if line.startswith("|") or line.startswith("#"):
+            logger.info("%s", line)
+    logger.info("=" * 78)
+    logger.info("report written to %s", context.run_dir)
+    finish_run(
+        context,
+        {
+            "stage3_run": str(run_dir),
+            "comparisons": int(len(combined)),
+            "supported": int((combined["verdict"] == "difference supported").sum()) if not combined.empty else 0,
+            "detectors": detectors,
+        },
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,150 @@
+"""Label conversion: the geometry, the split, the failures, and COCO label space."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from src.config import Config
+from src.constants import EXDARK_TO_COCO_ID
+from src.data.exdark_to_yolo import (
+    ConversionError,
+    build_coco_space_dataset,
+    convert_exdark_to_yolo,
+    load_classlist,
+    normalise_box,
+    write_visual_samples,
+)
+from src.logging_utils import get_logger
+
+LOGGER = get_logger("tests.conversion")
+
+
+def test_normalise_box_matches_hand_computation() -> None:
+    # Box (10, 5, 20, 10) in a 64x48 image.
+    box = normalise_box(10, 5, 20, 10, 64, 48)
+    assert box is not None
+    cx, cy, w, h = box
+    assert cx == pytest.approx(20 / 64)
+    assert cy == pytest.approx(10 / 48)
+    assert w == pytest.approx(20 / 64)
+    assert h == pytest.approx(10 / 48)
+
+
+def test_normalise_box_clips_to_the_image() -> None:
+    # A box starting outside the top-left corner is clipped to the image.
+    cx, cy, w, h = normalise_box(-10, -5, 30, 20, 64, 48)
+    assert cx == pytest.approx(10 / 64)
+    assert cy == pytest.approx(7.5 / 48)
+    assert w == pytest.approx(20 / 64)
+    assert h == pytest.approx(15 / 48)
+
+
+def test_normalise_box_without_clipping_can_exceed_one() -> None:
+    _, _, w, _ = normalise_box(32, 0, 64, 10, 64, 48, clip=False)
+    assert w == pytest.approx(1.0)
+
+
+def test_normalise_box_drops_a_box_outside_the_image() -> None:
+    assert normalise_box(100, 100, 10, 10, 64, 48) is None
+
+
+def test_convert_writes_labels_and_reports_counts(config: Config, tmp_path: Path) -> None:
+    report = convert_exdark_to_yolo(config, LOGGER)
+
+    assert report["images_per_split"] == {"train": 3, "val": 2, "test": 2}
+    assert report["boxes_per_split"] == {"train": 4, "val": 1, "test": 2}
+    assert report["boxes_total"] == 7
+    assert report["images_without_boxes"] == ["2015_00005.jpg"]
+
+    label = (config.paths.exdark_yolo / "labels" / "train" / "2015_00001.txt").read_text().strip()
+    assert label == "0 0.312500 0.208333 0.312500 0.208333"
+
+    empty_label = config.paths.exdark_yolo / "labels" / "val" / "2015_00005.txt"
+    assert empty_label.is_file()
+    assert empty_label.read_text() == ""
+
+    assert (config.paths.exdark_yolo / "images" / "train" / "2015_00001.png").is_file()
+    assert (config.paths.exdark_yolo / "images" / "train" / "2015_00002.JPG").is_file()
+
+    document = yaml.safe_load((config.paths.exdark_yolo / "data.yaml").read_text())
+    assert document["nc"] == 12
+    assert document["names"] == list(config.data.classes)
+    assert document["test"] == "images/test"
+
+
+def test_conversion_is_idempotent(config: Config) -> None:
+    first = convert_exdark_to_yolo(config, LOGGER)
+    second = convert_exdark_to_yolo(config, LOGGER)
+    assert first["boxes_total"] == second["boxes_total"]
+
+
+def test_conversion_stops_when_an_image_is_missing(config: Config) -> None:
+    images_dir = config.paths.exdark_raw / config.data.exdark.images_subdir
+    (images_dir / "2015_00007.jpg").unlink()
+    with pytest.raises(ConversionError, match="missing on disk"):
+        convert_exdark_to_yolo(config, LOGGER, force=True)
+
+
+def test_conversion_stops_on_a_stem_collision(smoke_config: Config) -> None:
+    """Two images with the same stem would write the same label file."""
+    raw = smoke_config.paths.exdark_raw
+    images_dir = raw / smoke_config.data.exdark.images_subdir
+    (images_dir / "2015_10001.png").write_bytes((images_dir / "2015_10001.jpg").read_bytes())
+
+    train_json = raw / smoke_config.data.exdark.annotation_files["train"]
+    document = json.loads(train_json.read_text())
+    document["images"].append({"file_name": "2015_10001.png", "id": 900, "width": 64, "height": 48})
+    document["annotations"].append(
+        {"id": 900, "image_id": 900, "category_id": 0, "bbox": [4, 4, 20, 20], "area": 400, "iscrowd": 0}
+    )
+    train_json.write_text(json.dumps(document), encoding="utf-8")
+
+    classlist = raw / smoke_config.data.exdark.classlist_filename
+    classlist.write_text(classlist.read_text() + "2015_10001.png 1 2 2 1\n", encoding="utf-8")
+
+    with pytest.raises(ConversionError, match="share the stem"):
+        convert_exdark_to_yolo(smoke_config, LOGGER, force=True)
+
+
+def test_classlist_parsing_rejects_a_bad_split_value(tmp_path: Path) -> None:
+    path = tmp_path / "imageclasslist.txt"
+    path.write_text("Name | Class | Light | In/Out | Train/Val/Test\n2015_00001.jpg 1 2 2 9\n")
+    with pytest.raises(ConversionError, match="unknown split value"):
+        load_classlist(path, {1: "train", 2: "val", 3: "test"})
+
+
+def test_classlist_parsing_rejects_a_short_row(tmp_path: Path) -> None:
+    path = tmp_path / "imageclasslist.txt"
+    path.write_text("2015_00001.jpg 1 2\n")
+    with pytest.raises(ConversionError, match="expected 5 columns"):
+        load_classlist(path, {1: "train"})
+
+
+def test_coco_space_dataset_remaps_the_class_ids(config: Config) -> None:
+    convert_exdark_to_yolo(config, LOGGER)
+    report = build_coco_space_dataset(config, LOGGER)
+
+    # 2015_00006 is ExDark class 6 (cat) and 2015_00007 is class 7 (chair).
+    cat_label = (config.paths.exdark_coco / "labels" / "test" / "2015_00006.txt").read_text().split()
+    chair_label = (config.paths.exdark_coco / "labels" / "test" / "2015_00007.txt").read_text().split()
+    assert int(cat_label[0]) == EXDARK_TO_COCO_ID["cat"] == 15
+    assert int(chair_label[0]) == EXDARK_TO_COCO_ID["chair"] == 56
+
+    document = yaml.safe_load((config.paths.exdark_coco / "data.yaml").read_text())
+    assert document["nc"] == 80
+    assert document["names"][0] == "person"
+    assert report["total_instances"] == {"train": 4, "val": 1, "test": 2}
+
+
+def test_visual_samples_are_written(config: Config, tmp_path: Path) -> None:
+    convert_exdark_to_yolo(config, LOGGER)
+    written = write_visual_samples(config, LOGGER, tmp_path / "samples", count=2)
+    assert len(written) == 2
+    for path in written:
+        assert path.is_file()
+        assert path.suffix == ".png"
+        assert path.stat().st_size > 0

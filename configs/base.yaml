@@ -1,0 +1,35 @@
+# Base configuration shared by every stage.
+#
+# Nothing in this file is machine specific: paths are relative to the project
+# root and are resolved at load time, so the repository can be cloned anywhere.
+# Override any value from the command line with --override dotted.key=value.
+
+# Global random seed. Every script seeds Python, NumPy and PyTorch with it and
+# records the value in the run metadata.
+seed: 0
+
+# "cuda" fails with a clear error when no GPU is visible; use --device cpu to
+# run without one (slow, but useful for checking the pipeline).
+device: cuda
+
+# DataLoader workers. 0 is the safest value on Windows; raise it once the
+# pipeline runs end to end (see README, "Windows troubleshooting").
+num_workers: 2
+
+logging:
+  level: INFO
+  console: true
+
+outputs:
+  # Every script writes into <root>/<runs_subdir>/<timestamp>_<stage>/ and never
+  # overwrites a previous run.
+  root: outputs
+  runs_subdir: runs
+
+paths:
+  # Everything else is derived from this one directory:
+  #   <data_root>/raw/lol/lol_dataset/...            LOL pairs (downloaded)
+  #   <data_root>/raw/exdark/JPEGImages/...          ExDark images + COCO json
+  #   <data_root>/processed/exdark_yolo/...          YOLO-format dataset
+  #   <data_root>/processed/exdark_yolo_coco80/...   YOLO dataset in COCO label space
+  data_root: data

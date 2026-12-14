@@ -1,0 +1,1321 @@
+"""Tests for Stage 3: the detector on restored ExDark frames.
+
+Three things are worth testing here, and each of them is a way the stage could
+silently stop being a comparison:
+
+* **the row layout**, so a Stage 3 row can be concatenated with a Stage 1 row. The
+  test writes the same row twice - once through ``write_results``, the function a
+  baseline run uses, once through Stage 3 - and requires the two files to be equal;
+* **the frame path**, so a restored frame is the same size, dtype and orientation
+  as the raw one, and an identity restorer gives back the frame the baseline would
+  have detected on, to the last bit;
+* **the resumable collection**, so a chunked, cached run produces exactly the
+  records an unchunked one produces, and a second pass reuses them instead of
+  recomputing.
+
+Everything is synthetic and tiny: no pretrained weights, no dataset, no GPU.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+from PIL import Image
+
+from src.config import Config, ConfigError, load_config
+from src.constants import COCO80_NAMES, EXDARK_TO_COCO_ID
+from src.evaluate import ClassResult, VariantResult, build_ground_truth, score_records, write_results
+from src.logging_utils import get_logger
+from src.metrics import ImageRecord
+from src.models.unet import RestorerOutput
+from src.stage3 import (
+    RestorerTransform,
+    aggregate_table,
+    cache_fingerprint,
+    collect_records,
+    discover_restoration_runs,
+    read_baseline_rows,
+    result_frame,
+    row_label,
+    slice_ground_truth,
+    strata_frame,
+    table_markdown,
+)
+
+CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "stage3.yaml"
+
+
+# ---------------------------------------------------------------------------
+# fixtures and fakes
+# ---------------------------------------------------------------------------
+
+
+class _IdentityRestorer(torch.nn.Module):
+    """A stand-in for a trained restorer that returns its input unchanged."""
+
+    def forward(self, x: torch.Tensor) -> RestorerOutput:  # noqa: D102 - a stub
+        return RestorerOutput(restored=x)
+
+
+class _Boxes:
+    """The slice of an Ultralytics ``Boxes`` object that the evaluation reads."""
+
+    def __init__(self, xyxy: np.ndarray, classes: np.ndarray, scores: np.ndarray) -> None:
+        self.xyxy = torch.as_tensor(xyxy, dtype=torch.float32).reshape(-1, 4)
+        self.cls = torch.as_tensor(classes, dtype=torch.float32).reshape(-1)
+        self.conf = torch.as_tensor(scores, dtype=torch.float32).reshape(-1)
+
+    def __len__(self) -> int:
+        return int(self.cls.numel())
+
+
+class _Result:
+    """One fake prediction, with the fields ``_predict_records`` touches."""
+
+    def __init__(self, boxes: _Boxes | None) -> None:
+        self.boxes = boxes
+        self.speed = {"preprocess": 0.5, "inference": 1.5, "postprocess": 0.25}
+
+
+def _write_split(cfg: Config, images: int = 3) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Write a tiny COCO-space test split and return its boxes per stem."""
+    images_dir = cfg.paths.exdark_coco / "images" / cfg.baseline.split
+    labels_dir = cfg.paths.exdark_coco / "labels" / cfg.baseline.split
+    images_dir.mkdir(parents=True, exist_ok=True)
+    labels_dir.mkdir(parents=True, exist_ok=True)
+    person = EXDARK_TO_COCO_ID["people"]
+    car = EXDARK_TO_COCO_ID["car"]
+    plan = {}
+    for index in range(images):
+        stem = f"2015_{index:05d}"
+        width, height = 64, 48
+        array = np.full((height, width, 3), 30 + index, dtype=np.uint8)
+        Image.fromarray(array).save(images_dir / f"{stem}.jpg")
+        boxes = np.array([[8.0, 10.0, 40.0, 44.0], [20.0, 12.0, 50.0, 40.0]]) + index
+        classes = np.array([person, car])
+        lines = []
+        for (x1, y1, x2, y2), cls in zip(boxes, classes):
+            cx = (x1 + x2) / 2.0 / width
+            cy = (y1 + y2) / 2.0 / height
+            lines.append(f"{cls} {cx:.6f} {cy:.6f} {(x2 - x1) / width:.6f} {(y2 - y1) / height:.6f}")
+        (labels_dir / f"{stem}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        plan[stem] = (boxes, classes)
+    return plan
+
+
+@pytest.fixture
+def stage3_config(config: Config) -> Config:
+    """The real Stage 3 config, on the fixture data root, with a small bootstrap."""
+    return load_config(
+        CONFIG_PATH,
+        [
+            f"paths.data_root={config.paths.data_root}",
+            "device=cpu",
+            "num_workers=0",
+            "evaluation.bootstrap_iterations=20",
+            "evaluation.strata_bootstrap_iterations=5",
+        ],
+    )
+
+
+@pytest.fixture
+def ground_truth(stage3_config: Config):
+    """A ground-truth index over the tiny split."""
+    _write_split(stage3_config)
+    return build_ground_truth(stage3_config, get_logger("test-stage3"))
+
+
+# ---------------------------------------------------------------------------
+# configuration
+# ---------------------------------------------------------------------------
+
+
+def test_stage3_config_loads_with_the_detector_from_stage1(stage3_config: Config) -> None:
+    assert stage3_config.stage == "stage3"
+    assert stage3_config.stage3.checkpoint == "last"
+    assert stage3_config.stage3.chunk_images == 512
+    assert stage3_config.stage3.max_restore_pixels > 0
+    # The detector settings are the Stage 1 ones, not a copy of them.
+    assert stage3_config.baseline.imgsz == 640
+    assert stage3_config.baseline.conf == 0.001
+    assert stage3_config.baseline.max_det == 1000
+
+
+@pytest.mark.parametrize(
+    "override, message",
+    [
+        ("stage3.checkpoint=maybe", "stage3.checkpoint"),
+        ("stage3.chunk_images=0", "stage3.chunk_images"),
+        ("stage3.max_restore_pixels=-1", "stage3.max_restore_pixels"),
+        ("stage3.typo=1", "unknown key"),
+    ],
+)
+def test_stage3_config_rejects_bad_values(override: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_config(CONFIG_PATH, [override])
+
+
+# ---------------------------------------------------------------------------
+# the frame path
+# ---------------------------------------------------------------------------
+
+
+def test_identity_restorer_returns_the_frame_unchanged() -> None:
+    rng = np.random.default_rng(0)
+    image = rng.integers(0, 256, size=(37, 53, 3), dtype=np.uint8)
+    transform = RestorerTransform(_IdentityRestorer(), "cpu", amp=False)
+    restored = transform(image)
+    assert restored.shape == image.shape
+    assert restored.dtype == np.uint8
+    # Bit for bit: the conversion to float and back is exact for uint8, and the
+    # padding the network needs is cropped away again.
+    assert np.array_equal(restored, image)
+    assert transform.images == 1
+    assert transform.tiled == 0
+
+
+def test_a_frame_above_the_pixel_limit_is_restored_in_tiles_without_resampling(monkeypatch) -> None:
+    import src.stage3 as stage3
+
+    monkeypatch.setattr(stage3, "TILE_CORE", 32)
+    monkeypatch.setattr(stage3, "TILE_MARGIN", 16)
+    rng = np.random.default_rng(1)
+    image = rng.integers(0, 256, size=(61, 97, 3), dtype=np.uint8)
+    transform = RestorerTransform(_IdentityRestorer(), "cpu", amp=False, max_pixels=600)
+    restored = transform(image)
+    assert restored.shape == image.shape and restored.dtype == np.uint8
+    assert transform.tiled == 1
+    # The old path downscaled and upscaled, so an identity restorer could not return the
+    # frame. Tiling resamples nothing: the identity must come back bit for bit.
+    assert np.array_equal(restored, image)
+
+
+def test_tiles_are_aligned_to_the_network_stride() -> None:
+    import src.stage3 as stage3
+
+    assert stage3.TILE_CORE % 8 == 0 and stage3.TILE_MARGIN % 8 == 0 and stage3.TILE_MARGIN >= 64
+
+
+def test_tiled_restoration_equals_a_single_pass_for_a_real_network(monkeypatch) -> None:
+    import torch
+
+    import src.stage3 as stage3
+    from src.models import build_restorer
+
+    torch.manual_seed(0)
+    monkeypatch.setattr(stage3, "TILE_CORE", 64)
+    model = build_restorer("ae", channels=[32, 64, 128], attention=True)
+    model.train()
+    with torch.no_grad():
+        model(torch.rand(4, 3, 64, 64) * 0.2)
+    model.eval()
+    image = np.random.default_rng(2).integers(0, 90, size=(150, 210, 3), dtype=np.uint8)
+    single = RestorerTransform(model, "cpu", amp=False, max_pixels=0)(image)
+    tiled = RestorerTransform(model, "cpu", amp=False, max_pixels=1)(image)
+    assert np.array_equal(single, tiled), "tiling changed a pixel: the margin does not cover the receptive field"
+
+
+def test_every_row_must_be_scored_on_the_same_frames() -> None:
+    from types import SimpleNamespace
+
+    from src.stage3 import require_same_frames
+
+    def rows(*ids):
+        return [SimpleNamespace(image_id=i) for i in ids]
+
+    assert require_same_frames({"none": rows("a", "b"), "ae": rows("a", "b")}) == ["a", "b"]
+    with pytest.raises(ValueError, match="not scored on the same frames"):
+        require_same_frames({"none": rows("a", "b"), "ae": rows("a")})
+    with pytest.raises(ValueError, match="different order"):
+        require_same_frames({"none": rows("a", "b"), "ae": rows("b", "a")})
+    with pytest.raises(ValueError, match="more than once"):
+        require_same_frames({"none": rows("a", "a")})
+
+
+def test_transform_rejects_a_frame_that_is_not_uint8_bgr() -> None:
+    transform = RestorerTransform(_IdentityRestorer(), "cpu", amp=False)
+    with pytest.raises(ValueError, match="uint8 BGR"):
+        transform(np.zeros((16, 16, 3), dtype=np.float32))
+
+
+def test_slice_ground_truth_keeps_order_and_counts(ground_truth) -> None:
+    part = slice_ground_truth(ground_truth, 1, 3)
+    assert part.image_paths == ground_truth.image_paths[1:3]
+    assert len(part.boxes) == 2
+    assert part.instances == int(sum(len(boxes) for boxes in ground_truth.boxes[1:3]))
+
+
+# ---------------------------------------------------------------------------
+# the row layout
+# ---------------------------------------------------------------------------
+
+
+def _example_result(label: str = "ae(seed=0)") -> VariantResult:
+    """A hand-built row, with the fields a real measurement fills in."""
+    classes = [
+        ClassResult(
+            exdark_class="people",
+            coco_class="person",
+            coco_id=EXDARK_TO_COCO_ID["people"],
+            instances=10,
+            ap50=0.5,
+            ap50_95=0.3,
+            precision=0.6,
+            recall=0.7,
+            ap50_low=0.4,
+            ap50_high=0.6,
+            ap50_95_low=0.2,
+            ap50_95_high=0.4,
+            precision_low=0.5,
+            precision_high=0.7,
+            recall_low=0.6,
+            recall_high=0.8,
+        )
+    ]
+    strata = {
+        "brightness": [
+            {
+                "bin": 0,
+                "lower": 0.0,
+                "upper": 0.1,
+                "objects": 4,
+                "classes_present": 1,
+                "map50": 0.4,
+                "map50_95": 0.2,
+                "map50_low": 0.3,
+                "map50_high": 0.5,
+            }
+        ]
+    }
+    return VariantResult(
+        model="yolo26s",
+        role="primary",
+        weights="yolo26s.pt",
+        preprocessing=label,
+        parameters=11100000,
+        gflops=28.0,
+        images=3,
+        instances=10,
+        map50=0.5,
+        map50_95=0.3,
+        map50_low=0.4,
+        map50_high=0.6,
+        map50_95_low=0.2,
+        map50_95_high=0.4,
+        classes=classes,
+        strata=strata,
+        speed={"inference": 3.0, "preprocess": 1.0, "postprocess": 0.5, "wall_seconds": 9.0},
+        head={"end2end": False},
+        figures={},
+    )
+
+
+def test_stage3_row_has_exactly_the_baseline_table_columns(
+    stage3_config: Config, tmp_path: Path
+) -> None:
+    result = _example_result()
+    payload = {
+        "bootstrap": {
+            "iterations": int(stage3_config.evaluation.bootstrap_iterations),
+            "confidence": float(stage3_config.evaluation.bootstrap_confidence),
+            "seed": int(stage3_config.evaluation.bootstrap_seed),
+        }
+    }
+    baseline_dir = tmp_path / "baseline"
+    baseline_dir.mkdir()
+    write_results([result], stage3_config, baseline_dir, payload, {"people": 10})
+    stage3_dir = tmp_path / "stage3"
+    stage3_dir.mkdir()
+    result_frame(result).to_csv(stage3_dir / "results.csv", index=False)
+    strata_frame(result).to_csv(stage3_dir / "results_strata.csv", index=False)
+
+    pd.testing.assert_frame_equal(
+        pd.read_csv(baseline_dir / "results.csv"),
+        pd.read_csv(stage3_dir / "results.csv"),
+    )
+    pd.testing.assert_frame_equal(
+        pd.read_csv(baseline_dir / "results_strata.csv"),
+        pd.read_csv(stage3_dir / "results_strata.csv"),
+    )
+
+
+def test_row_label_names_the_family_and_the_seed() -> None:
+    assert row_label("ae", 0) == "ae(seed=0)"
+    assert row_label("gan", 12) == "gan(seed=12)"
+
+
+# ---------------------------------------------------------------------------
+# the resumable collection
+# ---------------------------------------------------------------------------
+
+
+class _PerImageDetector:
+    """Returns the ground truth of the image it is handed, one pixel off."""
+
+    names = {index: name for index, name in enumerate(COCO80_NAMES)}
+
+    def __init__(self, gt) -> None:
+        self.queue = [
+            (boxes[:1] + 1.0, classes[:1]) for boxes, classes in zip(gt.boxes, gt.classes)
+        ]
+        self.position = 0
+        self.calls = 0
+
+    def predict(self, source, **kwargs):
+        results = []
+        for _ in source:
+            xyxy, classes = self.queue[self.position % len(self.queue)]
+            self.position += 1
+            self.calls += 1
+            results.append(_Result(_Boxes(xyxy, classes, np.full(len(classes), 0.9))))
+        return results
+
+
+def test_chunked_cached_collection_matches_an_uncached_one(
+    stage3_config: Config, ground_truth, tmp_path: Path
+) -> None:
+    transform = RestorerTransform(_IdentityRestorer(), "cpu", amp=False)
+    spec = stage3_config.baseline.models[0]
+    plain, plain_speed, plain_counts = collect_records(
+        _PerImageDetector(ground_truth),
+        stage3_config,
+        ground_truth,
+        transform,
+        "cpu",
+        get_logger("test-stage3"),
+        cache_dir=None,
+        chunk_images=2,
+        label="ae(seed=0)",
+    )
+    cache = tmp_path / "cache"
+    cached, _, cached_counts = collect_records(
+        _PerImageDetector(ground_truth),
+        stage3_config,
+        ground_truth,
+        RestorerTransform(_IdentityRestorer(), "cpu", amp=False),
+        "cpu",
+        get_logger("test-stage3"),
+        cache_dir=cache,
+        chunk_images=2,
+        fingerprint=cache_fingerprint(stage3_config, spec, _info(), 2, gt_sha256="g"),
+    )
+    assert {k: v for k, v in plain_counts.items() if k in {"chunks", "computed", "reused"}} == {
+        "chunks": 2,
+        "computed": 2,
+        "reused": 0,
+    }
+    assert {k: v for k, v in cached_counts.items() if k in {"chunks", "computed", "reused"}} == {
+        "chunks": 2,
+        "computed": 2,
+        "reused": 0,
+    }
+    assert len(plain) == len(cached) == len(ground_truth.image_paths)
+    for left, right in zip(plain, cached):
+        assert left.image_id == right.image_id
+        assert np.array_equal(left.pred_boxes, right.pred_boxes)
+        assert np.array_equal(left.pred_classes, right.pred_classes)
+        assert np.array_equal(left.pred_scores, right.pred_scores)
+    assert plain_speed["inference"] == pytest.approx(1.5)
+    assert sorted(path.name for path in cache.glob("chunk_*.npz")) == [
+        "chunk_00000_00002.npz",
+        "chunk_00002_00003.npz",
+    ]
+
+    # Second pass: every chunk comes off the disk, nothing is detected again.
+    detector = _PerImageDetector(ground_truth)
+    resumed, resumed_speed, resumed_counts = collect_records(
+        detector,
+        stage3_config,
+        ground_truth,
+        RestorerTransform(_IdentityRestorer(), "cpu", amp=False),
+        "cpu",
+        get_logger("test-stage3"),
+        cache_dir=cache,
+        chunk_images=2,
+        fingerprint=cache_fingerprint(stage3_config, spec, _info(), 2, gt_sha256="g"),
+    )
+    assert {k: v for k, v in resumed_counts.items() if k in {"chunks", "computed", "reused"}} == {
+        "chunks": 2,
+        "computed": 0,
+        "reused": 2,
+    }
+    assert detector.calls == 0
+    assert len(resumed) == len(plain)
+    for left, right in zip(plain, resumed):
+        assert np.array_equal(left.pred_boxes, right.pred_boxes)
+        assert np.array_equal(left.pred_scores, right.pred_scores)
+    # The timings travelled with the chunks instead of being lost.
+    assert resumed_speed["inference"] == pytest.approx(1.5)
+
+
+def test_a_changed_fingerprint_discards_the_cache(
+    stage3_config: Config, ground_truth, tmp_path: Path
+) -> None:
+    spec = stage3_config.baseline.models[0]
+    cache = tmp_path / "cache"
+    collect_records(
+        _PerImageDetector(ground_truth),
+        stage3_config,
+        ground_truth,
+        RestorerTransform(_IdentityRestorer(), "cpu", amp=False),
+        "cpu",
+        get_logger("test-stage3"),
+        cache_dir=cache,
+        chunk_images=2,
+        fingerprint=cache_fingerprint(stage3_config, spec, _info(), 2, gt_sha256="g"),
+    )
+    assert list(cache.glob("chunk_*.npz"))
+    changed = cache_fingerprint(stage3_config, spec, _info(), 2, max_pixels=1, gt_sha256="g")
+    _, _, counts = collect_records(
+        _PerImageDetector(ground_truth),
+        stage3_config,
+        ground_truth,
+        RestorerTransform(_IdentityRestorer(), "cpu", amp=False),
+        "cpu",
+        get_logger("test-stage3"),
+        cache_dir=cache,
+        chunk_images=2,
+        fingerprint=changed,
+    )
+    assert counts["reused"] == 0
+    assert counts["computed"] == 2
+
+
+def _info():
+    """A checkpoint record for the cache fingerprint, with no checkpoint on disk."""
+    from src.stage3 import RestorationCheckpoint
+
+    return RestorationCheckpoint(
+        family="ae",
+        seed=0,
+        run_dir=Path("/nowhere"),
+        which="last",
+        epoch=3,
+        weights="ema",
+        parameters=1000,
+        weights_sha256="w",
+    )
+
+
+# ---------------------------------------------------------------------------
+# scoring one row
+# ---------------------------------------------------------------------------
+
+
+def test_a_scored_row_reports_the_same_map_as_the_baseline_path(
+    stage3_config: Config, ground_truth, tmp_path: Path
+) -> None:
+    records = [
+        ImageRecord(
+            image_id=path.stem,
+            gt_boxes=boxes,
+            gt_classes=classes,
+            pred_boxes=boxes[:1] + 1.0,
+            pred_classes=classes[:1],
+            pred_scores=np.array([0.9]),
+            brightness=brightness,
+            image_area=float(area),
+        )
+        for path, boxes, classes, brightness, area in zip(
+            ground_truth.image_paths,
+            ground_truth.boxes,
+            ground_truth.classes,
+            ground_truth.brightness,
+            ground_truth.image_area,
+        )
+    ]
+    detector = _PerImageDetector(ground_truth)
+    result = score_records(
+        records,
+        spec=stage3_config.baseline.models[0],
+        label="ae(seed=0)",
+        stem="test",
+        model=detector,
+        cfg=stage3_config,
+        gt=ground_truth,
+        logger=get_logger("test-stage3"),
+        run_dir=tmp_path,
+        speed={"inference": 1.5},
+    )
+    assert result.preprocessing == "ae(seed=0)"
+    assert result.images == len(records)
+    assert 0.0 < result.map50 <= 1.0
+    assert result.map50_low <= result.map50 <= result.map50_high
+    assert (tmp_path / "figures").is_dir()
+
+
+# ---------------------------------------------------------------------------
+# the table
+# ---------------------------------------------------------------------------
+
+
+def _row(model: str, family: str, seed: int, map50: float, epoch: int = 100) -> dict:
+    return {
+        "model": model,
+        "family": family,
+        "seed": seed,
+        "checkpoint_epoch": epoch,
+        "reported_weights": "ema",
+        "map50": map50,
+        "map50_95": map50 / 2.0,
+        "restore_ms": 10.0,
+        "images": 2563,
+        "subset": False,
+        "restore_tiled_frames": 0,
+    }
+
+
+def test_the_table_averages_over_seeds_and_counts_each_seed_once() -> None:
+    rows = [
+        _row("yolo26s", "ae", 0, 0.30),
+        _row("yolo26s", "ae", 1, 0.32),
+        _row("yolo26s", "ae", 1, 0.50, epoch=40),  # the same seed, less trained
+        _row("yolo26s", "vae", 0, 0.31),
+    ]
+    table = aggregate_table(rows)
+    entry = next(item for item in table["families"] if item["family"] == "ae")
+    assert entry["seeds"] == [0, 1]
+    assert entry["map50"]["mean"] == pytest.approx((0.30 + 0.32) / 2)
+    assert entry["map50"]["std"] == pytest.approx(np.std([0.30, 0.32], ddof=1))
+    assert table["warnings"], "two rows on one seed must be reported, not silently averaged"
+    assert "ae" in table["warnings"][0]
+
+
+def test_a_single_seed_has_no_spread() -> None:
+    table = aggregate_table([_row("yolo26s", "gan", 0, 0.25)])
+    entry = table["families"][0]
+    assert entry["map50"]["mean"] == pytest.approx(0.25)
+    assert entry["map50"]["std"] is None
+
+
+def test_the_table_puts_the_baseline_rows_first() -> None:
+    baseline = [
+        {
+            "model": "yolo26s",
+            "preprocessing": "none",
+            "ap50": 0.25,
+            "ap50_low": 0.24,
+            "ap50_high": 0.26,
+            "ap50_95": 0.12,
+            "ap50_95_low": 0.11,
+            "ap50_95_high": 0.13,
+            "images": 2563,
+            "source": "outputs/runs/20261212-120000_baseline/results.csv",
+        }
+    ]
+    table = aggregate_table([_row("yolo26s", "ae", 0, 0.30)], baseline)
+    markdown = table_markdown(table)
+    assert "| yolo26s | none | - | 0.2500 [0.2400, 0.2600] |" in markdown
+    assert "| yolo26s | ae | 0 | 0.3000 |" in markdown
+
+
+def test_a_subset_row_is_marked_in_the_table() -> None:
+    row = _row("yolo26s", "ae", 0, 0.30)
+    row["subset"] = True
+    row["images"] = 12
+    markdown = table_markdown(aggregate_table([row]))
+    assert "subset run" in markdown
+
+
+def test_read_baseline_rows_takes_the_overall_rows_only(tmp_path: Path) -> None:
+    run = tmp_path / "20261212-120000_baseline"
+    run.mkdir()
+    frame = result_frame(_example_result(label="none"))
+    frame.to_csv(run / "results.csv", index=False)
+    rows = read_baseline_rows(tmp_path, ["yolo26s"])
+    assert len(rows) == 1
+    assert rows[0]["preprocessing"] == "none"
+    assert rows[0]["ap50"] == pytest.approx(0.5)
+    assert read_baseline_rows(tmp_path, ["yolo11s"]) == []
+
+
+def test_discover_restoration_runs_needs_a_checkpoint(tmp_path: Path) -> None:
+    finished = tmp_path / "20261212-214356_stage2-ae"
+    finished.mkdir()
+    (finished / "results.json").write_text("{}", encoding="utf-8")
+    (finished / "config.yaml").write_text("stage: stage2\n", encoding="utf-8")
+    (finished / "last.pt").write_bytes(b"not really a checkpoint")
+    scoring = tmp_path / "20261213-090000_stage2-test"
+    scoring.mkdir()
+    (scoring / "results.json").write_text("{}", encoding="utf-8")
+    (scoring / "config.yaml").write_text("stage: stage2\n", encoding="utf-8")
+    found = discover_restoration_runs(tmp_path)
+    assert found == [finished]
+    assert json.loads((finished / "results.json").read_text()) == {}
+
+
+# -- the cache is keyed on the weights and on the labels (audit finding 1) -----------
+
+
+def _collect_with(stage3_config, ground_truth, cache, info, gt_sha) -> dict:
+    spec = stage3_config.baseline.models[0]
+    _, _, counts = collect_records(
+        _PerImageDetector(ground_truth),
+        stage3_config,
+        ground_truth,
+        RestorerTransform(_IdentityRestorer(), "cpu", amp=False),
+        "cpu",
+        get_logger("test-stage3"),
+        cache_dir=cache,
+        chunk_images=2,
+        fingerprint=cache_fingerprint(stage3_config, spec, info, 2, gt_sha256=gt_sha),
+    )
+    return counts
+
+
+def test_two_different_models_never_share_a_cache(stage3_config: Config, ground_truth, tmp_path: Path) -> None:
+    """The audit's reproduction: an identity restorer, then a brightening one, same epoch."""
+    import dataclasses
+
+    from src.stage3 import ground_truth_sha256, state_dict_sha256
+
+    identity = torch.nn.Conv2d(3, 3, 1, bias=False)
+    brighten = torch.nn.Conv2d(3, 3, 1, bias=False)
+    with torch.no_grad():
+        identity.weight.copy_(torch.eye(3).reshape(3, 3, 1, 1))
+        brighten.weight.copy_(2 * torch.eye(3).reshape(3, 3, 1, 1))
+    first = dataclasses.replace(_info(), weights_sha256=state_dict_sha256(identity.state_dict()))
+    second = dataclasses.replace(_info(), weights_sha256=state_dict_sha256(brighten.state_dict()))
+    assert first.weights_sha256 != second.weights_sha256
+    cache, gt_hash = tmp_path / "cache", ground_truth_sha256(ground_truth)
+    assert _collect_with(stage3_config, ground_truth, cache, first, gt_hash)["computed"] == 2
+    assert _collect_with(stage3_config, ground_truth, cache, first, gt_hash)["reused"] == 2
+    counts = _collect_with(stage3_config, ground_truth, cache, second, gt_hash)
+    assert counts["reused"] == 0 and counts["computed"] == 2, "another model's chunks were served"
+
+
+def test_a_moved_label_box_discards_the_cache(stage3_config: Config, ground_truth, tmp_path: Path) -> None:
+    import copy
+
+    from src.stage3 import ground_truth_sha256
+
+    cache = tmp_path / "cache"
+    before = ground_truth_sha256(ground_truth)
+    assert _collect_with(stage3_config, ground_truth, cache, _info(), before)["computed"] == 2
+    moved = copy.deepcopy(ground_truth)
+    victim = next(i for i, b in enumerate(moved.boxes) if len(b))
+    moved.boxes[victim] = moved.boxes[victim] + 5.0
+    after = ground_truth_sha256(moved)
+    assert after != before
+    counts = _collect_with(stage3_config, moved, cache, _info(), after)
+    assert counts["reused"] == 0 and counts["computed"] == 2
+
+
+def test_a_checkpoint_without_a_weights_hash_cannot_be_cached(stage3_config: Config) -> None:
+    import dataclasses
+
+    spec = stage3_config.baseline.models[0]
+    with pytest.raises(ValueError, match="weights hash"):
+        cache_fingerprint(stage3_config, spec, dataclasses.replace(_info(), weights_sha256=""), 2, gt_sha256="g")
+
+
+def test_the_restore_path_hands_the_model_rgb_and_returns_bgr() -> None:
+    """Pins the channel convention at the boundary instead of describing it.
+
+    The generator is trained on RGB ``[0, 1]`` (``src/data/datamodule.py``'s
+    ``_to_tensor``), and Stage 3 feeds the same restorer from a BGR OpenCV frame.
+    A swap anywhere in that chain changes every detection number without raising, so
+    it is asserted: a restorer that reverses the channel order must come back out as
+    a channel-reversed BGR frame, which only holds if the path went BGR -> RGB in and
+    RGB -> BGR out.
+    """
+    class _ReverseChannels(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> RestorerOutput:  # noqa: D102 - a stub
+            return RestorerOutput(restored=x.flip(1))
+
+    bgr = np.zeros((6, 10, 3), dtype=np.uint8)
+    bgr[..., 0], bgr[..., 1], bgr[..., 2] = 10, 120, 250  # B, G, R all different
+    transform = RestorerTransform(_ReverseChannels(), "cpu", amp=False)
+    out = transform(bgr)
+    assert out.shape == bgr.shape and out.dtype == np.uint8
+    assert np.array_equal(out, bgr[:, :, ::-1]), "the restore path is not BGR in, RGB to the model, BGR out"
+    # And the model itself receives RGB in [0, 1]: the value it reverses is R.
+    seen: list[torch.Tensor] = []
+
+    class _Recorder(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> RestorerOutput:  # noqa: D102 - a stub
+            seen.append(x.detach().clone())
+            return RestorerOutput(restored=x)
+
+    RestorerTransform(_Recorder(), "cpu", amp=False)(bgr)
+    tensor = seen[0]
+    assert tensor.shape[:2] == (1, 3) and tensor.dtype == torch.float32
+    assert float(tensor.min()) >= 0.0 and float(tensor.max()) <= 1.0
+    assert float(tensor[0, 0].mean()) == pytest.approx(250 / 255.0, abs=1e-6), "channel 0 is not R"
+    assert float(tensor[0, 2].mean()) == pytest.approx(10 / 255.0, abs=1e-6), "channel 2 is not B"
+
+
+# ---------------------------------------------------------------------------
+# the quality axis: the observer, its file, and the cache
+# ---------------------------------------------------------------------------
+
+
+def _stub_brisque(monkeypatch):
+    """A deterministic stand-in for BRISQUE, so these tests need no model files.
+
+    The plumbing is what is under test here: which frames are scored, under which key, and
+    what happens when a score cannot be computed. The metric itself has its own known-value
+    test in tests/test_quality.py.
+    """
+    import src.quality
+
+    seen: list[tuple[str, float]] = []
+
+    def fake(frame):
+        value = float(np.asarray(frame, dtype=np.float64).mean())
+        seen.append(("frame", value))
+        return value
+
+    monkeypatch.setattr(src.quality, "brisque", fake)
+    return seen
+
+
+def _measure(stage3_config: Config, ground_truth, row_dir: Path, **kwargs):
+    from src.stage3 import measure_row
+
+    return measure_row(
+        cfg=stage3_config,
+        gt=ground_truth,
+        detector=_PerImageDetector(ground_truth),
+        detector_spec=stage3_config.baseline.models[0],
+        restoration=_info(),
+        model=_IdentityRestorer(),
+        device="cpu",
+        logger=get_logger("test-stage3"),
+        row_dir=row_dir,
+        amp=False,
+        cross_check=False,
+        **kwargs,
+    )
+
+
+def test_the_quality_file_is_keyed_by_the_same_id_the_record_has(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """Two id spaces that look alike would raise as "another run" instead of pairing.
+
+    The observer is handed a key in ``_predict_records``; the record is built from
+    ``image_paths[index].stem``. This asserts they are the same string, which is the
+    identity the transfer coefficient depends on.
+    """
+    _stub_brisque(monkeypatch)
+    result, row = _measure(stage3_config, ground_truth, tmp_path)
+    quality_path = tmp_path / "quality.json"
+    assert quality_path.is_file()
+    stored = json.loads(quality_path.read_text(encoding="utf-8"))
+    # The record's own key, which is the stem of the image path (src/evaluate.py builds
+    # every ImageRecord that way); the assertion is that the observer was handed the same.
+    record_ids = {path.stem for path in ground_truth.image_paths}
+    assert set(stored["rows"]) == record_ids
+    assert stored["axis"] == "brisque"
+    assert stored["unit"] == "image"
+    assert row["quality_axis"] == "brisque"
+    assert row["quality_images"] == len(record_ids)
+    assert row["quality_failures"] == 0
+    for scores in stored["rows"].values():
+        assert set(scores) == {"raw", "restored"}
+    # An identity restorer restores nothing, so the two scores are the same frame.
+    assert all(
+        scores["raw"] == pytest.approx(scores["restored"]) for scores in stored["rows"].values()
+    )
+
+
+def test_no_quality_file_is_written_when_the_axis_is_off(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    _stub_brisque(monkeypatch)
+    _, row = _measure(stage3_config, ground_truth, tmp_path, measure_quality=False)
+    assert not (tmp_path / "quality.json").exists()
+    assert row["quality_axis"] is None
+    assert row["quality_images"] == 0
+
+
+def test_a_frame_that_cannot_be_scored_is_counted_not_skipped(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """A row that quietly scores fewer frames than it has is the failure this refuses."""
+    import src.quality
+
+    def exploding(frame):
+        raise RuntimeError("no model files")
+
+    monkeypatch.setattr(src.quality, "brisque", exploding)
+    _, row = _measure(stage3_config, ground_truth, tmp_path)
+    assert row["quality_images"] == 0
+    assert row["quality_failures"] == len(ground_truth.image_paths)
+    stored = json.loads((tmp_path / "quality.json").read_text(encoding="utf-8"))
+    assert len(stored["failures"]) == len(ground_truth.image_paths)
+    assert "no model files" in stored["failures"][0]
+
+
+def test_the_fingerprint_changes_when_the_quality_axis_is_measured(
+    stage3_config: Config,
+) -> None:
+    """A chunk cached before the axis existed skips the frames the axis needs."""
+    spec = stage3_config.baseline.models[0]
+    without = cache_fingerprint(stage3_config, spec, _info(), 2, gt_sha256="g")
+    with_axis = cache_fingerprint(
+        stage3_config, spec, _info(), 2, gt_sha256="g", quality="brisque"
+    )
+    assert without["quality_axis"] == "none"
+    assert with_axis["quality_axis"] == "brisque"
+    assert without != with_axis
+
+
+def test_the_amount_of_change_is_recorded_beside_the_quality_scores(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """LPIPS is the secondary axis and is a distance, not a score: it is stored apart."""
+    import src.stage3 as stage3_module
+
+    _stub_brisque(monkeypatch)
+
+    class _Net:
+        def __call__(self, first, second):
+            class _Value:
+                def item(self):
+                    return 0.375
+
+            return _Value()
+
+    monkeypatch.setattr(
+        stage3_module.QualityObserver, "_distance", lambda self: (_Net(), __import__("torch"))
+    )
+    _, row = _measure(stage3_config, ground_truth, tmp_path)
+    stored = json.loads((tmp_path / "quality.json").read_text(encoding="utf-8"))
+    assert stored["change_axis"] == "lpips-delta"
+    assert set(stored["change"]) == {path.stem for path in ground_truth.image_paths}
+    assert all(value == pytest.approx(0.375) for value in stored["change"].values())
+    assert row["quality_change_images"] == len(stored["change"])
+    assert row["quality_change_failures"] == 0
+
+
+def test_a_missing_lpips_is_recorded_not_turned_into_zero(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    import src.stage3 as stage3_module
+
+    _stub_brisque(monkeypatch)
+    monkeypatch.setattr(
+        stage3_module.QualityObserver, "_distance", lambda self: None
+    )
+    _, row = _measure(stage3_config, ground_truth, tmp_path)
+    stored = json.loads((tmp_path / "quality.json").read_text(encoding="utf-8"))
+    assert stored["change"] == {}
+    assert row["quality_change_images"] == 0
+    assert row["quality_change_failures"] == len(ground_truth.image_paths)
+    assert row["quality_images"] > 0
+
+
+# ---------------------------------------------------------------------------
+# one working size for every frame, in every arm
+# ---------------------------------------------------------------------------
+
+
+def test_a_frame_is_downscaled_never_cropped_and_never_upscaled() -> None:
+    from src.evaluate import unify_frame
+
+    tall = np.zeros((3240, 4320, 3), dtype=np.uint8)
+    resized, factor = unify_frame(tall, 640)
+    assert resized.shape[:2] == (480, 640)
+    assert factor == pytest.approx(640 / 4320)
+    # The aspect ratio is preserved, which a crop would not do.
+    assert resized.shape[0] / resized.shape[1] == pytest.approx(3240 / 4320, rel=1e-3)
+
+    small = np.zeros((240, 320, 3), dtype=np.uint8)
+    same, factor = unify_frame(small, 640)
+    assert same is small
+    assert factor == 1.0
+
+    native, factor = unify_frame(tall, 0)
+    assert native is tall
+    assert factor == 1.0
+
+
+def test_the_boxes_are_scaled_with_the_frame(stage3_config: Config, ground_truth, monkeypatch) -> None:
+    """A record whose boxes stayed at native size would score every prediction against the
+    wrong region, and the numbers would still look plausible."""
+    from src.evaluate import _predict_records
+
+    cfg = stage3_config
+    # The fixture frames are tiny, so a 16 px working size forces a downscale.
+    records, _ = _predict_records(
+        _PerImageDetector(ground_truth),
+        cfg,
+        ground_truth,
+        cfg.evaluation.preprocessing[0],
+        "cpu",
+        get_logger("test-stage3"),
+        working_size=16,
+    )
+    for index, record in enumerate(records):
+        native = ground_truth.boxes[index]
+        assert record.gt_boxes.shape == native.shape
+        if native.size:
+            assert np.all(record.gt_boxes <= native.max())
+            assert record.image_area < float(ground_truth.image_area[index])
+    # The factor is the same for the frame and for its boxes: the largest coordinate is at
+    # most the working size.
+    assert max(record.gt_boxes.max(initial=0.0) for record in records) <= 16.0
+
+
+def test_rows_measured_at_different_sizes_are_refused() -> None:
+    from src.stage3 import require_same_geometry
+
+    assert require_same_geometry([{"preprocessing": "ae", "working_size": 640}]) == 640
+    assert require_same_geometry([{"preprocessing": "none"}]) == 0
+    with pytest.raises(ValueError, match="different working sizes"):
+        require_same_geometry(
+            [
+                {"preprocessing": "ae(seed=0)", "working_size": 640},
+                {"preprocessing": "none", "working_size": 0},
+            ]
+        )
+
+
+def test_a_row_records_the_geometry_it_was_measured_at(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    _stub_brisque(monkeypatch)
+    _, row = _measure(stage3_config, ground_truth, tmp_path)
+    assert row["working_size"] == int(stage3_config.stage3.working_size)
+    assert row["frames_downscaled"] == 0  # the fixture frames are already smaller
+    assert row["largest_source_area_px"] > 0
+
+
+def test_a_published_arm_is_marked_published_and_carries_its_licence() -> None:
+    """A published checkpoint has no training draw behind it, and its licence is a condition."""
+    from src.stage3 import published_checkpoint
+
+    record = published_checkpoint("zero_dce")
+    assert record.published is True
+    assert record.which == "published"
+    assert record.weights == "published"
+    assert len(record.weights_sha256) == 64
+    assert "NC" in record.licence or "non-commercial" in record.licence.lower()
+    with pytest.raises(KeyError):
+        published_checkpoint("not_a_family")
+
+
+def test_a_published_arm_cannot_share_a_cache_with_a_trained_one(stage3_config: Config) -> None:
+    from src.stage3 import cache_fingerprint, published_checkpoint
+
+    spec = stage3_config.baseline.models[0]
+    published = cache_fingerprint(stage3_config, spec, published_checkpoint("zero_dce"), 2, gt_sha256="g")
+    trained = cache_fingerprint(stage3_config, spec, _info(), 2, gt_sha256="g")
+    assert published["family"] != trained["family"]
+    assert published["weights_sha256"] != trained["weights_sha256"]
+    assert published != trained
+
+
+def test_the_row_records_the_working_size_and_the_network_input_separately(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """They answer different questions and a reader needs both to compare with a paper."""
+    _stub_brisque(monkeypatch)
+    _, row = _measure(stage3_config, ground_truth, tmp_path)
+    assert row["working_size"] == int(stage3_config.stage3.working_size)
+    assert row["network_input_imgsz"] == int(stage3_config.baseline.imgsz)
+    assert "not the network's input size" in row["network_input_note"]
+
+
+def test_a_resumed_row_reuses_chunks_whose_quality_sidecar_exists(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """A crash after a chunk must not cost that chunk again, and must not lose its scores."""
+    import src.quality
+    from src.stage3 import QualityObserver, collect_records
+
+    calls = {"n": 0}
+    real = src.quality.brisque
+
+    def counting(frame):
+        calls["n"] += 1
+        return real(frame)
+
+    monkeypatch.setattr(src.quality, "brisque", counting)
+    cache = tmp_path / "cache"
+    fingerprint = cache_fingerprint(
+        stage3_config, stage3_config.baseline.models[0], _info(), 2, gt_sha256="g", quality="brisque"
+    )
+
+    def run(observer):
+        return collect_records(
+            _PerImageDetector(ground_truth),
+            stage3_config,
+            ground_truth,
+            RestorerTransform(_IdentityRestorer(), "cpu", amp=False),
+            "cpu",
+            get_logger("test-stage3"),
+            cache_dir=cache,
+            chunk_images=2,
+            fingerprint=fingerprint,
+            observer=observer,
+        )
+
+    first = QualityObserver()
+    _, _, counts = run(first)
+    assert counts["computed"] == 2 and counts["reused"] == 0
+    assert len(first.rows) == len(ground_truth.image_paths)
+    assert list(cache.glob("chunk_*.quality.json")), "no sidecar was written beside the chunks"
+
+    calls["n"] = 0
+    second = QualityObserver()
+    _, _, counts = run(second)
+    assert counts["reused"] == 2 and counts["computed"] == 0
+    assert calls["n"] == 0, "a reused chunk still scored its frames"
+    assert second.rows == first.rows, "the reused run lost the scores it had already measured"
+
+
+def test_a_chunk_without_a_sidecar_is_recomputed_rather_than_reused_blank(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    from src.stage3 import QualityObserver, collect_records
+
+    _stub_brisque(monkeypatch)
+    cache = tmp_path / "cache"
+    fingerprint = cache_fingerprint(
+        stage3_config, stage3_config.baseline.models[0], _info(), 2, gt_sha256="g", quality="brisque"
+    )
+    collect_records(
+        _PerImageDetector(ground_truth), stage3_config, ground_truth,
+        RestorerTransform(_IdentityRestorer(), "cpu", amp=False), "cpu",
+        get_logger("test-stage3"), cache_dir=cache, chunk_images=2, fingerprint=fingerprint,
+        observer=QualityObserver(),
+    )
+    for sidecar in cache.glob("chunk_*.quality.json"):
+        sidecar.unlink()
+    observer = QualityObserver()
+    _, _, counts = collect_records(
+        _PerImageDetector(ground_truth), stage3_config, ground_truth,
+        RestorerTransform(_IdentityRestorer(), "cpu", amp=False), "cpu",
+        get_logger("test-stage3"), cache_dir=cache, chunk_images=2, fingerprint=fingerprint,
+        observer=observer,
+    )
+    assert counts["computed"] == 2, "a chunk with no scores beside it was reused anyway"
+    assert len(observer.rows) == len(ground_truth.image_paths)
+
+
+def test_a_stage2_run_is_restored_from_the_drive_tree_only_when_it_has_a_checkpoint(tmp_path) -> None:
+    """A session that dies after training must not retrain from epoch 0."""
+    from src.baseline_restore import restore_stage2_runs
+
+    drive = tmp_path / "drive" / "lowlight-results"
+    trained = drive / "20261214-010000_stage2-ae"
+    trained.mkdir(parents=True)
+    (trained / "config.yaml").write_text("stage: stage2\n")
+    (trained / "last.pt").write_bytes(b"weights")
+    died = drive / "20261214-020000_stage2-vae"
+    died.mkdir(parents=True)
+    (died / "config.yaml").write_text("stage: stage2\n")
+    runs_root = tmp_path / "outputs" / "runs"
+    lines: list = []
+    # No recipe filter here: this test is about the checkpoint rule. The recipe guard has its
+    # own test below.
+    assert restore_stage2_runs(drive, runs_root, log=lines.append, recipe=None) == "restored"
+    assert (runs_root / trained.name / "last.pt").is_file()
+    assert not (runs_root / died.name).exists()
+    assert any("no checkpoint" in line for line in lines)
+    assert (
+        restore_stage2_runs(tmp_path / "nowhere", runs_root, log=lines.append, recipe=None)
+        == "absent"
+    )
+
+
+def test_a_stage2_run_of_another_recipe_is_not_restored_from_the_drive(tmp_path) -> None:
+    """The withdrawn amp-on runs are on the Drive, and a restored one looks like a result.
+
+    ``restore_stage2_runs`` copied every run with a checkpoint, so a session could bring back a
+    checkpoint trained under the recipe this project withdrew, and Stage 3 would then measure it
+    and put it in the same table as the re-measured rows with nothing saying which was which.
+    The run's own record decides, not its folder name.
+    """
+    import json
+
+    from src.baseline_restore import restore_stage2_runs
+
+    drive = tmp_path / "drive" / "lowlight-results"
+    approved = drive / "20261214-010000_stage2-ae"
+    approved.mkdir(parents=True)
+    (approved / "config.yaml").write_text("stage: stage2\n")
+    (approved / "last.pt").write_bytes(b"weights")
+    (approved / "results.json").write_text(
+        json.dumps({"recipe_fingerprint": "approved" * 8}), encoding="utf-8"
+    )
+    withdrawn = drive / "20261213-133452_stage2-ae"
+    withdrawn.mkdir(parents=True)
+    (withdrawn / "config.yaml").write_text("stage: stage2\n")
+    (withdrawn / "last.pt").write_bytes(b"weights")
+    (withdrawn / "results.json").write_text(
+        json.dumps({"recipe_fingerprint": "amp-on" * 8}), encoding="utf-8"
+    )
+    runs_root = tmp_path / "outputs" / "runs"
+    lines: list = []
+    assert (
+        restore_stage2_runs(drive, runs_root, log=lines.append, recipe="approved" * 8)
+        == "restored"
+    )
+    assert (runs_root / approved.name / "last.pt").is_file()
+    assert not (runs_root / withdrawn.name).exists(), "a withdrawn run was restored anyway"
+    assert any("NOT restored" in line for line in lines)
+
+    # And it can still be brought back deliberately, which is what a reader comparing the two
+    # would need.
+    other = tmp_path / "other" / "runs"
+    assert (
+        restore_stage2_runs(
+            drive, other, log=lines.append, recipe="approved" * 8, allow_other_recipes=True
+        )
+        == "restored"
+    )
+    assert (other / withdrawn.name / "last.pt").is_file()
+
+
+def test_a_truncated_quality_sidecar_is_recomputed_not_fatal(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """A half-written sidecar is an interrupted session, not a measurement to trip over.
+
+    The sidecar is what tells a resumed run that a chunk's scores are on disk. It was written
+    with a plain ``write_text``, so a session that died mid-write left a truncated file that the
+    next run read with ``json.loads`` and died on - where before the sidecar existed the chunk
+    was simply recomputed. It is written through a ``.part`` file and a rename now, and a
+    sidecar that cannot be parsed is treated as absent.
+    """
+    from src.stage3 import QualityObserver, collect_records
+
+    _stub_brisque(monkeypatch)
+    cache = tmp_path / "cache"
+    fingerprint = cache_fingerprint(
+        stage3_config, stage3_config.baseline.models[0], _info(), 2, gt_sha256="g", quality="brisque"
+    )
+
+    def run(observer):
+        return collect_records(
+            _PerImageDetector(ground_truth),
+            stage3_config,
+            ground_truth,
+            RestorerTransform(_IdentityRestorer(), "cpu", amp=False),
+            "cpu",
+            get_logger("test-stage3"),
+            cache_dir=cache,
+            chunk_images=2,
+            fingerprint=fingerprint,
+            observer=observer,
+        )
+
+    run(QualityObserver())
+    sidecars = sorted(cache.glob("chunk_*.quality.json"))
+    assert sidecars, "the run wrote no sidecar, so this test would prove nothing"
+    sidecars[0].write_text('{"rows": {"2015_00000": ', encoding="utf-8")
+
+    second = QualityObserver()
+    _, _, counts = run(second)
+    assert counts["computed"] == 1, "the truncated sidecar did not force a recompute"
+    assert len(second.rows) == len(ground_truth.image_paths)
+    for sidecar in sorted(cache.glob("chunk_*.quality.json")):
+        json.loads(sidecar.read_text(encoding="utf-8"))
+    assert not list(cache.glob("*.part")), "a .part file was left behind"
+
+
+def test_a_fully_reused_row_still_reports_the_geometry_it_was_measured_at(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """A resumed row reported zero frames downscaled, which reads as "nothing was resampled".
+
+    The geometry was accumulated only by the chunks computed in the call, so a row that came
+    back entirely from cache claimed it had resampled nothing - the one thing the column exists
+    to prevent. It is now read from the source frames for a reused chunk too, so the two passes
+    report the same numbers.
+    """
+    from src.stage3 import QualityObserver, collect_records
+
+    _stub_brisque(monkeypatch)
+    cache = tmp_path / "cache"
+    fingerprint = cache_fingerprint(
+        stage3_config, stage3_config.baseline.models[0], _info(), 2, gt_sha256="g", quality="brisque"
+    )
+
+    def run(observer):
+        return collect_records(
+            _PerImageDetector(ground_truth),
+            stage3_config,
+            ground_truth,
+            RestorerTransform(_IdentityRestorer(), "cpu", amp=False),
+            "cpu",
+            get_logger("test-stage3"),
+            cache_dir=cache,
+            chunk_images=2,
+            fingerprint=fingerprint,
+            observer=observer,
+            working_size=32,
+        )
+
+    _, _, fresh = run(QualityObserver())
+    _, _, resumed = run(QualityObserver())
+    assert resumed["reused"] == fresh["computed"], "the second pass did not come from cache"
+    for key in ("frames_downscaled", "largest_source_area_px"):
+        assert resumed[key] == fresh[key], (
+            f"{key} changed between the measuring pass and the resumed one: "
+            f"{fresh[key]} then {resumed[key]}"
+        )
+    assert fresh["frames_downscaled"] == len(ground_truth.image_paths)
+
+
+def test_the_cache_fingerprint_carries_the_working_size(stage3_config: Config) -> None:
+    """A chunk measured at native size cannot serve a row measured at 640.
+
+    The baseline fingerprint carried the working size and the restored row's did not, so a
+    change of working size left the old chunks reusable and handed one geometry's detections to
+    a row claiming the other - the same defect the geometry guard exists to catch, one layer
+    down.
+    """
+    from dataclasses import replace
+
+    info = _info()
+    spec = stage3_config.baseline.models[0]
+    at_640 = cache_fingerprint(stage3_config, spec, info, 2, gt_sha256="g", quality="brisque")
+    native_cfg = replace(stage3_config, stage3=replace(stage3_config.stage3, working_size=0))
+    native = cache_fingerprint(native_cfg, spec, info, 2, gt_sha256="g", quality="brisque")
+    assert at_640["working_size"] == 640
+    assert native["working_size"] == 0
+    assert at_640 != native, "a change of working size left the fingerprint unchanged"
+
+
+def test_the_expected_baseline_rows_follow_the_detectors_being_measured(tmp_path) -> None:
+    """The check and the producer disagreed about cardinality, on the recovery path.
+
+    The baseline pass writes one row per detector per preprocessing variant, and the notebook's
+    check demanded the literal six. Narrowing Stage 3 to the primary detector therefore made a
+    session that recomputed the baseline correctly produce three rows, fail its own check for
+    the three it was never going to produce, and stop before training - and it only fired once
+    the six-row Drive copy was gone, which is exactly what the recovery path exists for.
+    """
+    import json
+
+    from src.baseline_restore import baseline_rows_for, restore_baseline_rows
+
+    assert baseline_rows_for(["yolo26s"]) == ("yolo26s-none", "yolo26s-gamma", "yolo26s-clahe")
+    assert len(baseline_rows_for(["yolo26s", "yolo11s"])) == 6
+    with pytest.raises(ValueError, match="no baseline rows are defined"):
+        baseline_rows_for(["not-a-detector"])
+
+    drive = tmp_path / "drive" / "lowlight-results" / "cache" / "stage3-baseline"
+    for name in baseline_rows_for(["yolo26s"]):
+        row = drive / name
+        row.mkdir(parents=True)
+        (row / "chunk_00000_00003.npz").write_bytes(b"chunk")
+
+    three = tmp_path / "outputs" / "cache" / "stage3-baseline"
+    lines: list = []
+    assert restore_baseline_rows(drive, three, log=lines.append, detectors=["yolo26s"]) == "restored"
+    assert len(list(three.iterdir())) == 3
+
+    # And the six-row contract is unchanged: the same three rows are not a two-detector baseline.
+    six = tmp_path / "outputs" / "cache" / "stage3-baseline-six"
+    assert restore_baseline_rows(drive, six, log=lines.append) == "absent"

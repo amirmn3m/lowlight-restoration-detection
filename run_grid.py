@@ -1,0 +1,892 @@
+#!/usr/bin/env python
+"""Run the frozen grid on this machine, in one command.
+
+    python run_grid.py
+
+That is the whole thing. It runs the five steps the paper's table needs, in order, and it is
+safe to run again after a crash: every step that can be resumed is resumed, and the steps that
+cannot are cheap enough to repeat.
+
+    1  the data       download (skipped when present), verify, convert the labels
+    2  the probe      one training step per family, to report peak VRAM before an hour is spent
+    3  the training   ae, vae and gan at seed 0, 100 epochs each, resuming an interrupted run
+    4  the test       eval15, scored once per trained model
+    5  the detection  yolo26s on the raw, gamma and CLAHE frames and on the frames restored by
+                      the three families and the two published arms
+    6  the statistics the paired tests, the intervals and the transfer coefficients
+
+What it does not do, on purpose:
+
+* It never measures the reference detector (yolo11s). The grid that was agreed is the primary
+  detector only; the cross-check is deferred, and a second detector would double the most
+  expensive step.
+* It does not change the recipe. The config is ``configs/stage2_strong_stable.yaml``, the
+  approved one, and the run refuses to start if that file's recipe fingerprint is not the
+  approved value. If a family does not fit in the card's memory, that is a decision for the
+  person running it, not something to fix quietly here.
+* It does not fall back to the CPU. ``--device cuda`` is the default and a machine without a
+  visible GPU stops at the first check with what to do about it.
+
+Every step is a subprocess of the project's own scripts, with this script's arguments, so the
+commands are exactly the ones in the README and the notebook. Nothing is reimplemented here.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+#: The approved training recipe. The grid trains this and only this.
+CONFIG = "configs/stage2_strong_stable.yaml"
+FAMILIES: tuple[str, ...] = ("ae", "vae", "gan")
+SEED = 0
+EPOCHS = 100
+#: The primary detector. The reference detector is deferred: do not add yolo11s here.
+DETECTORS: tuple[str, ...] = ("yolo26s",)
+#: The two published external arms, both part of the frozen grid.
+EXTERNAL: tuple[str, ...] = ("zero_dce", "retinexformer")
+#: The deterministic baselines, measured once each inside the Stage 3 run.
+BASELINE_VARIANTS: tuple[str, ...] = ("none", "gamma", "clahe")
+#: Working size every arm is measured at, from configs/stage3.yaml. Read from the config at
+#: run time; this is only what the report expects to see.
+RUNS = ROOT / "outputs" / "runs"
+
+
+# ---------------------------------------------------------------------------------------------
+# console
+# ---------------------------------------------------------------------------------------------
+def say(message: str = "") -> None:
+    """One line of progress, flushed so a redirected log shows it immediately."""
+    print(message, flush=True)
+
+
+def banner(number: str, title: str) -> None:
+    say("")
+    say("=" * 78)
+    say(f"step {number}: {title}")
+    say("=" * 78)
+
+
+def clock(seconds: float) -> str:
+    """A duration a tired person can read: 2 h 41 min, 17 min, 42 s."""
+    seconds = int(round(seconds))
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes, seconds = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes} min {seconds:02d} s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes:02d} min"
+
+
+class StepFailed(RuntimeError):
+    """A step exited non-zero. Carries what to do next."""
+
+    def __init__(self, step: str, code: int, advice: str):
+        super().__init__(f"{step} exited with status {code}. {advice}")
+        self.step = step
+        self.code = code
+        self.advice = advice
+
+
+# ---------------------------------------------------------------------------------------------
+# arguments and the configuration every child gets
+# ---------------------------------------------------------------------------------------------
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--data-root",
+        type=Path,
+        default=None,
+        help=(
+            "where the datasets live (default: <project>/data, which is where "
+            "scripts/download_data.py puts them). Point it at an existing tree to skip the "
+            "download; the tree must already hold raw/lol and raw/exdark"
+        ),
+    )
+    parser.add_argument(
+        "--device",
+        default="cuda",
+        help="torch device for training and detection (default: cuda; the run refuses to fall back to the CPU)",
+    )
+    parser.add_argument(
+        "--allow-cpu",
+        action="store_true",
+        help=(
+            "run on the CPU even though --device asked for something else. Off by default: a grid "
+            "that quietly runs on the CPU takes about a day instead of a few hours, and that is the "
+            "one failure this flag exists to make impossible to hit by accident"
+        ),
+    )
+    parser.add_argument(
+        "--no-probe",
+        action="store_true",
+        help="skip the one-step VRAM probe before training",
+    )
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help=(
+            "prove the plumbing on a tiny synthetic tree with one epoch and two batches, on the CPU, "
+            "under <data-root>/smoke. Every number it produces is meaningless; the run directories, "
+            "the resume and the artifacts are what it proves"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def data_root(args: argparse.Namespace) -> Path:
+    """Where the datasets live.
+
+    A smoke run gets its own root under the real one (``<data-root>/smoke``) so that four
+    synthetic frames can never land in the tree the real grid's data gate counts: four extra
+    ExDark images would make that count 7,367 and the gate would refuse a correct download.
+    """
+    base = Path(args.data_root).expanduser().resolve() if args.data_root is not None else (ROOT / "data")
+    return base / "smoke" if args.smoke else base
+
+
+def overrides(args: argparse.Namespace) -> list[str]:
+    """Configuration overrides every child script is given, in one place."""
+    items = [f"paths.data_root={data_root(args).as_posix()}", f"device={args.device}"]
+    if args.smoke:
+        # The same shrunk configuration scripts/dry_run_stage2.py uses, plus a Stage 3 that
+        # measures two frames. Its outputs go under the smoke tree so a one-epoch run can
+        # never sit in outputs/runs looking like a result.
+        smoke_root = data_root(args)
+        items += [
+            f"outputs.root={(smoke_root / 'outputs').as_posix()}",
+            "num_workers=0",
+            "stage2.restoration.batch=2",
+            "stage2.restoration.eval_batch=2",
+            "stage2.restoration.data.patch_size=64",
+            "stage2.restoration.data.val_count=2",
+            'stage2.restoration.data.split_file=""',
+            "stage2.restoration.preview_images=2",
+            "stage2.restoration.loss.perceptual_pretrained=false",
+            "stage2.restoration.eval_lpips=false",
+            "stage3.chunk_images=1",
+        ]
+    return items
+
+
+def override_flags(args: argparse.Namespace) -> list[str]:
+    flags: list[str] = []
+    for item in overrides(args):
+        flags += ["--override", item]
+    return flags
+
+
+def runs_root(args: argparse.Namespace) -> Path:
+    """Where the children write their run directories, read from the same config they read."""
+    from src.config import load_config
+
+    cfg = load_config(ROOT / "configs" / "stage1.yaml", overrides(args))
+    return Path(cfg.outputs.runs_root)
+
+
+def child(script: str, argv: list[str], *, args: argparse.Namespace, step: str) -> int:
+    """Run one of the project's scripts as a child process, with its output going to ours."""
+    command = [sys.executable, str(ROOT / "scripts" / script), *argv]
+    say(f"$ python scripts/{script} {' '.join(argv)}")
+    started = time.time()
+    code = subprocess.call(command, cwd=str(ROOT))
+    say(f"-> {script} exited {code} after {clock(time.time() - started)}")
+    return code
+
+
+# ---------------------------------------------------------------------------------------------
+# step 0: the gate
+# ---------------------------------------------------------------------------------------------
+def gate(args: argparse.Namespace) -> str:
+    """Refuse to start on the wrong device or the wrong recipe."""
+    banner("0", "the machine and the recipe")
+    import torch
+
+    from src.preflight import APPROVED_RECIPE_FINGERPRINT, expected_recipe_check
+    from src.runtime import environment_metadata, resolve_device
+
+    metadata = environment_metadata()
+    packages = metadata["packages"]
+    say(f"python      {metadata['python']} on {metadata['platform']}")
+    say(f"torch       {packages.get('torch')}   (CUDA build: {torch.version.cuda})")
+    say(f"ultralytics {packages.get('ultralytics')}")
+
+    # resolve_device raises when CUDA was asked for and PyTorch cannot see a GPU. That is the
+    # guard: there is no code path here that turns "cuda" into "cpu" without saying so.
+    try:
+        device = resolve_device(args.device)
+    except RuntimeError as exc:
+        raise StepFailed(
+            "step 0 (device)",
+            2,
+            "PyTorch cannot see the GPU you asked for. Run `python scripts/check_gpu.py`, and if "
+            "torch is the CPU build reinstall it from the CUDA index (README step 2). To run "
+            "without a GPU deliberately, pass --device cpu --allow-cpu, and expect it to take "
+            "about a day instead of a few hours.",
+        ) from exc
+
+    if device.type != "cuda" and not args.allow_cpu:
+        raise StepFailed(
+            "step 0 (device)",
+            2,
+            f"the run resolved to {device.type}, and this grid is meant to train on the GPU. "
+            "Nothing was started. If the CPU is really what you want, pass --allow-cpu and the "
+            "run will use it; otherwise fix the GPU first with `python scripts/check_gpu.py`.",
+        )
+
+    if device.type == "cuda":
+        properties = torch.cuda.get_device_properties(device)
+        free, total = torch.cuda.mem_get_info(device)
+        say(
+            f"device      {device} {properties.name}, {properties.total_memory / 1024 ** 3:.1f} GB VRAM "
+            f"({free / 1024 ** 3:.1f} GB free right now)"
+        )
+    else:
+        say(f"device      {device}  ** the CPU, because --allow-cpu was passed **")
+
+    ok, detail, fix = expected_recipe_check(ROOT, CONFIG)
+    say(f"recipe      {detail}")
+    if not ok:
+        raise StepFailed("step 0 (recipe)", 2, fix)
+
+    from src.config import load_config, recipe_fingerprint
+
+    fingerprint = recipe_fingerprint(load_config(ROOT / CONFIG, overrides(args)))
+    if args.smoke:
+        say(
+            f"effective   {fingerprint[:16]}...  (the smoke run shrinks the recipe: patch 64, batch 2, "
+            "so its runs are a different recipe and can never be mistaken for grid results)"
+        )
+    elif fingerprint != APPROVED_RECIPE_FINGERPRINT:
+        raise StepFailed(
+            "step 0 (recipe)",
+            2,
+            f"the recipe these overrides produce hashes to {fingerprint[:12]}..., not the approved "
+            f"{APPROVED_RECIPE_FINGERPRINT[:12]}.... Something is overriding the training recipe; "
+            "nothing was started. The approved recipe is the comparison and it is not edited to fit "
+            "a machine.",
+        )
+    else:
+        say(f"fingerprint {fingerprint[:16]}...  (the approved recipe, amp off)")
+    say(f"data root   {data_root(args)}")
+    say(f"runs go to  {runs_root(args)}")
+    return str(device)
+
+
+# ---------------------------------------------------------------------------------------------
+# step 1: the data
+# ---------------------------------------------------------------------------------------------
+def build_smoke_tree(root: Path) -> Path:
+    """A miniature ExDark and LOL tree, for the smoke run only.
+
+    The layout is the mirror's: ``JPEGImages/IMGS`` with the frames, ``train.json`` and
+    ``test.json`` with COCO boxes, and ``imageclasslist.txt`` with the split column. Four
+    frames, one box each, all dark. The numbers from them mean nothing; the paths, the counts
+    and the conversion are what this proves.
+    """
+    import numpy as np
+    from PIL import Image
+
+    from src.data.synthetic import build_synthetic_lol
+
+    root = Path(root)
+    raw_lol = root / "raw" / "lol" / "lol_dataset"
+    if not (raw_lol / "our485" / "low").is_dir():
+        build_synthetic_lol(raw_lol, train_pairs=8, val_pairs=3, size=(96, 64))
+        say(f"synthetic LOL tree: {raw_lol} (8 train pairs, 3 test pairs)")
+
+    exdark = root / "raw" / "exdark"
+    images = exdark / "JPEGImages" / "IMGS"
+    if not images.is_dir():
+        images.mkdir(parents=True, exist_ok=True)
+        plan = [
+            ("smoke_0001.jpg", 1, 11),  # split column 1 = train
+            ("smoke_0002.jpg", 1, 6),
+            ("smoke_0003.jpg", 3, 11),  # split column 3 = test
+            ("smoke_0004.jpg", 3, 6),
+        ]
+        categories = [
+            {"id": number - 1, "name": name.capitalize(), "supercategory": "mark"}
+            for number, name in enumerate(
+                (
+                    "bicycle", "boat", "bottle", "bus", "car", "cat",
+                    "chair", "cup", "dog", "motorbike", "people", "table",
+                ),
+                start=1,
+            )
+        ]
+        splits: dict[int, dict[str, list]] = {
+            1: {"images": [], "annotations": []},
+            3: {"images": [], "annotations": []},
+        }
+        classlist = ["Name | Class | Light | In/Out | Train/Val/Test"]
+        for index, (name, split, class_number) in enumerate(plan):
+            rng = np.random.default_rng(index)
+            frame = rng.integers(20, 60, size=(64, 96, 3), dtype=np.uint8)
+            Image.fromarray(frame).save(images / name)
+            splits[split]["images"].append(
+                {"file_name": name, "id": index, "width": 96, "height": 64}
+            )
+            splits[split]["annotations"].append(
+                {
+                    "id": index,
+                    "image_id": index,
+                    "category_id": class_number - 1,
+                    "bbox": [16.0, 12.0, 40.0, 32.0],
+                    "area": 1280.0,
+                    "iscrowd": 0,
+                }
+            )
+            classlist.append(f"{name} {class_number} 2 2 {split}")
+        for split, target in ((1, "train"), (3, "test")):
+            (exdark / "JPEGImages" / f"{target}.json").write_text(
+                json.dumps({"categories": categories, **splits[split]}), encoding="utf-8"
+            )
+        (exdark / "imageclasslist.txt").write_text("\n".join(classlist) + "\n", encoding="utf-8")
+        say(f"synthetic ExDark tree: {exdark} (4 frames, 2 of them in the test split)")
+    return root
+
+
+def data_step(args: argparse.Namespace) -> None:
+    banner("1", "the data")
+    if args.smoke:
+        build_smoke_tree(data_root(args))
+        say("the official-totals gate is skipped in a smoke run: the tree is synthetic, so its "
+            "counts are not ExDark's")
+    else:
+        code = child("download_data.py", override_flags(args), args=args, step="download")
+        if code != 0:
+            raise StepFailed(
+                "the download",
+                code,
+                "It resumes: run the same command again. If it keeps failing, the log above "
+                "names the mirror that failed; a partial download is not lost.",
+            )
+        code = child("verify_data.py", override_flags(args), args=args, step="verify")
+        if code != 0:
+            raise StepFailed(
+                "the data check",
+                code,
+                "The data does not match the published ExDark totals or the LOL pair counts, and "
+                "nothing below this point would be comparable with a published number. Read the "
+                "failed check it printed. Do not pass --no-official-totals to get past it.",
+            )
+    code = child("convert_labels.py", override_flags(args), args=args, step="convert")
+    if code != 0:
+        raise StepFailed(
+            "the label conversion",
+            code,
+            "The boxes could not be converted to YOLO labels. The log names the image and the box.",
+        )
+
+
+# ---------------------------------------------------------------------------------------------
+# step 2: the VRAM probe
+# ---------------------------------------------------------------------------------------------
+def probe_step(args: argparse.Namespace) -> None:
+    """One real training step per family, reporting the peak VRAM it needed.
+
+    This is the only honest way to answer "does it fit" on a machine nobody has measured: the
+    project has no recorded VRAM figure for training, so it is measured here, before an hour of
+    training is spent discovering it. The probe runs the same generator, objective and
+    discriminator the trainer builds, at the configured batch and patch size, for one step.
+
+    A probe that cannot run is reported and does not stop the grid; a probe that runs and needs
+    more memory than the card has does stop it, because that is the failure this step exists to
+    catch before the training starts.
+    """
+    banner("2", "one step per family, to measure peak VRAM")
+    import torch
+
+    from src.config import load_config
+    from src.losses import RestorationObjective
+    from src.models import build_discriminator, build_restorer
+
+    cfg = load_config(ROOT / CONFIG, overrides(args))
+    restoration = cfg.stage2.restoration
+    batch = int(restoration.batch)
+    patch = int(restoration.data.patch_size)
+    device = torch.device(args.device if not args.smoke else "cpu")
+    if device.type == "cuda":
+        torch.cuda.init()
+
+    say(f"batch {batch}, patch {patch}x{patch}, fp32, one forward and one backward per family")
+    total_vram = (
+        torch.cuda.get_device_properties(device).total_memory if device.type == "cuda" else 0
+    )
+    measured: dict[str, float] = {}
+    for family in FAMILIES:
+        try:
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats(device)
+            model = build_restorer(
+                family, channels=restoration.channels, attention=restoration.attention
+            ).to(device)
+            objective = RestorationObjective(
+                family,
+                l1=restoration.loss.l1,
+                ssim=restoration.loss.ssim,
+                beta_kl=restoration.loss.beta_kl,
+                perceptual=restoration.loss.perceptual,
+                adversarial=restoration.loss.adversarial,
+                perceptual_pretrained=restoration.loss.perceptual_pretrained,
+                perceptual_layers=restoration.loss.perceptual_layers,
+            )
+            optimiser = torch.optim.AdamW(model.parameters(), lr=1e-4)
+            discriminator = None
+            disc_optimiser = None
+            if family == "gan":
+                discriminator = build_discriminator(
+                    channels=restoration.discriminator.channels,
+                    layers=restoration.discriminator.layers,
+                ).to(device)
+                disc_optimiser = torch.optim.AdamW(discriminator.parameters(), lr=1e-4)
+            low = torch.rand(batch, 3, patch, patch, device=device)
+            high = torch.rand(batch, 3, patch, patch, device=device)
+            output = model(low)
+            score = discriminator(low, output.restored) if discriminator is not None else None
+            breakdown = objective(output, high, fake_score=score)
+            optimiser.zero_grad(set_to_none=True)
+            if disc_optimiser is not None:
+                disc_optimiser.zero_grad(set_to_none=True)
+            breakdown.total.backward()
+            optimiser.step()
+            if disc_optimiser is not None:
+                disc_optimiser.step()
+            if device.type == "cuda":
+                peak = torch.cuda.max_memory_allocated(device)
+            else:
+                peak = 0.0
+            parameters = sum(p.numel() for p in model.parameters())
+            measured[family] = peak
+            if device.type == "cuda":
+                share = peak / total_vram if total_vram else 0.0
+                say(
+                    f"  {family:<4} {parameters / 1e6:.2f} M parameters   peak {peak / 1024 ** 3:.2f} GB "
+                    f"of {total_vram / 1024 ** 3:.1f} GB ({share * 100:.0f} %)"
+                )
+            else:
+                say(f"  {family:<4} {parameters / 1e6:.2f} M parameters   peak VRAM not measurable on the CPU")
+            del model, objective, optimiser, discriminator, disc_optimiser
+            del low, high, output, score, breakdown
+        except RuntimeError as exc:
+            message = str(exc)
+            if "out of memory" in message.lower():
+                raise StepFailed(
+                    f"the VRAM probe ({family})",
+                    3,
+                    f"{family} does not fit: batch {batch} at {patch}x{patch} ran out of memory. "
+                    "Nothing was trained and nothing was changed. The batch size is part of the "
+                    "approved recipe, so changing it here would make this family's numbers "
+                    "incomparable with the others - that decision belongs to you, not to this "
+                    "script. Close other GPU users and try again; if it still does not fit, the "
+                    "smallest honest change is to train that one family on a bigger card or a "
+                    "Colab T4 and bring the run directory back.",
+                ) from exc
+            say(f"  {family:<4} the probe could not run ({type(exc).__name__}: {message[:160]})")
+            say("       continuing: the training step below reports the same problem if it is real")
+        except Exception as exc:  # noqa: BLE001 - a probe must never be what stops the grid
+            say(f"  {family:<4} the probe could not run ({type(exc).__name__}: {str(exc)[:160]})")
+            say("       continuing: the training step below reports the same problem if it is real")
+
+    if device.type == "cuda" and measured:
+        worst = max(measured, key=measured.get)
+        say("")
+        say(
+            f"the largest of the three is {worst} at {measured[worst] / 1024 ** 3:.2f} GB. "
+            "The validation pass adds its own peak; it runs in inference mode at the frames' "
+            "native 600x400, so it is not usually the larger of the two."
+        )
+
+
+# ---------------------------------------------------------------------------------------------
+# step 3: the training
+# ---------------------------------------------------------------------------------------------
+def _summary(run_dir: Path) -> dict:
+    path = Path(run_dir) / "results.json"
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def completed_training_run(runs: Path, family: str, recipe: str, epochs: int) -> Path | None:
+    """The finished run of this family, seed and recipe that actually trained the budget.
+
+    A run that completed one epoch is a finished run by the project's own marker, and the smoke
+    run writes one. Treating it as "already trained" would skip the real 100 epochs, so the
+    recorded budget is compared with the budget this grid asks for: identity, not shape.
+    """
+    from src.runs import finished_runs
+
+    best: Path | None = None
+    for path in finished_runs(runs, pattern=f"*_stage2-{family}", family=family, seed=SEED, recipe=recipe):
+        payload = _summary(path)
+        if not payload.get("budget_completed", False):
+            continue
+        if int(payload.get("budget_epochs") or 0) < epochs:
+            continue
+        best = path
+    return best
+
+
+def resumable_run(runs: Path, family: str, recipe: str) -> Path | None:
+    """The newest interrupted run of this family and recipe that has a checkpoint to continue."""
+    from src.baseline_restore import run_recipe
+    from src.runs import partial_runs
+
+    candidates = [
+        path
+        for path in sorted(partial_runs(runs, pattern=f"*_stage2-{family}"))
+        if (path / "last.pt").is_file() and run_recipe(path) == recipe
+    ]
+    return candidates[-1] if candidates else None
+
+
+def training_step(args: argparse.Namespace) -> None:
+    banner("3", "training ae, vae and gan at seed 0")
+    from src.config import load_config, recipe_fingerprint
+    from src.preflight import expected_recipe_check
+
+    ok, detail, fix = expected_recipe_check(ROOT, CONFIG)
+    if not ok:
+        raise StepFailed("step 3 (recipe)", 2, fix)
+    recipe = recipe_fingerprint(load_config(ROOT / CONFIG, overrides(args)))
+    epochs = 1 if args.smoke else EPOCHS
+    runs = runs_root(args)
+    say(f"recipe {recipe[:16]}..., {epochs} epoch(s) per family, seed {SEED}")
+    say(f"runs under {runs}")
+    say("")
+    total_started = time.time()
+    for family in FAMILIES:
+        done = completed_training_run(runs, family, recipe, epochs)
+        if done is not None:
+            say(f"{family}: already trained ({done.name}); not training it again")
+            continue
+        argv = [
+            "--config", CONFIG,
+            "--family", family,
+            "--seed", str(SEED),
+            "--epochs", str(epochs),
+            *override_flags(args),
+        ]
+        if args.smoke:
+            argv += ["--limit-batches", "2", "--limit-val-batches", "1"]
+        resume = resumable_run(runs, family, recipe)
+        if resume is not None:
+            argv += ["--resume", str(resume / "last.pt")]
+            say(f"{family}: continuing the interrupted run {resume.name} from its last.pt "
+                "(the trainer checks that checkpoint's recipe and seed itself)")
+        say("")
+        started = time.time()
+        code = child("train_restoration.py", argv, args=args, step="train")
+        elapsed = time.time() - started
+        if code != 0:
+            raise StepFailed(
+                f"training {family}",
+                code,
+                "Nothing that was written is lost: the run directory keeps its checkpoints and "
+                "history, and this command continues from the last epoch it reached. Read the "
+                "last lines of the log first - a divergence guard firing is a finding, not a crash.",
+            )
+        say(f"-> {family} took {clock(elapsed)}")
+        newest = completed_training_run(runs, family, recipe, epochs)
+        if newest is not None:
+            rows = _history_rows(newest)
+            if rows:
+                mean_epoch = sum(float(row.get("seconds") or 0) for row in rows) / len(rows)
+                say(
+                    f"   {len(rows)} epoch(s), mean {mean_epoch:.1f} s per epoch, "
+                    f"peak validation PSNR {max(float(row.get('val_psnr') or 0) for row in rows):.2f} dB, "
+                    f"final {float(rows[-1].get('val_psnr') or 0):.2f} dB"
+                )
+    say("")
+    say(f"training finished in {clock(time.time() - total_started)}")
+
+
+def _history_rows(run_dir: Path) -> list[dict]:
+    path = Path(run_dir) / "history.json"
+    if not path.is_file():
+        return []
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [row for row in payload if isinstance(row, dict)] if isinstance(payload, list) else []
+
+
+# ---------------------------------------------------------------------------------------------
+# step 4: the test number
+# ---------------------------------------------------------------------------------------------
+def test_step(args: argparse.Namespace) -> None:
+    banner("4", "eval15, once per trained model")
+    argv = override_flags(args)
+    if args.smoke:
+        argv += ["--no-lpips"]
+    code = child("evaluate_stage2.py", argv, args=args, step="eval15")
+    if code != 0:
+        raise StepFailed(
+            "the eval15 pass",
+            code,
+            "This scores the test split, which training never reads. It is cheap to re-run.",
+        )
+
+
+# ---------------------------------------------------------------------------------------------
+# step 5: the detection grid
+# ---------------------------------------------------------------------------------------------
+def missing_caches(stage3_run: Path) -> list[str]:
+    """The rows of a Stage 3 run whose per-image records are not on disk any more.
+
+    A run whose ``results.csv`` is complete but whose chunks are gone is not a run Stage 4 can
+    analyse: it stops with status 2 and names these rows. Checking here means step 5 measures
+    them again instead of handing step 6 a run that cannot be analysed.
+    """
+    index = Path(stage3_run) / "per_image.json"
+    if not index.is_file():
+        return ["per_image.json (the run has no per-image index)"]
+    try:
+        rows = json.loads(index.read_text(encoding="utf-8")).get("rows") or []
+    except (OSError, ValueError):
+        return ["per_image.json (unreadable)"]
+    missing: list[str] = []
+    for row in rows:
+        cache = Path(str(row.get("cache") or ""))
+        if not cache.is_dir() or not any(cache.glob("chunk_*.npz")):
+            missing.append(str(row.get("preprocessing") or cache))
+    return missing
+
+
+def complete_stage3_run(runs: Path) -> Path | None:
+    """A Stage 3 run that already holds every arm of the grid, newest last.
+
+    Reusing it matters: the two published arms cache their per-image records inside the Stage 3
+    run directory, so a second Stage 3 pass would restore and detect 2,563 frames twice over.
+    A run whose rows are all there but whose per-image records are not is not reusable: Stage 4
+    refuses it, so that row has to be measured again.
+    """
+    from src.runs import classify, FINISHED
+
+    wanted = set(FAMILIES) | set(EXTERNAL)
+    for path in sorted(Path(runs).glob("*_stage3")):
+        if not path.is_dir() or classify(path) != FINISHED:
+            continue
+        labels = _row_labels(path / "results.csv")
+        families = {label.split("(")[0].strip() for label in labels}
+        if not wanted <= families:
+            continue
+        if not _baseline_rows(path / "baseline_reproduction.csv"):
+            continue
+        gone = missing_caches(path)
+        if gone:
+            say("")
+            say(
+                f"{path.name} has every row but not every row's per-image records; missing: "
+                f"{', '.join(gone)}. It cannot be analysed, so it is not reused."
+            )
+            continue
+        return path
+    return None
+
+
+def _row_labels(path: Path) -> list[str]:
+    """The distinct row labels in a results.csv, one per measured row (not per class)."""
+    if not Path(path).is_file():
+        return []
+    labels: list[str] = []
+    with Path(path).open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            if str(row.get("level") or "").lower() == "class":
+                continue
+            label = str(row.get("preprocessing") or row.get("label") or "").strip()
+            if label and label not in labels:
+                labels.append(label)
+    return labels
+
+
+def _baseline_rows(path: Path) -> list[dict]:
+    if not Path(path).is_file():
+        return []
+    with Path(path).open(newline="", encoding="utf-8") as handle:
+        return [row for row in csv.DictReader(handle)]
+
+
+def stage3_step(args: argparse.Namespace) -> Path:
+    banner("5", "the detector on raw, gamma, CLAHE and restored frames")
+    runs = runs_root(args)
+    from src.config import load_config, recipe_fingerprint
+
+    recipe = recipe_fingerprint(load_config(ROOT / CONFIG, overrides(args)))
+    epochs = 1 if args.smoke else EPOCHS
+    checkpoints: list[Path] = []
+    for family in FAMILIES:
+        run = completed_training_run(runs, family, recipe, epochs)
+        if run is None:
+            raise StepFailed(
+                f"step 5 (checkpoints)",
+                2,
+                f"there is no finished {family} run of the approved recipe under {runs}. Step 3 "
+                "should have produced one; run this command again and it will train it.",
+            )
+        checkpoints.append(run)
+    say("checkpoints:")
+    for path in checkpoints:
+        say(f"  {path.name}")
+
+    existing = complete_stage3_run(runs)
+    if existing is not None:
+        say("")
+        say(f"a complete Stage 3 run is already here: {existing}")
+        say("reusing it, because re-measuring would restore and detect every frame again for both "
+            "published arms")
+        return existing
+
+    argv = [
+        "--models", *DETECTORS,
+        "--external", *EXTERNAL,
+        "--checkpoints", *[str(path) for path in checkpoints],
+        *override_flags(args),
+    ]
+    if args.smoke:
+        argv += ["--limit", "2", "--no-cross-check"]
+    code = child("run_stage3.py", argv, args=args, step="stage3")
+    if code != 0:
+        raise StepFailed(
+            "the Stage 3 measurement",
+            code,
+            "Its per-image chunks are cached beside each checkpoint and inside the Stage 3 run "
+            "directory, so running this command again continues where it stopped instead of "
+            "starting over.",
+        )
+    from src.runs import classify, FINISHED
+
+    finished = [
+        path
+        for path in sorted(runs.glob("*_stage3"))
+        if path.is_dir() and classify(path) == FINISHED
+    ]
+    if not finished:
+        raise StepFailed(
+            "the Stage 3 measurement",
+            1,
+            "it exited 0 but wrote no finished Stage 3 run directory, which should be impossible. "
+            "Do not analyse anything until this is understood.",
+        )
+    return finished[-1]
+
+
+# ---------------------------------------------------------------------------------------------
+# step 6: the statistics
+# ---------------------------------------------------------------------------------------------
+def stats_step(args: argparse.Namespace, stage3_run: Path) -> None:
+    banner("6", "the paired statistics")
+    say(f"analysing {stage3_run}")
+    # No --allow-missing-caches here on purpose. A row whose per-image records are gone cannot
+    # enter a paired test, and the project now stops rather than quietly dropping it from every
+    # table; suppressing that would hide a missing arm behind a report that still looks whole.
+    argv = ["--stage3-run", str(stage3_run), *override_flags(args)]
+    if args.smoke:
+        argv += ["--iterations", "50"]
+    code = child("run_stats.py", argv, args=args, step="stats")
+    if code == 2:
+        raise StepFailed(
+            "the statistics",
+            code,
+            "It stopped because at least one row's per-image records are missing, and it named "
+            "which in the log above. That row would have disappeared from every table. Run the "
+            "same command again: step 5 sees the missing records and measures those rows again. "
+            "Do not pass --allow-missing-caches to get past it.",
+        )
+    if code != 0:
+        raise StepFailed(
+            "the statistics",
+            code,
+            "It reads only the Stage 3 run's own records, so it is cheap to re-run once the "
+            "message above is understood.",
+        )
+
+
+# ---------------------------------------------------------------------------------------------
+# the summary
+# ---------------------------------------------------------------------------------------------
+def summarise(args: argparse.Namespace, stage3_run: Path | None, started: float) -> None:
+    say("")
+    say("=" * 78)
+    say(f"done in {clock(time.time() - started)}")
+    say("=" * 78)
+    runs = runs_root(args)
+    say(f"runs: {runs}")
+    if runs.is_dir():
+        for path in sorted(runs.iterdir()):
+            if path.is_dir():
+                say(f"  {path.name}")
+    if stage3_run is not None:
+        table = stage3_run / "stage3_table.md"
+        if table.is_file():
+            say("")
+            say(f"the detection table: {table}")
+        report = sorted(runs.glob("*_stage4"))
+        if report:
+            say(f"the statistics report: {report[-1]}")
+    say("")
+    say("These are one-checkpoint-per-family measurements at one seed: the between-seed spread, "
+        "the seed-level transfer coefficient and any three-condition verdict are not evaluable "
+        "from this grid, and the results section has to say so.")
+
+
+# ---------------------------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.smoke:
+        # A smoke run is a CPU check on a machine that has no data and no GPU; it says so and
+        # it cannot be mistaken for a grid, because every number it writes is meaningless.
+        args.device = "cpu"
+        args.allow_cpu = True
+    started = time.time()
+    stage3_run: Path | None = None
+    try:
+        gate(args)
+        data_step(args)
+        if not args.no_probe:
+            probe_step(args)
+        training_step(args)
+        test_step(args)
+        stage3_run = stage3_step(args)
+        stats_step(args, stage3_run)
+    except StepFailed as failure:
+        say("")
+        say("=" * 78)
+        say(f"STOPPED: {failure.step} exited with status {failure.code}")
+        say("=" * 78)
+        say(failure.advice)
+        say("")
+        say("Nothing above this point is lost. Run the same command again to continue.")
+        return failure.code
+    except KeyboardInterrupt:
+        say("")
+        say("interrupted. Run the same command again to continue from where this stopped.")
+        return 130
+    summarise(args, stage3_run, started)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

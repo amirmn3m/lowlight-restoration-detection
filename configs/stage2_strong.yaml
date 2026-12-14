@@ -1,0 +1,100 @@
+# Stage 2, stronger recipe: the same comparison, trained so it stops memorising
+# the 440 pairs.
+#
+# Why this file exists. The first real run (ae, seed 0, T4, 100-epoch budget)
+# peaked at 14.09 dB validation PSNR around epoch 20 and then decayed to 12.68 dB
+# by epoch 43, with the training loss flat from about epoch 20. That is textbook
+# overfitting: 440 pairs is a small training set for a network with 1.56 M
+# parameters, and after epoch 20 every further epoch fits the training pairs
+# better and the held-out 45 worse. The fix is not a longer or shorter budget and
+# not a different learning rate; it is less capacity to memorise, which here means
+# more variety per epoch and stronger pressure on the weights.
+
+# CORRECTION (2026-12-13, after the mixed-precision finding). The paragraph above
+# explains this file, and its diagnosis of the base run is now in doubt. The base
+# recipe was trained with amp on, and amp on is the defect: on a T4 the same recipe
+# and seed gave gradient norms of 21 to 253 with amp on and 0.65 to 1.21 with amp
+# off, and validation rising to 17.719 dB in ten epochs against a 100-epoch best of
+# 15.503 dB for the base run. So the base recipe's late decay may be a
+# mixed-precision artefact rather than overfitting, and the extra augmentation and
+# weight decay below are not yet shown to be needed. Mixed precision is off in every
+# training config now, and the base recipe is being re-measured with it off before
+# this recipe is credited with anything.
+#
+# Nothing that defines the comparison moves. The 100-epoch fixed budget, the
+# EMA-reported weights, the committed 440/45 split, the untouched eval15 test set,
+# the three objectives, the 70x70 PatchGAN and the 5 percent parameter-parity
+# check are all inherited unchanged from stage2.yaml. Only the knobs below differ,
+# and each one applies identically to ae, vae and gan: dropout sits in the trunk
+# they share, the augmentation feeds all three the same way, and weight decay is
+# the same number for all three.
+#
+# THIS IS UNPROVEN. The reasoning below says why each knob should help; it does
+# not say that it does. The effect is measured by running the grid with this file
+# and comparing the last-epoch validation PSNR against the runs that used
+# configs/stage2.yaml. Until that grid exists, this file is a hypothesis with a
+# plausible mechanism, not a result.
+#
+# Run it with:
+#   python scripts/train_restoration.py --config configs/stage2_strong.yaml --family ae --seed 0
+
+extends: stage2.yaml
+stage: stage2
+
+stage2:
+  restoration:
+    # Inherited from stage2.yaml, and stated here so it cannot be turned back on
+    # by accident: mixed precision was the destabiliser (see the correction above).
+    amp: false
+    # ---------------------------------------------------------------------
+    # 1. Regularisation: pressure on the weights.
+    # ---------------------------------------------------------------------
+    # A 100x stronger decoupled L2 (AdamW keeps it out of the gradient step).
+    # Why it should help here: with 440 pairs the unregularised solution can drop
+    # the weights that matter for the 45 held-out frames and keep the ones that
+    # only fit the training pairs. 1e-4 was set for a comparison of objectives,
+    # not as a tuned value; 1e-2 is a common starting point for a small paired
+    # dataset and is still far from crushing the network.
+    # Cost: if it is too strong the run underfits, which shows up as a training
+    # loss that stops falling and a validation curve that is flat and low.
+    # ---------------------------------------------------------------------
+    # 2. Dropout in the shared trunk.
+    # ---------------------------------------------------------------------
+    # Spatial dropout at 0.1 on the bottleneck features, before the latent head.
+    # Why it should help: the bottleneck is an eighth of the input resolution,
+    # which is exactly where pair-specific content survives; dropping whole
+    # channels there forces the decoder to work from redundant codes instead of
+    # one memorised one. It is in the trunk, so ae, vae and gan all get it, and it
+    # adds no parameters, so the parity budget is untouched.
+    # Cost: it slows convergence, so the first epochs will look worse than the
+    # runs without it. Compare the last epoch, not the fifth.
+    optimizer:
+      weight_decay: 0.01
+    dropout: 0.1
+
+    data:
+      # -------------------------------------------------------------------
+      # 3. Paired-safe augmentation: more variety per epoch.
+      # -------------------------------------------------------------------
+      # Every draw below is made once per pair and applied identically to the dark
+      # frame and to its bright reference, so a pair stays a pair. Nothing is
+      # drawn per frame: independent jitter would move the two frames apart and
+      # silently turn the paired task into a semi-unpaired one, which is why the
+      # per-frame variants of these transforms are not offered at all.
+      #
+      # scale and rotate: the network currently sees the same 256-pixel square
+      #   from the same frame at the same scale every epoch. A 15 percent scale
+      #   range and 5 degrees of rotation make each epoch a different view of the
+      #   scene without breaking the correspondence. Rotation is capped per frame
+      #   so the crop never contains the black triangles a rotation leaves in the
+      #   corners.
+      # contrast and colour: the exposure of a night photo is not fixed, and the
+      #   white balance of the reference is not guaranteed to match the dark frame
+      #   under a different exposure. Contrast is anchored on the DARK frame's own
+      #   per-channel mean and that same mean is used for the bright frame, so the
+      #   two frames move together; colour is one per-channel gain drawn once.
+      #   brightness stays at the inherited 0.1 and flip at the inherited 0.5.
+      scale: 0.15
+      rotate: 5.0
+      contrast: 0.2
+      colour: 0.05

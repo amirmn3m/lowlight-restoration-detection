@@ -1,0 +1,1463 @@
+"""Stage 1 baseline: a frozen COCO-pretrained detector on raw ExDark.
+
+This is protocol A of the proposal: no training, no fine-tuning, no threshold
+tuning. A detector trained on COCO is applied to the untouched ExDark test images,
+and its boxes are scored against the ExDark ground truth after mapping the twelve
+ExDark classes into COCO label space.
+
+Why the mapping is done on the ground truth rather than on the predictions: a COCO
+detector predicts one of eighty classes, so the only honest way to score it on
+twelve ExDark classes is to write the ground truth with COCO indices. Boxes the
+detector assigns to any other COCO class then have no ground truth to match and
+are ignored, which is exactly what "ignore non-ExDark COCO predictions" means.
+
+Each run answers three questions in one pass over the data:
+
+* **How good is it, with a preprocessing variant or without?** Every configured
+  variant (``none``, ``gamma``, ``clahe``) is evaluated for every model, so the
+  first table says whether simply brightening the image already closes the gap.
+* **How sure is that number?** A bootstrap over images, inside this run, gives a
+  percentile confidence interval for mAP@0.5 and mAP@0.5:0.95.
+* **Where does it fail?** mAP is also reported per brightness bin and per object
+  size bin, so a weak class can be traced to dark images or to small objects.
+
+The mAP itself is computed by :mod:`src.metrics` from the per-image match records,
+which is what makes the interval and the strata possible. On the unprocessed
+images the run also calls Ultralytics' own ``model.val`` and records the
+difference; a gap larger than ``evaluation.cross_check_tolerance`` is reported as
+a warning and a large one fails the run, because a disagreement there would mean
+the two are not scoring the same task.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+import cv2
+import matplotlib
+
+matplotlib.use("Agg")  # headless: figures are files, never windows
+
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+
+from src.config import Config, ModelSpec, PreprocessSpec  # noqa: E402
+from src.constants import (  # noqa: E402
+    COCO80_NAMES,
+    EXDARK_CLASSES,
+    EXDARK_TO_COCO,
+    EXDARK_TO_COCO_ID,
+    check_coco_names,
+)
+from src.crosscheck import (  # noqa: E402
+    multi_label_nms,
+    per_class_difference,
+    score_with_ultralytics,
+    ultralytics_per_class,
+)
+from src.data.exdark_to_yolo import build_coco_space_dataset, count_boxes_per_class  # noqa: E402
+from src.logging_utils import log_mapping, write_json, write_text  # noqa: E402
+from src.metrics import (  # noqa: E402
+    COCO_IOU_THRESHOLDS,
+    ImageRecord,
+    MatchResult,
+    bootstrap_interval,
+    confidence_curves,
+    confusion_matrix,
+    precision_recall_at_best_f1,
+    match_predictions,
+    score_dataset,
+    stratified_scores,
+)
+from src.plots import (  # noqa: E402
+    apply_style,
+    plot_confidence_curves,
+    plot_pipeline_diagram,
+    plot_confusion_matrices,
+    plot_map_by_brightness,
+    plot_map_by_variant,
+    save_figure,
+)
+from src.preprocess import apply_preprocessing, describe, validate_specs  # noqa: E402
+from src.provenance import record_provenance  # noqa: E402
+from src.runtime import log_environment, resolve_device, seed_everything  # noqa: E402
+
+__all__ = [
+    "ClassResult",
+    "GroundTruthIndex",
+    "RESULT_COLUMNS",
+    "VariantResult",
+    "evaluate_baseline",
+    "score_records",
+    "write_results",
+]
+
+#: Column order of ``results.csv``: one row per class, then one overall row. Stage 3
+#: imports this so a restored row cannot drift from a baseline row's layout.
+RESULT_COLUMNS: tuple[str, ...] = (
+    "model",
+    "role",
+    "preprocessing",
+    "level",
+    "class",
+    "coco_class",
+    "coco_id",
+    "instances",
+    "precision",
+    "precision_low",
+    "precision_high",
+    "recall",
+    "recall_low",
+    "recall_high",
+    "ap50",
+    "ap50_low",
+    "ap50_high",
+    "ap50_95",
+    "ap50_95_low",
+    "ap50_95_high",
+    "parameters",
+    "gflops",
+    "images",
+    "inference_ms",
+    "preprocess_ms",
+    "postprocess_ms",
+    # The geometry each row was measured at. These are in the CSV, not only in row.json,
+    # because Stage 4 reads results.csv: without them every row reads as "native" and the
+    # guard that refuses to mix geometries cannot fire.
+    "working_size",
+    "frames_downscaled",
+    "frames_kept_at_size",
+    "largest_source_area_px",
+    "network_input_imgsz",
+)
+
+#: Predictions kept per image when the configuration does not say. The configured
+#: value is used for the run and for the cross-check, so the two stay comparable.
+MAX_DETECTIONS = 300
+
+
+@dataclass
+class ClassResult:
+    """Detection quality for one ExDark class, with its bootstrap interval."""
+
+    exdark_class: str
+    coco_class: str
+    coco_id: int
+    instances: int
+    ap50: float
+    ap50_95: float
+    precision: float = float("nan")
+    recall: float = float("nan")
+    ap50_low: float = float("nan")
+    ap50_high: float = float("nan")
+    ap50_95_low: float = float("nan")
+    ap50_95_high: float = float("nan")
+    precision_low: float = float("nan")
+    precision_high: float = float("nan")
+    recall_low: float = float("nan")
+    recall_high: float = float("nan")
+
+    def as_row(self, model: str, role: str, preprocessing: str) -> dict[str, Any]:
+        return {
+            "model": model,
+            "role": role,
+            "preprocessing": preprocessing,
+            "class": self.exdark_class,
+            "coco_class": self.coco_class,
+            "coco_id": self.coco_id,
+            "instances": self.instances,
+            "precision": round(self.precision, 5),
+            "precision_low": round(self.precision_low, 5),
+            "precision_high": round(self.precision_high, 5),
+            "recall": round(self.recall, 5),
+            "recall_low": round(self.recall_low, 5),
+            "recall_high": round(self.recall_high, 5),
+            "ap50": round(self.ap50, 5),
+            "ap50_low": round(self.ap50_low, 5),
+            "ap50_high": round(self.ap50_high, 5),
+            "ap50_95": round(self.ap50_95, 5),
+            "ap50_95_low": round(self.ap50_95_low, 5),
+            "ap50_95_high": round(self.ap50_95_high, 5),
+        }
+
+
+@dataclass
+class VariantResult:
+    """One row of the baseline table: a model on one preprocessing variant."""
+
+    model: str
+    role: str
+    weights: str
+    preprocessing: str
+    parameters: int | None
+    gflops: float | None
+    images: int
+    instances: int
+    map50: float
+    map50_95: float
+    map50_low: float = float("nan")
+    map50_high: float = float("nan")
+    map50_95_low: float = float("nan")
+    map50_95_high: float = float("nan")
+    classes: list[ClassResult] = field(default_factory=list)
+    strata: dict[str, list[dict[str, float]]] = field(default_factory=dict)
+    speed: dict[str, float] = field(default_factory=dict)
+    cross_check: dict[str, Any] | None = None
+    head: dict[str, Any] | None = None
+    figures: dict[str, str] = field(default_factory=dict)
+
+    def as_row(self) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "role": self.role,
+            "preprocessing": self.preprocessing,
+            "level": "overall",
+            "class": "ALL",
+            "coco_class": "all",
+            "coco_id": -1,
+            "instances": self.instances,
+            "ap50": round(self.map50, 5),
+            "ap50_low": round(self.map50_low, 5),
+            "ap50_high": round(self.map50_high, 5),
+            "ap50_95": round(self.map50_95, 5),
+            "ap50_95_low": round(self.map50_95_low, 5),
+            "ap50_95_high": round(self.map50_95_high, 5),
+            "parameters": self.parameters,
+            "gflops": self.gflops,
+            "images": self.images,
+            "inference_ms": round(self.speed.get("inference", float("nan")), 3),
+            "preprocess_ms": round(self.speed.get("preprocess", float("nan")), 3),
+            "postprocess_ms": round(self.speed.get("postprocess", float("nan")), 3),
+        }
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "role": self.role,
+            "weights": self.weights,
+            "preprocessing": self.preprocessing,
+            "parameters": self.parameters,
+            "gflops": self.gflops,
+            "images": self.images,
+            "instances": self.instances,
+            "map50": round(self.map50, 5),
+            "map50_95": round(self.map50_95, 5),
+            "map50_ci": [round(self.map50_low, 5), round(self.map50_high, 5)],
+            "map50_95_ci": [round(self.map50_95_low, 5), round(self.map50_95_high, 5)],
+            "speed": {key: round(value, 3) for key, value in self.speed.items()},
+            "per_class": [entry.as_row(self.model, self.role, self.preprocessing) for entry in self.classes],
+            "strata": self.strata,
+            "cross_check": self.cross_check,
+            "head": self.head,
+            "figures": self.figures,
+        }
+
+
+@dataclass
+class GroundTruthIndex:
+    """Everything read from disk once and reused by every variant.
+
+    Attributes:
+        image_paths: Test images, in a fixed order.
+        boxes: Per image, ``(N, 4)`` pixel boxes.
+        classes: Per image, ``(N,)`` class ids in COCO space.
+        brightness: Per image, mean luminance in 0..1.
+        image_area: Per image, pixel area.
+    """
+
+    image_paths: list[Path]
+    boxes: list[np.ndarray]
+    classes: list[np.ndarray]
+    brightness: np.ndarray
+    image_area: np.ndarray
+
+    @property
+    def instances(self) -> int:
+        return int(sum(len(boxes) for boxes in self.boxes))
+
+
+def _read_image(path: Path) -> np.ndarray:
+    """Read a BGR image, failing loudly instead of returning ``None``."""
+    # IGNORE_ORIENTATION: OpenCV otherwise rotates a photo by its EXIF tag while
+    # the annotations are written in the stored pixel frame. One ExDark image has
+    # such a tag, and rotating only the pixels puts every box in it on the wrong
+    # object.
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if image is None:
+        raise RuntimeError(f"could not read image {path}")
+    return image
+
+
+def unify_frame(frame: np.ndarray, working_size: int) -> tuple[np.ndarray, float]:
+    """Downscale a frame so its long side is at most ``working_size``; never crop, never upscale.
+
+    Why one size: the restorers were being run at whatever the frame happened to be, and a
+    table that mixes frames restored at 4320 px with frames restored at 640 px compares
+    restorations made at different scales. One documented working size for every frame, in
+    every arm, removes that.
+
+    Why downscale and not crop: a crop changes which objects are in the frame, so the ground
+    truth would no longer describe the picture. A resize changes only the scale, and the boxes
+    are scaled with it.
+
+    Args:
+        frame: BGR uint8 frame as read from disk.
+        working_size: Longest side the frame may keep, in pixels. ``0`` or less means native.
+
+    Returns:
+        The frame (the same object when nothing had to change) and the factor that was
+        applied, ``1.0`` when the frame was left alone. A frame smaller than
+        ``working_size`` is **not** upscaled: the detector's own letterbox handles small
+        frames identically for every arm, and inventing pixels before restoration would be a
+        different experiment.
+    """
+    height, width = frame.shape[:2]
+    longest = max(height, width)
+    if working_size <= 0 or longest <= working_size:
+        return frame, 1.0
+    factor = float(working_size) / float(longest)
+    # INTER_AREA is the correct filter for shrinking: it averages over the source region
+    # instead of sampling a grid, which is what makes a downscaled frame comparable to the
+    # same frame letterboxed by the detector.
+    resized = cv2.resize(
+        frame,
+        (max(int(round(width * factor)), 1), max(int(round(height * factor)), 1)),
+        interpolation=cv2.INTER_AREA,
+    )
+    return resized, factor
+
+
+def _mean_luminance(image: np.ndarray) -> float:
+    """Mean luminance of a BGR image in 0..1, computed the same way as the data card."""
+    grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return float(grey.mean()) / 255.0
+
+
+def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
+    """Read the test split's labels, image sizes and brightness once.
+
+    Args:
+        cfg: Effective configuration.
+        logger: Logger.
+
+    Returns:
+        The index shared by every model and variant.
+    """
+    split = cfg.baseline.split
+    images_dir = cfg.paths.exdark_coco / "images" / split
+    labels_dir = cfg.paths.exdark_coco / "labels" / split
+    if not images_dir.is_dir() or not labels_dir.is_dir():
+        raise RuntimeError(
+            f"the COCO-space {split} split is missing ({images_dir}); "
+            "run scripts/convert_labels.py first"
+        )
+    by_stem = {path.stem: path for path in sorted(images_dir.iterdir()) if path.is_file()}
+    allowed = set(EXDARK_TO_COCO_ID.values())
+
+    paths: list[Path] = []
+    boxes: list[np.ndarray] = []
+    classes: list[np.ndarray] = []
+    brightness: list[float] = []
+    areas: list[float] = []
+
+    for label_path in sorted(labels_dir.glob("*.txt")):
+        image_path = by_stem.get(label_path.stem)
+        if image_path is None:
+            raise RuntimeError(f"label file {label_path.name} has no image in {images_dir}")
+        image = _read_image(image_path)
+        height, width = image.shape[:2]
+        rows = [line.split() for line in label_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if rows:
+            values = np.asarray(rows, dtype=np.float64)
+            class_ids = values[:, 0].astype(np.int64)
+            centres = values[:, 1:3] * np.array([width, height])
+            sizes = values[:, 3:5] * np.array([width, height])
+            corners = np.concatenate([centres - sizes / 2.0, centres + sizes / 2.0], axis=1)
+            corners[:, [0, 2]] = np.clip(corners[:, [0, 2]], 0, width)
+            corners[:, [1, 3]] = np.clip(corners[:, [1, 3]], 0, height)
+            keep = np.isin(class_ids, list(allowed))
+            corners = corners[keep]
+            class_ids = class_ids[keep]
+        else:
+            corners = np.zeros((0, 4), dtype=np.float64)
+            class_ids = np.zeros(0, dtype=np.int64)
+        paths.append(image_path)
+        boxes.append(corners)
+        classes.append(class_ids)
+        brightness.append(_mean_luminance(image))
+        areas.append(float(width * height))
+
+    if not paths:
+        raise RuntimeError(f"no labelled images found in {labels_dir}")
+    logger.info(
+        "ground truth: %d images, %d annotated objects, mean luminance %.3f",
+        len(paths),
+        int(sum(len(item) for item in boxes)),
+        float(np.mean(brightness)),
+    )
+    return GroundTruthIndex(
+        image_paths=paths,
+        boxes=boxes,
+        classes=classes,
+        brightness=np.asarray(brightness, dtype=np.float64),
+        image_area=np.asarray(areas, dtype=np.float64),
+    )
+
+
+def _model_size(model: Any, imgsz: int) -> tuple[int | None, float | None]:
+    """Return ``(parameters, gflops at ``imgsz``)`` for a loaded detector."""
+    parameters: int | None = None
+    gflops: float | None = None
+    try:
+        parameters = int(sum(parameter.numel() for parameter in model.model.parameters()))
+    except Exception:  # noqa: BLE001 - reported as unknown rather than guessed
+        parameters = None
+    try:
+        from ultralytics.utils.torch_utils import get_flops
+
+        gflops = float(get_flops(model.model, imgsz))
+    except Exception:  # noqa: BLE001 - optional, never a reason to fail a run
+        gflops = None
+    return parameters, gflops
+
+
+def _load_model(weights: str) -> Any:
+    """Load a detector, with a clear error when Ultralytics is unavailable."""
+    try:
+        from ultralytics import YOLO
+    except ImportError as exc:  # pragma: no cover - dependency is pinned
+        raise RuntimeError(
+            "ultralytics is not installed. Activate the project virtual environment "
+            "and run 'pip install -r requirements.txt'."
+        ) from exc
+    return YOLO(weights)
+
+
+def _predict_records(
+    model: Any,
+    cfg: Config,
+    gt: GroundTruthIndex,
+    spec: PreprocessSpec,
+    device: str,
+    logger: logging.Logger,
+    *,
+    transform: Callable[[np.ndarray], np.ndarray] | None = None,
+    label: str | None = None,
+    observer: Callable[[str, np.ndarray, np.ndarray], None] | None = None,
+    working_size: int = 0,
+    geometry: dict[str, float] | None = None,
+) -> tuple[list[ImageRecord], dict[str, float]]:
+    """Run one variant over every test image and keep the per-image predictions.
+
+    Args:
+        model: Loaded detector.
+        cfg: Effective configuration.
+        gt: Ground-truth index.
+        spec: Preprocessing variant to apply before detection.
+        device: Torch device string.
+        logger: Logger.
+        transform: How to turn a raw BGR frame into the frame the detector sees.
+            When given it replaces ``spec`` entirely, which is how Stage 3 feeds a
+            restored frame through this same loop instead of a copy of it.
+        label: Name used in the progress line, when ``transform`` is what prepares
+            the frame and ``spec`` would misdescribe it.
+        observer: Called with ``(image id, raw frame, frame the detector sees)`` for
+            every image, when a caller needs a per-image measurement of the
+            transformation itself - Stage 3 computes BRISQUE on both frames this way,
+            inside the row that owns the restored frame. ``None`` leaves the Stage 1
+            and baseline paths exactly as they were.
+        working_size: Longest side a frame may keep before it is preprocessed or restored;
+            see :func:`unify_frame`. The ground-truth boxes are scaled by the same factor, so
+            predictions and labels stay in one coordinate frame. ``0`` means native, which is
+            what every Stage 1 and baseline call keeps.
+        geometry: Filled in with ``{"frames_downscaled", "largest_source_area_px"}`` when given,
+            so the row that owns these frames can record how many were resized and from how
+            large. A count that only lived in a log line would not reach the table.
+
+    Returns:
+        The per-image records and the average per-image timings.
+    """
+    allowed = np.asarray(sorted(EXDARK_TO_COCO_ID.values()), dtype=np.int64)
+    records: list[ImageRecord] = []
+    timings: dict[str, list[float]] = {"preprocess": [], "inference": [], "postprocess": []}
+    batch = max(int(cfg.baseline.batch), 1)
+    total = len(gt.image_paths)
+    started = time.perf_counter()
+
+    for start in range(0, total, batch):
+        chunk = range(start, min(start + batch, total))
+        scales: dict[int, float] = {}
+        if transform is None:
+            images = []
+            for index in chunk:
+                raw, scales[index] = unify_frame(_read_image(gt.image_paths[index]), working_size)
+                images.append(apply_preprocessing(raw, spec))
+        elif observer is None:
+            images = []
+            for index in chunk:
+                raw, scales[index] = unify_frame(_read_image(gt.image_paths[index]), working_size)
+                images.append(transform(raw))
+        else:
+            images = []
+            for index in chunk:
+                raw, scales[index] = unify_frame(_read_image(gt.image_paths[index]), working_size)
+                restored = transform(raw)
+                # The stem, not the file name: the record built below is keyed by
+                # ``gt.image_paths[index].stem``, and a quality file keyed by
+                # "000001.jpg" would describe no record at all - it would raise in
+                # ``image_level_transfer`` as a file from another run, which is the right
+                # refusal for the wrong reason. Same key, asserted in the tests.
+                observer(Path(gt.image_paths[index]).stem, raw, restored)
+                images.append(restored)
+        predictions = model.predict(
+            source=images,
+            imgsz=cfg.baseline.imgsz,
+            conf=cfg.baseline.conf,
+            iou=cfg.baseline.iou,
+            device=device,
+            max_det=int(getattr(cfg.baseline, "max_det", MAX_DETECTIONS)),
+            verbose=False,
+        )
+        if len(predictions) != len(images):
+            raise RuntimeError(
+                f"the detector returned {len(predictions)} results for {len(images)} images"
+            )
+        if geometry is not None:
+            for index in chunk:
+                factor = scales.get(index, 1.0)
+                if factor != 1.0:
+                    geometry["frames_downscaled"] = geometry.get("frames_downscaled", 0.0) + 1.0
+                # The area, not a side: the ground-truth index keeps the area exactly, and a
+                # side derived from it would be the geometric mean of two different numbers.
+                area = float(gt.image_area[index])
+                geometry["largest_source_area_px"] = max(
+                    geometry.get("largest_source_area_px", 0.0), area
+                )
+        for index, result in zip(chunk, predictions):
+            boxes = result.boxes
+            if boxes is None or len(boxes) == 0:
+                pred_boxes = np.zeros((0, 4), dtype=np.float64)
+                pred_classes = np.zeros(0, dtype=np.int64)
+                pred_scores = np.zeros(0, dtype=np.float64)
+            else:
+                pred_boxes = boxes.xyxy.detach().cpu().numpy().astype(np.float64)
+                pred_classes = boxes.cls.detach().cpu().numpy().astype(np.int64)
+                pred_scores = boxes.conf.detach().cpu().numpy().astype(np.float64)
+                keep = np.isin(pred_classes, allowed)
+                pred_boxes = pred_boxes[keep]
+                pred_classes = pred_classes[keep]
+                pred_scores = pred_scores[keep]
+            records.append(
+                ImageRecord(
+                    image_id=gt.image_paths[index].stem,
+                    # Scaled by the same factor as the frame, so a box and the picture it
+                    # describes stay in one coordinate frame. A record whose boxes were left
+                    # at native size while the frame shrank would score every prediction
+                    # against the wrong region, and the numbers would look plausible.
+                    gt_boxes=gt.boxes[index] * scales.get(index, 1.0),
+                    gt_classes=gt.classes[index],
+                    pred_boxes=pred_boxes,
+                    pred_classes=pred_classes,
+                    pred_scores=pred_scores,
+                    brightness=float(gt.brightness[index]),
+                    image_area=float(gt.image_area[index]) * scales.get(index, 1.0) ** 2,
+                )
+            )
+        for key, value in dict(getattr(predictions[0], "speed", {}) or {}).items():
+            if key in timings:
+                timings[key].append(float(value))
+        if start % (batch * 20) == 0:
+            logger.info(
+                "%s: %d/%d images (%.1f s)",
+                label or describe(spec),
+                min(start + batch, total),
+                total,
+                time.perf_counter() - started,
+            )
+
+    speed = {key: float(np.mean(values)) if values else float("nan") for key, values in timings.items()}
+    speed["wall_seconds"] = round(time.perf_counter() - started, 1)
+    return records, speed
+
+
+def _bootstrap(
+    match: MatchResult,
+    cfg: Config,
+    logger: logging.Logger,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Bootstrap mAP over images.
+
+    Args:
+        match: Per-image match records.
+        cfg: Effective configuration (iteration count, confidence, seed).
+        logger: Logger.
+
+    Returns:
+        A dictionary of ``(iterations, classes)`` arrays: ``ap50``, ``ap50_95``,
+        ``precision`` and ``recall``.
+    """
+    evaluation = cfg.evaluation
+    iterations = max(int(evaluation.bootstrap_iterations), 1)
+    rng = np.random.default_rng(int(evaluation.bootstrap_seed))
+    n_images = match.n_images
+    shape = (iterations, len(match.classes))
+    samples = {
+        "ap50": np.zeros(shape, dtype=np.float64),
+        "ap50_95": np.zeros(shape, dtype=np.float64),
+        "precision": np.zeros(shape, dtype=np.float64),
+        "recall": np.zeros(shape, dtype=np.float64),
+    }
+    for iteration in range(iterations):
+        sample = rng.integers(0, n_images, size=n_images)
+        weights = np.bincount(sample, minlength=n_images).astype(np.float64)
+        scores = score_dataset(match, weights=weights)
+        for position, cls in enumerate(match.classes):
+            samples["ap50"][iteration, position], samples["ap50_95"][iteration, position] = scores[cls]
+            precision, recall, _ = precision_recall_at_best_f1(match, cls, 0, weights)
+            samples["precision"][iteration, position] = precision
+            samples["recall"][iteration, position] = recall
+    logger.info("bootstrap: %d resamples over %d images", iterations, n_images)
+    return samples
+
+
+def _bootstrap_strata(
+    match: MatchResult,
+    cfg: Config,
+    logger: logging.Logger,
+) -> dict[str, list[dict[str, float]]]:
+    """Bootstrap the per-bin mAP, so the bar chart carries real error bars.
+
+    Args:
+        match: Per-image match records.
+        cfg: Effective configuration.
+        logger: Logger.
+
+    Returns:
+        ``{"brightness": rows, "size": rows}``, each row carrying ``map50_low``
+        and ``map50_high`` from the percentile interval.
+    """
+    evaluation = cfg.evaluation
+    iterations = max(int(evaluation.strata_bootstrap_iterations), 1)
+    confidence = float(evaluation.bootstrap_confidence)
+    rng = np.random.default_rng(int(evaluation.bootstrap_seed) + 1)
+    n_images = match.n_images
+    result: dict[str, list[dict[str, float]]] = {}
+    for kind, bins in (
+        ("brightness", evaluation.brightness_bins),
+        ("size", evaluation.size_bins),
+    ):
+        rows = stratified_scores(match, kind, bins)
+        samples = [np.full(iterations, np.nan, dtype=np.float64) for _ in rows]
+        for iteration in range(iterations):
+            sample = rng.integers(0, n_images, size=n_images)
+            weights = np.bincount(sample, minlength=n_images).astype(np.float64)
+            for index, row in enumerate(stratified_scores(match, kind, bins, weights=weights)):
+                samples[index][iteration] = row["map50"]
+        for row, values in zip(rows, samples):
+            low, high = bootstrap_interval(values, confidence)
+            row["map50_low"] = low
+            row["map50_high"] = high
+            # How many resamples could not score this bin at all, so a thin interval
+            # says so instead of looking like a precise one.
+            row["resamples"] = int(iterations)
+            row["empty_resamples"] = int(np.count_nonzero(~np.isfinite(values)))
+            if row["empty_resamples"]:
+                logger.info(
+                    "%s bin %.2f-%.2f: %d of %d resamples emptied it; interval from %d",
+                    kind,
+                    row["lower"],
+                    row["upper"],
+                    row["empty_resamples"],
+                    iterations,
+                    iterations - row["empty_resamples"],
+                )
+        result[kind] = rows
+    logger.info("strata bootstrap: %d resamples per bin", iterations)
+    return result
+
+
+#: Widest gap the end-to-end cross-check may show. The metric check compares two scorers on the
+#: same detections and is held to ``evaluation.cross_check_tolerance`` (0.005); this one runs
+#: Ultralytics' own loader and validator over the labels on disk, so it also carries loader and
+#: NMS-convention differences. Beyond this the two are not measuring the same task at all.
+END_TO_END_TOLERANCE = 0.10
+
+
+def _cross_check(
+    model: Any,
+    cfg: Config,
+    data_yaml: Path,
+    device: str,
+    logger: logging.Logger,
+    run_dir: Path,
+    records: Sequence[ImageRecord],
+    own_per_class: dict[str, float],
+    own_map50: float,
+    own_map50_95: float,
+) -> dict[str, Any]:
+    """Compare this run's mAP with Ultralytics', holding the detections fixed.
+
+    One number from ``model.val`` cannot say which of three things moved: the
+    metric, the loader, or the NMS convention. So the comparison is made twice.
+
+    * **Metric check.** The run's own detections are re-scored with Ultralytics'
+      matcher and AP code (:func:`src.crosscheck.score_with_ultralytics`).
+      Detections held fixed, so a difference is a difference in the metric. This
+      is the check the verdict rests on.
+    * **End-to-end check.** ``model.val`` runs with its ``multi_label`` NMS
+      pinned to the single-label convention ``model.predict`` uses, so the labels
+      on disk, the data yaml and the image loader are still exercised without
+      that convention's offset (about 0.024 mAP@0.5 on ExDark at conf 0.001).
+
+    Both numbers, the settings behind them and the per-class breakdown are
+    recorded, so a later disagreement can be localised instead of investigated.
+
+    Returns:
+        The ``cross_check`` block written into ``results.json``.
+    """
+    tolerance = float(cfg.evaluation.cross_check_tolerance)
+    max_det = int(getattr(cfg.baseline, "max_det", MAX_DETECTIONS))
+    classes = list(EXDARK_TO_COCO_ID.values())
+
+    metric = score_with_ultralytics(records, classes, COCO_IOU_THRESHOLDS)
+    metric_difference = abs(metric["map50"] - own_map50)
+    metric_difference_95 = abs(metric["map50_95"] - own_map50_95)
+    logger.info(
+        "cross-check (metric, same detections): own mAP@0.5 %.5f vs Ultralytics' metric "
+        "%.5f (difference %.6f, tolerance %.3f)",
+        own_map50,
+        metric["map50"],
+        metric_difference,
+        tolerance,
+    )
+    if metric_difference > tolerance or metric_difference_95 > tolerance:
+        # The configured tolerance is the limit, not a warning level. Warning up to 0.10 and
+        # failing only beyond it put the loosest gate on the most load-bearing number in the
+        # project: these are the baseline rows every delta is measured against, while a restored
+        # row's own cross-check failed at the configured 0.005. Same detections, same matcher,
+        # so a gap here is the metric, and the metric is what the thesis quotes.
+        raise RuntimeError(
+            f"this run's own mAP disagrees with Ultralytics' metric on the very same "
+            f"detections by {metric_difference:.6f} (mAP@0.5, own {own_map50:.4f} against "
+            f"{metric['map50']:.4f}) and {metric_difference_95:.6f} (mAP@0.5:0.95), above the "
+            f"{tolerance:.3f} tolerance. The metric itself is wrong; fix it before trusting any "
+            "number in this run."
+        )
+
+    with multi_label_nms() as nms_patched:
+        if nms_patched:
+            logger.info(
+                "cross-check (end to end): Ultralytics' validator runs with "
+                "multi_label=False for this pass, the same single-label NMS that "
+                "model.predict uses; a stock model.val would read higher"
+            )
+        else:
+            logger.warning(
+                "cross-check (end to end): the validator's multi_label NMS could not be "
+                "pinned, so the end-to-end number uses Ultralytics' default convention "
+                "and is not comparable to this run's mAP"
+            )
+        results = model.val(
+            data=str(data_yaml),
+            split=cfg.baseline.split,
+            imgsz=cfg.baseline.imgsz,
+            conf=cfg.baseline.conf,
+            iou=cfg.baseline.iou,
+            batch=cfg.baseline.batch,
+            device=device,
+            workers=cfg.num_workers,
+            plots=False,
+            verbose=False,
+            max_det=max_det,
+            project=str(run_dir / "ultralytics"),
+            name="cross_check",
+            exist_ok=True,
+        )
+    evaluator_map50 = float(results.box.map50)
+    evaluator_map50_95 = float(results.box.map)
+    difference = abs(evaluator_map50 - own_map50)
+    logger.info(
+        "cross-check (end to end): own mAP@0.5 %.5f vs Ultralytics %.5f "
+        "(difference %.5f, tolerance %.3f)",
+        own_map50,
+        evaluator_map50,
+        difference,
+        tolerance,
+    )
+    if nms_patched and difference > END_TO_END_TOLERANCE:
+        # The end-to-end comparison is allowed a wider limit than the metric check, and the
+        # reason is the comparison, not the tolerance: it runs Ultralytics' own loader and
+        # validator over the labels on disk, so it carries differences the metric check cannot
+        # see. A gap above this limit is not a loader difference either, and the number is
+        # worthless.
+        raise RuntimeError(
+            f"the run's own mAP@0.5 ({own_map50:.4f}) disagrees with Ultralytics "
+            f"({evaluator_map50:.4f}) by {difference:.4f}, above the {END_TO_END_TOLERANCE:.2f} "
+            "end-to-end limit. The two are not scoring the same task; fix the evaluation "
+            "before trusting any number in this run."
+        )
+    if nms_patched and difference > tolerance:
+        logger.warning(
+            "own mAP@0.5 differs from Ultralytics by %.4f, above the %.3f tolerance, "
+            "with the same NMS convention on both sides; check the loader and the "
+            "image transform",
+            difference,
+            tolerance,
+        )
+
+    reference = ultralytics_per_class(results)
+    return {
+        "ultralytics_map50": round(evaluator_map50, 5),
+        "ultralytics_map50_95": round(evaluator_map50_95, 5),
+        "own_map50": round(own_map50, 5),
+        "own_map50_95": round(own_map50_95, 5),
+        "difference": round(difference, 5),
+        "difference_95": round(abs(evaluator_map50_95 - own_map50_95), 5),
+        "tolerance": tolerance,
+        "within_tolerance": (difference <= tolerance) if nms_patched else None,
+        "metric_check": {
+            "map50": round(metric["map50"], 5),
+            "map50_95": round(metric["map50_95"], 5),
+            "difference": round(metric_difference, 6),
+            "difference_95": round(metric_difference_95, 6),
+            "within_tolerance": metric_difference <= tolerance,
+            "classes_scored": metric["classes_scored"],
+            "per_class": {
+                name: {
+                    "coco_id": EXDARK_TO_COCO_ID[name],
+                    "own_ap50": round(own_per_class.get(name, float("nan")), 5),
+                    "ultralytics_ap50": round(metric["per_class"][EXDARK_TO_COCO_ID[name]][0], 5),
+                    "difference": round(
+                        metric["per_class"][EXDARK_TO_COCO_ID[name]][0]
+                        - own_per_class.get(name, float("nan")),
+                        6,
+                    ),
+                }
+                for name in EXDARK_CLASSES
+                if EXDARK_TO_COCO_ID[name] in metric["per_class"]
+            },
+        },
+        "settings": {
+            "conf": float(cfg.baseline.conf),
+            "iou": float(cfg.baseline.iou),
+            "max_det": max_det,
+            "imgsz": int(cfg.baseline.imgsz),
+            "multi_label_predict": False,
+            "multi_label_ultralytics": False if nms_patched else True,
+            "nms_patched": nms_patched,
+        },
+        "ultralytics_per_class": reference["per_class"],
+        "ultralytics_ap_class_index": reference["classes_scored"],
+        "per_class_difference": per_class_difference(own_per_class, reference["per_class"]),
+    }
+
+
+def score_records(
+    records: Sequence[ImageRecord],
+    *,
+    spec: ModelSpec,
+    label: str,
+    stem: str,
+    model: Any,
+    cfg: Config,
+    gt: GroundTruthIndex,
+    logger: logging.Logger,
+    run_dir: Path,
+    speed: dict[str, float] | None = None,
+) -> VariantResult:
+    """Match, bootstrap and stratify predictions that were already collected.
+
+    This is the half of :func:`_score_variant` that never touches the detector:
+    matching, mAP, the bootstrap interval, the strata, the per-class AP and the
+    figures. It is a separate function so that Stage 3 can collect predictions in
+    resumable chunks and still have them scored by this exact code - which is what
+    makes a row measured on restored frames comparable to a row measured on raw
+    ones, rather than merely similar.
+
+    Args:
+        records: One :class:`ImageRecord` per image, in a fixed order.
+        spec: The detector's configured name, role and weights, for the row.
+        label: The value of the ``preprocessing`` column: what was done to the
+            frame before detection (``none``, ``gamma(0.6)``, ``ae(seed=0)``).
+        stem: Prefix for this row's figure files.
+        model: The loaded detector, read for its parameter and FLOP counts.
+        cfg: Effective configuration.
+        gt: The ground-truth index the records were built from.
+        logger: Logger.
+        run_dir: Run directory; figures go into its ``figures/`` subdirectory.
+        speed: Per-image detector timings, when the caller measured them.
+
+    Returns:
+        The row: mAP with its interval, per-class AP, strata, speed and figures.
+    """
+    speed = dict(speed or {})
+    match = match_predictions(
+        records,
+        list(EXDARK_TO_COCO_ID.values()),
+        COCO_IOU_THRESHOLDS,
+        size_bins=cfg.evaluation.size_bins,
+        brightness_bins=cfg.evaluation.brightness_bins,
+    )
+    point = score_dataset(match)
+    samples = _bootstrap(match, cfg, logger)
+    confidence = float(cfg.evaluation.bootstrap_confidence)
+
+    classes: list[ClassResult] = []
+    for position, name in enumerate(EXDARK_CLASSES):
+        coco_id = EXDARK_TO_COCO_ID[name]
+        ap50_low, ap50_high = bootstrap_interval(samples["ap50"][:, position], confidence)
+        ap95_low, ap95_high = bootstrap_interval(samples["ap50_95"][:, position], confidence)
+        precision_low, precision_high = bootstrap_interval(samples["precision"][:, position], confidence)
+        recall_low, recall_high = bootstrap_interval(samples["recall"][:, position], confidence)
+        ap50, ap50_95 = point[coco_id]
+        precision, recall, _ = precision_recall_at_best_f1(match, coco_id, 0)
+        classes.append(
+            ClassResult(
+                exdark_class=name,
+                coco_class=EXDARK_TO_COCO[name],
+                coco_id=coco_id,
+                instances=match.n_ground_truth[coco_id],
+                ap50=ap50,
+                ap50_95=ap50_95,
+                precision=precision,
+                recall=recall,
+                ap50_low=ap50_low,
+                ap50_high=ap50_high,
+                ap50_95_low=ap95_low,
+                ap50_95_high=ap95_high,
+                precision_low=precision_low,
+                precision_high=precision_high,
+                recall_low=recall_low,
+                recall_high=recall_high,
+            )
+        )
+
+    # One mAP per resample: the mean over classes inside each iteration, so the
+    # interval describes the headline number itself rather than a class average.
+    mean_ap50 = samples["ap50"].mean(axis=1)
+    mean_ap50_95 = samples["ap50_95"].mean(axis=1)
+    map50_low, map50_high = bootstrap_interval(mean_ap50, confidence)
+    map95_low, map95_high = bootstrap_interval(mean_ap50_95, confidence)
+
+    strata = _bootstrap_strata(match, cfg, logger)
+
+    figures_dir = run_dir / "figures"
+    figures: dict[str, str] = {}
+    curves = {
+        name: confidence_curves(match, EXDARK_TO_COCO_ID[name]) for name in EXDARK_CLASSES
+    }
+    for key, path in plot_confidence_curves(curves, figures_dir, stem=f"fig_curves_{stem}").items():
+        figures[f"curves_{key}"] = str(path)
+    matrix = confusion_matrix(
+        records,
+        list(EXDARK_TO_COCO_ID.values()),
+        iou_threshold=0.5,
+        confidence=float(cfg.evaluation.confusion_confidence),
+    )
+    for key, path in plot_confusion_matrices(
+        matrix, EXDARK_CLASSES, figures_dir, stem=f"fig_confusion_{stem}"
+    ).items():
+        figures[f"confusion_{key}"] = str(path)
+
+    parameters, gflops = _model_size(model, cfg.baseline.imgsz)
+    # Which head actually ran. YOLO26 ships an end-to-end, NMS-free head, but the
+    # released weights load with end2end=False, so the one-to-many head plus NMS is
+    # what produces these numbers. Recording it beats leaving a reader to assume.
+    inner = getattr(model, "model", None)
+    end2end = bool(getattr(inner, "end2end", False))
+    head = {
+        "end2end": end2end,
+        "nms": not end2end,
+        "head": "one-to-one (end-to-end, no NMS)" if end2end else "one-to-many + NMS",
+        "imgsz": int(cfg.baseline.imgsz),
+        "conf": float(cfg.baseline.conf),
+        "iou": float(cfg.baseline.iou),
+        "max_det": int(getattr(cfg.baseline, "max_det", MAX_DETECTIONS)),
+    }
+    logger.info(
+        "%s: %s head (end2end=%s), max_det %d",
+        spec.name,
+        head["head"],
+        end2end,
+        head["max_det"],
+    )
+    logger.info(
+        "%s on %s: mAP@0.5 %.4f [%.4f, %.4f], mAP@0.5:0.95 %.4f [%.4f, %.4f], %.1f ms/image",
+        spec.name,
+        label,
+        float(np.mean([entry.ap50 for entry in classes])),
+        map50_low,
+        map50_high,
+        float(np.mean([entry.ap50_95 for entry in classes])),
+        map95_low,
+        map95_high,
+        speed.get("inference", float("nan")),
+    )
+
+    return VariantResult(
+        model=spec.name,
+        role=spec.role,
+        weights=spec.weights,
+        preprocessing=label,
+        parameters=parameters,
+        gflops=gflops,
+        images=len(records),
+        instances=gt.instances,
+        map50=float(np.mean([entry.ap50 for entry in classes])),
+        map50_95=float(np.mean([entry.ap50_95 for entry in classes])),
+        map50_low=map50_low,
+        map50_high=map50_high,
+        map50_95_low=map95_low,
+        map50_95_high=map95_high,
+        classes=classes,
+        strata=strata,
+        speed=speed,
+        head=head,
+        figures=figures,
+    )
+
+
+def _score_variant(
+    spec: ModelSpec,
+    preprocess: PreprocessSpec,
+    model: Any,
+    cfg: Config,
+    gt: GroundTruthIndex,
+    device: str,
+    logger: logging.Logger,
+    run_dir: Path,
+) -> tuple[VariantResult, list[ImageRecord]]:
+    """Predict, match, bootstrap and stratify one model on one variant.
+
+    Returns:
+        The variant's results and the per-image records it was scored from. The
+        records come back so the cross-check can re-score the very same
+        detections with Ultralytics' metric instead of only comparing totals.
+    """
+    records, speed = _predict_records(model, cfg, gt, preprocess, device, logger)
+    result = score_records(
+        records,
+        spec=spec,
+        label=describe(preprocess),
+        stem=f"{spec.name}_{preprocess.name}",
+        model=model,
+        cfg=cfg,
+        gt=gt,
+        logger=logger,
+        run_dir=run_dir,
+        speed=speed,
+    )
+    return result, records
+
+
+def _plot_per_class(results: Sequence[VariantResult], out_path: Path) -> Path:
+    """AP@0.5 per class for the unprocessed baseline, with its interval."""
+    apply_style()
+    baseline = [result for result in results if result.preprocessing == "none"] or list(results)
+    names = [entry.exdark_class for entry in baseline[0].classes]
+    positions = np.arange(len(names))
+    width = 0.8 / max(len(baseline), 1)
+
+    figure, axes = plt.subplots(figsize=(10, 4.6))
+    for offset, result in enumerate(baseline):
+        values = [entry.ap50 for entry in result.classes]
+        errors = np.asarray(
+            [
+                [entry.ap50 - entry.ap50_low for entry in result.classes],
+                [entry.ap50_high - entry.ap50 for entry in result.classes],
+            ]
+        )
+        axes.bar(
+            positions + offset * width,
+            values,
+            width=width,
+            label=result.model,
+            yerr=errors,
+            capsize=2,
+        )
+    axes.set_xticks(positions + width * (len(baseline) - 1) / 2)
+    axes.set_xticklabels(names, rotation=45, ha="right")
+    axes.set_ylabel("AP@0.5")
+    axes.set_ylim(0, 1.05)
+    axes.set_title("Frozen COCO detector on raw ExDark, AP@0.5 per class (95% interval)")
+    axes.legend(fontsize=8)
+    figure.tight_layout()
+    return save_figure(figure, out_path)
+
+
+def _markdown_summary(
+    results: Sequence[VariantResult],
+    cfg: Config,
+    gt_instances: dict[str, int],
+    bootstrap: dict[str, Any],
+) -> str:
+    """A markdown report ready to be pasted into a thesis draft."""
+    confidence = int(round(float(cfg.evaluation.bootstrap_confidence) * 100))
+    lines = [
+        "# Stage 1 baseline: frozen COCO detector on raw ExDark",
+        "",
+        (
+            f"Protocol A (frozen detector), ExDark `{cfg.baseline.split}` split, "
+            f"{sum(gt_instances.values())} annotated objects over 12 classes, "
+            f"imgsz {cfg.baseline.imgsz}, conf {cfg.baseline.conf}, NMS IoU {cfg.baseline.iou}."
+        ),
+        "",
+        f"Intervals are {confidence}% percentile bootstrap over images "
+        f"({bootstrap['iterations']} resamples, seed {bootstrap['seed']}).",
+        "",
+        "## Overall",
+        "",
+        (
+            "| Model | Preprocessing | mAP@0.5 | mAP@0.5:0.95 | Params | GFLOPs | ms/img |\n"
+            "| --- | --- | --- | --- | --- | --- | --- |"
+        ),
+    ]
+    for result in results:
+        params = f"{result.parameters / 1e6:.2f} M" if result.parameters else "n/a"
+        gflops = f"{result.gflops:.1f}" if result.gflops else "n/a"
+        lines.append(
+            f"| {result.model} | {result.preprocessing} | "
+            f"{result.map50:.4f} [{result.map50_low:.4f}, {result.map50_high:.4f}] | "
+            f"{result.map50_95:.4f} [{result.map50_95_low:.4f}, {result.map50_95_high:.4f}] | "
+            f"{params} | {gflops} | {result.speed.get('inference', float('nan')):.1f} |"
+        )
+
+    lines += ["", "## Per class", ""]
+    for result in results:
+        lines += [
+            f"### {result.model} on {result.preprocessing}",
+            "",
+            "| Class | Instances | Precision | Recall | AP@0.5 | AP@0.5:0.95 |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        for entry in result.classes:
+            lines.append(
+                f"| {entry.exdark_class} | {entry.instances} | "
+                f"{entry.precision:.3f} [{entry.precision_low:.3f}, {entry.precision_high:.3f}] | "
+                f"{entry.recall:.3f} [{entry.recall_low:.3f}, {entry.recall_high:.3f}] | "
+                f"{entry.ap50:.3f} [{entry.ap50_low:.3f}, {entry.ap50_high:.3f}] | "
+                f"{entry.ap50_95:.3f} [{entry.ap50_95_low:.3f}, {entry.ap50_95_high:.3f}] |"
+            )
+        lines.append("")
+
+    models = list(dict.fromkeys(item.model for item in results))
+    for kind, title in (("brightness", "By image brightness"), ("size", "By relative object size")):
+        for model in models:
+            # One table per model: a single table with a column per variant used to
+            # keep only the first model's rows and drop the reference model silently.
+            of_model = [item for item in results if item.model == model]
+            if not any(kind in item.strata for item in of_model):
+                continue
+            lines += ["", f"## {title} - {model}", ""]
+            variants = list(dict.fromkeys(item.preprocessing for item in of_model))
+            header = "| Bin | Objects | " + " | ".join(f"{variant} mAP@0.5" for variant in variants) + " |"
+            lines += [header, "|" + " --- |" * (len(variants) + 2)]
+            first = of_model[0]
+            for row in first.strata.get(kind, []):
+                cells = []
+                for variant in variants:
+                    found = next(
+                        (item for item in of_model if item.preprocessing == variant),
+                        None,
+                    )
+                    if not found or kind not in found.strata:
+                        cells.append("n/a")
+                        continue
+                    match = found.strata[kind][row["bin"]]
+                    if match["map50"] != match["map50"]:
+                        cells.append("n/a")
+                    elif match.get("map50_low") != match.get("map50_low"):
+                        empty = match.get("empty_resamples", 0)
+                        total = match.get("resamples", 0)
+                        cells.append(f"{match['map50']:.4f} (no interval: empty in {empty}/{total})")
+                    else:
+                        cells.append(f"{match['map50']:.4f}")
+                lines.append(
+                    f"| {row['lower']:.2f}-{row['upper']:.2f} | {int(row['objects'])} | "
+                    + " | ".join(cells)
+                    + " |"
+                )
+
+    lines += [
+        "",
+        "## Notes",
+        "",
+        "- A stratum scores only the objects in that bin: detections that matched an object",
+        "  in another bin are ignored, and detections that matched nothing count as false",
+        "  positives in the bin their own box falls in.",
+        "- Latency is measured on the machine that produced this run and is not comparable",
+        "  across machines.",
+        "- The unprocessed variant is cross-checked against Ultralytics twice: its matcher and",
+        "  AP code re-score this run's own detections, and model.val runs end to end with its",
+        "  multi-label NMS pinned to the single-label convention model.predict uses. A stock",
+        "  model.val scores every class hypothesis of a box, so it reads about 0.024 mAP@0.5",
+        "  higher on ExDark at confidence 0.001; that is a convention, not a discrepancy, and",
+        "  both numbers, the settings and the per-class breakdown are in each cross_check.",
+    ]
+    for result in results:
+        check = result.cross_check or {}
+        metric = check.get("metric_check") or {}
+        if "difference" not in metric:
+            continue
+        lines.append(
+            f"- {result.model} on {result.preprocessing}: own mAP@0.5 "
+            f"{check.get('own_map50', float('nan')):.4f}, Ultralytics' metric on the same "
+            f"detections {metric.get('map50', float('nan')):.4f} "
+            f"(difference {float(metric['difference']):.5f}), end to end "
+            f"{check.get('ultralytics_map50', float('nan')):.4f} "
+            f"(difference {float(check.get('difference', float('nan'))):.5f})."
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_results(
+    results: Sequence[VariantResult],
+    cfg: Config,
+    run_dir: Path,
+    payload: dict[str, Any],
+    gt_instances: dict[str, int],
+) -> dict[str, str]:
+    """Write the CSV, the JSON, the markdown summary and the figures."""
+    columns = list(RESULT_COLUMNS)
+    rows: list[dict[str, Any]] = []
+    strata_rows: list[dict[str, Any]] = []
+    for result in results:
+        for entry in result.classes:
+            row = entry.as_row(result.model, result.role, result.preprocessing)
+            row["level"] = "class"
+            rows.append(row)
+        rows.append(result.as_row())
+        for kind, strata in result.strata.items():
+            for entry in strata:
+                strata_rows.append(
+                    {
+                        "model": result.model,
+                        "role": result.role,
+                        "preprocessing": result.preprocessing,
+                        "kind": kind,
+                        "bin": entry["bin"],
+                        "lower": entry["lower"],
+                        "upper": entry["upper"],
+                        "objects": entry["objects"],
+                        "classes_present": entry["classes_present"],
+                        "map50": round(entry["map50"], 5),
+                        "map50_95": round(entry["map50_95"], 5),
+                    }
+                )
+
+    frame = pd.DataFrame(rows).reindex(columns=columns)
+    csv_path = run_dir / "results.csv"
+    frame.to_csv(csv_path, index=False)
+
+    strata_path = run_dir / "results_strata.csv"
+    pd.DataFrame(strata_rows).to_csv(strata_path, index=False)
+
+    figures_dir = run_dir / "figures"
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    variant_rows = [
+        {
+            "model": result.model,
+            "variant": result.preprocessing,
+            "map50": result.map50,
+            "low": result.map50_low,
+            "high": result.map50_high,
+        }
+        for result in results
+    ]
+    brightness_rows = [
+        {
+            "variant": result.preprocessing,
+            "label": f"{row['lower']:.2f}-{row['upper']:.2f}",
+            "map50": row["map50"],
+            "low": row.get("map50_low"),
+            "high": row.get("map50_high"),
+        }
+        for result in results
+        for row in result.strata.get("brightness", [])
+    ]
+    size_rows = [
+        {
+            "variant": result.preprocessing,
+            "label": f"{row['lower']:.2f}-{row['upper']:.2f}",
+            "map50": row["map50"],
+            "low": row.get("map50_low"),
+            "high": row.get("map50_high"),
+        }
+        for result in results
+        for row in result.strata.get("size", [])
+    ]
+    figure_paths = {
+        "variants": plot_map_by_variant(variant_rows, figures_dir / "fig_map50_by_variant.png"),
+        "per_class": _plot_per_class(results, figures_dir / "fig_ap50_per_class.png"),
+        "brightness": plot_map_by_brightness(
+            brightness_rows, figures_dir / "fig_map50_by_brightness.png"
+        ),
+        "pipeline": plot_pipeline_diagram(figures_dir / "fig_pipeline.png"),
+        "size": plot_map_by_brightness(
+            size_rows,
+            figures_dir / "fig_map50_by_size.png",
+            x_label="relative object size bin",
+            title="mAP by object size, per preprocessing",
+        ),
+    }
+    figure_paths = {name: path for name, path in figure_paths.items() if path is not None}
+
+    bootstrap = payload["bootstrap"]
+    write_text(
+        run_dir / "summary.md",
+        _markdown_summary(results, cfg, gt_instances, bootstrap),
+    )
+
+    payload["outputs"] = {
+        "results_csv": str(csv_path),
+        "results_strata_csv": str(strata_path),
+        "results_json": str(run_dir / "results.json"),
+        "summary_md": str(run_dir / "summary.md"),
+        "figures": {name: str(path) for name, path in figure_paths.items()},
+    }
+    write_json(run_dir / "results.json", payload)
+    return payload["outputs"]
+
+
+def evaluate_baseline(
+    cfg: Config,
+    logger: logging.Logger,
+    run_dir: Path,
+    *,
+    models: Sequence[str] | None = None,
+    variants: Sequence[str] | None = None,
+    device: str | None = None,
+    force_dataset: bool = False,
+    cross_check: bool = True,
+    provenance: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate every configured model on every preprocessing variant.
+
+    Args:
+        cfg: Effective configuration.
+        logger: Logger.
+        run_dir: Directory for this run's outputs.
+        models: Optional subset of model names to evaluate.
+        variants: Optional subset of preprocessing names to evaluate.
+        device: Device override; defaults to ``cfg.device``.
+        force_dataset: Rebuild the COCO-space dataset even if it exists.
+        cross_check: Compare the unprocessed variant with Ultralytics' evaluator.
+        provenance: The git and pip record; when omitted it is collected here, so a
+            direct call (a test, a notebook) still writes ``git.json`` and
+            ``pip-freeze.txt``.
+
+    Returns:
+        The results dictionary, also written to ``results.json``.
+
+    Raises:
+        RuntimeError: when no GPU is available and CUDA was requested, when a
+            model's class vocabulary is not COCO-80, when a variant is unknown, or
+            when the run's own mAP disagrees with Ultralytics too much.
+    """
+    seed_everything(cfg.seed)
+    torch_device = resolve_device(device or cfg.device, logger)
+    environment = log_environment(logger, torch_device)
+    validate_specs(cfg.evaluation.preprocessing)
+    if provenance is None:
+        provenance = record_provenance(cfg.project_root, run_dir, logger)
+
+    dataset_report = build_coco_space_dataset(cfg, logger, force=force_dataset)
+    data_yaml = Path(dataset_report["data_yaml"])
+
+    counts = count_boxes_per_class(
+        cfg.paths.exdark_coco / "labels" / cfg.baseline.split, len(COCO80_NAMES)
+    )
+    gt_instances = {name: counts[EXDARK_TO_COCO_ID[name]] for name in EXDARK_CLASSES}
+    if sum(gt_instances.values()) == 0:
+        raise RuntimeError(
+            f"no ground-truth boxes found for the {cfg.baseline.split} split in "
+            f"{cfg.paths.exdark_coco}; rebuild the dataset with scripts/convert_labels.py"
+        )
+    log_mapping(logger, "ground truth on the test split", gt_instances)
+
+    selected_models = [
+        spec for spec in cfg.baseline.models if not models or spec.name in set(models)
+    ]
+    if not selected_models:
+        raise RuntimeError(
+            f"none of the requested models {list(models or [])} is configured; "
+            f"available: {[spec.name for spec in cfg.baseline.models]}"
+        )
+
+    requested = set(variants or cfg.evaluation.variant_names)
+    unknown = requested - set(cfg.evaluation.variant_names)
+    if unknown:
+        raise RuntimeError(
+            f"unknown preprocessing variant(s) {sorted(unknown)}; "
+            f"configured: {list(cfg.evaluation.variant_names)}"
+        )
+    selected_variants = [spec for spec in cfg.evaluation.preprocessing if spec.name in requested]
+
+    gt = build_ground_truth(cfg, logger)
+
+    results: list[VariantResult] = []
+    for model_spec in selected_models:
+        model = _load_model(model_spec.weights)
+        check_coco_names(model.names)
+        for preprocess in selected_variants:
+            logger.info("=== %s on %s ===", model_spec.name, describe(preprocess))
+            result, records = _score_variant(
+                model_spec, preprocess, model, cfg, gt, str(torch_device), logger, run_dir
+            )
+            if cross_check and preprocess.name == "none":
+                result.cross_check = _cross_check(
+                    model,
+                    cfg,
+                    data_yaml,
+                    str(torch_device),
+                    logger,
+                    run_dir,
+                    records,
+                    {entry.exdark_class: entry.ap50 for entry in result.classes},
+                    result.map50,
+                    result.map50_95,
+                )
+            results.append(result)
+
+    bootstrap = {
+        "iterations": int(cfg.evaluation.bootstrap_iterations),
+        "confidence": float(cfg.evaluation.bootstrap_confidence),
+        "seed": int(cfg.evaluation.bootstrap_seed),
+        "unit": "image",
+    }
+    payload: dict[str, Any] = {
+        "stage": "stage1-baseline",
+        "protocol": "A: frozen COCO-pretrained detector on raw ExDark, no training",
+        "dataset": {
+            "name": "ExDark",
+            "split": cfg.baseline.split,
+            "images": len(gt.image_paths),
+            "instances": gt.instances,
+            "instances_per_class": gt_instances,
+            "mean_luminance": round(float(np.mean(gt.brightness)), 5),
+            "data_yaml": str(data_yaml),
+        },
+        "settings": {
+            "imgsz": cfg.baseline.imgsz,
+            "conf": cfg.baseline.conf,
+            "iou": cfg.baseline.iou,
+            "max_detections": int(getattr(cfg.baseline, "max_det", MAX_DETECTIONS)),
+            "device": str(torch_device),
+            "preprocessing": [describe(spec) for spec in selected_variants],
+            "brightness_bins": list(cfg.evaluation.brightness_bins),
+            "size_bins": list(cfg.evaluation.size_bins),
+        },
+        "bootstrap": bootstrap,
+        "environment": environment,
+        "provenance": provenance,
+        "models": [result.as_dict() for result in results],
+    }
+    payload["outputs"] = write_results(results, cfg, run_dir, payload, gt_instances)
+    write_json(run_dir / "results.json", payload)
+    return payload

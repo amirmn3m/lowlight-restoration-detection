@@ -1,0 +1,194 @@
+"""Logging setup and run directories.
+
+Every entry point follows the same pattern:
+
+1. build a run directory ``outputs/runs/<timestamp>_<stage>/``;
+2. send the log to both the console and ``<run_dir>/run.log``;
+3. copy the effective configuration into the run directory;
+4. write a ``metadata.json`` with the hardware and package versions.
+
+A run directory is never reused: two runs in the same second get ``-01``,
+``-02`` suffixes, so a result can never be overwritten by accident.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Mapping
+
+import yaml
+
+__all__ = [
+    "configure_logging",
+    "copy_config_into_run",
+    "create_run_dir",
+    "get_logger",
+    "write_json",
+    "write_text",
+]
+
+LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
+DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+#: Third-party loggers that are noisy at INFO level.
+_QUIET_LOGGERS = (
+    "urllib3",
+    "httpx",
+    "httpx2",
+    "httpcore",
+    "huggingface_hub",
+    "matplotlib",
+    "PIL",
+    "filelock",
+)
+
+_configured = False
+
+
+def configure_logging(
+    level: str = "INFO",
+    log_file: Path | None = None,
+    console: bool = True,
+) -> None:
+    """Configure the root logger once per process.
+
+    Calling this again (for example from a script that imports a module which
+    already configured logging) replaces the handlers instead of stacking
+    duplicates, so a message is never printed twice.
+    """
+    global _configured
+
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+        handler.close()
+
+    numeric_level = getattr(logging, str(level).upper(), None)
+    if not isinstance(numeric_level, int):
+        raise ValueError(f"unknown logging level {level!r}")
+    root.setLevel(numeric_level)
+
+    formatter = logging.Formatter(LOG_FORMAT, datefmt=DATE_FORMAT)
+
+    if console:
+        stream = logging.StreamHandler()
+        stream.setFormatter(formatter)
+        root.addHandler(stream)
+
+    if log_file is not None:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(log_file, mode="a", encoding="utf-8")
+        file_handler.setFormatter(formatter)
+        root.addHandler(file_handler)
+
+    for name in _QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(max(numeric_level, logging.WARNING))
+
+    _configured = True
+
+
+def get_logger(name: str) -> logging.Logger:
+    """Return a logger, configuring console logging if nothing did it yet."""
+    if not _configured:
+        configure_logging()
+    return logging.getLogger(name)
+
+
+def create_run_dir(runs_root: Path, stage: str, when: datetime | None = None) -> Path:
+    """Create a fresh, never-reused run directory and return it.
+
+    Args:
+        runs_root: Directory that holds all runs, usually ``outputs/runs``.
+        stage: Short stage name used in the directory name, e.g. ``baseline``.
+        when: Timestamp to use; defaults to now.
+
+    Returns:
+        The created directory.
+    """
+    timestamp = (when or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    runs_root.mkdir(parents=True, exist_ok=True)
+    candidate = runs_root / f"{timestamp}_{stage}"
+    counter = 1
+    while candidate.exists():
+        candidate = runs_root / f"{timestamp}_{stage}-{counter:02d}"
+        counter += 1
+    candidate.mkdir(parents=True)
+    return candidate
+
+
+def copy_config_into_run(config: Any, run_dir: Path) -> Path:
+    """Write the effective configuration and the original stage file into a run.
+
+    ``config.yaml`` is the merged, resolved configuration that the run actually
+    used; ``config.source.yaml`` is the untouched file the user pointed at.
+    """
+    merged_path = run_dir / "config.yaml"
+    merged_path.write_text(
+        yaml.safe_dump(config.to_dict(), sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    source_path = run_dir / "config.source.yaml"
+    shutil.copyfile(config.source_path, source_path)
+    return merged_path
+
+
+def write_json(path: Path, payload: Any) -> Path:
+    """Write ``payload`` as UTF-8 JSON with a trailing newline."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def write_json_atomic(path: Path, payload: Any) -> Path:
+    """Write JSON through a ``.part`` file and a rename.
+
+    A sidecar is read back by the next session, which decides from its presence whether the
+    work beside it can be reused. ``Path.write_text`` interrupted halfway leaves a truncated
+    file that is present and unparsable: the next run then raises on it, and the only way
+    forward is to delete it by hand. The rename is atomic, so a reader sees the old file or
+    the whole new one.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(path.suffix + ".part")
+    part.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(part, path)
+    return path
+
+
+def read_json_or_none(path: Path) -> Any:
+    """Read a JSON file, treating a missing or unparsable one as absent.
+
+    A file that is there but cannot be parsed is not evidence that the work it describes was
+    done; it is evidence that something was interrupted. The caller's job is then to redo the
+    work, which is what a missing sidecar already means.
+    """
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def write_text(path: Path, text: str) -> Path:
+    """Write ``text`` as UTF-8, creating parent directories."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def log_mapping(logger: logging.Logger, title: str, values: Mapping[str, Any]) -> None:
+    """Log a mapping as aligned ``key: value`` lines under a title."""
+    logger.info("%s", title)
+    width = max((len(str(key)) for key in values), default=0)
+    for key, value in values.items():
+        logger.info("  %-*s : %s", width, key, value)
