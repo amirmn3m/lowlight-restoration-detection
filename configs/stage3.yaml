@@ -33,9 +33,11 @@ stage3:
   # pass over 14 MP needs about 17 GB in fp32 (measured 1.2 GB per megapixel), more
   # than a 15 GB T4 has. So a frame above this limit is restored at NATIVE
   # resolution in overlapping 1024 px tiles with 128 px of context, never
-  # downscaled: no frame is resampled, every frame in the split is scored, and the
-  # tiled output is bit-identical to a single pass (tests/test_stage3.py). The
-  # count of tiled frames is written into every row. 4 MP = 2048x2048.
+  # downscaled: no frame is resampled and every frame in the split is scored. Tiling is
+  # exact except within the receptive field of a tile seam, which the margin covers, and
+  # tests/test_stage3.py pins bit-equality with a single pass for the shared backbone; a
+  # restorer that reads the whole frame at once is refused rather than tiled. The count of
+  # tiled frames is written into every row. 4 MP = 2048x2048.
   # 0 disables tiling and runs every frame in one pass.
   max_restore_pixels: 4194304
 

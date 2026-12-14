@@ -75,9 +75,13 @@ every table and in its `row.json`, so it cannot be mistaken for a result.
   the two in a sentence.
 * **A frame larger than `stage3.max_restore_pixels`** (4 MP by default) is restored at its own
   resolution in overlapping 1024 px tiles with 128 px of context, never downscaled and never
-  resized back, and the tiled output is bit-identical to a single pass. At the default working
-  size no frame reaches that path: a frame whose long side is at most 2048 has at most 2048^2 px,
-  which is exactly the limit, so the count in `stage3_table.md` is normally zero.
+  resized back. Tiling is exact except within the network's receptive field of a tile seam, which
+  the margin covers, and `tests/test_stage3.py` pins bit-equality with a single pass for the
+  shared backbone; a restorer that reads the whole frame at once (Retinexformer) is refused
+  rather than tiled, because a tile is a different image for it, not a cheaper one. At the
+  default working size no frame reaches the path at all: a frame whose long side is at most 2048
+  has at most 2048^2 px, which is exactly the limit, so the count in `stage3_table.md` is
+  normally zero.
   `--override stage3.max_restore_pixels=0` removes the limit if the card can take a 12-megapixel
   forward pass.
 * **`restore ms/frame` is this machine's cost.** The detector's own timings in each row are the ones

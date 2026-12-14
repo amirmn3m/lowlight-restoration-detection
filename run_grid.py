@@ -7,7 +7,8 @@ That is the whole thing. It runs the six steps the paper's table needs, in order
 safe to run again after a crash: every step that can be resumed is resumed, and the steps that
 cannot are cheap enough to repeat.
 
-    1  the data       download (skipped when present), verify, convert the labels
+    1  the data       download (skipped when present), verify, convert the labels, hash every
+                      image into data/manifest.json
     2  the probe      one training step per family, to report peak VRAM before an hour is spent
     3  the training   ae, vae and gan at seed 0, 100 epochs each, resuming an interrupted run
     4  the test       eval15, scored once per trained model
@@ -389,6 +390,15 @@ def data_step(args: argparse.Namespace) -> None:
             "the label conversion",
             code,
             "The boxes could not be converted to YOLO labels. The log names the image and the box.",
+        )
+    code = child("make_manifest.py", override_flags(args), args=args, step="manifest")
+    if code != 0:
+        raise StepFailed(
+            "the data manifest",
+            code,
+            "The manifest is the SHA-256 of every downloaded image, and it is what lets a run "
+            "name the exact files behind its numbers. It reads the tree and changes nothing, so "
+            "running the same command again is safe.",
         )
 
 

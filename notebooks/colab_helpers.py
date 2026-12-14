@@ -552,6 +552,7 @@ def clone_or_update(
     ref: str = "",
     token: str = "",
     log: Callable[[str], None] = print,
+    fresh: bool | None = None,
 ) -> dict:
     """Put the project at ``project`` from ``url`` and return the commit that landed.
 
@@ -570,6 +571,11 @@ def clone_or_update(
             into the checkout's git config: it authenticates each command through git's
             environment (:func:`_auth_env`), not through the remote URL.
         log: Where progress lines go.
+        fresh: Whether the tree at ``project`` was just cloned by the caller. ``None``, the
+            default, decides from the tree: no ``.git`` means a clone is needed. A notebook
+            that clones first, because it has to import this module out of the clone, passes
+            ``True``: without it the freshly cloned worktree reads as a pile of edits the
+            user made and this call is about to discard.
 
     Returns:
         The record written to ``outputs/archive_source.json``: which remote, which ref was
@@ -581,13 +587,19 @@ def clone_or_update(
     """
     project = Path(project)
 
-    fresh = not (project / ".git").is_dir()
+    fresh = not (project / ".git").is_dir() if fresh is None else bool(fresh)
     discarded = 0
     if not fresh:
-        # Only a tree that was already a checkout can have local edits to lose. A fresh
-        # clone has no tracked files on disk yet (it is cloned --no-checkout), so counting
-        # here would report every file in the commit as a discarded edit.
-        status = _git(["status", "--porcelain"], cwd=project, token=token, check=False).stdout
+        # Only a tree that was already a checkout can have local edits to lose, so a caller
+        # that just cloned passes fresh=True and nothing is counted. Deciding from the tree
+        # alone is not enough: a worktree that was never checked out reads as one deletion
+        # per tracked file, which is a pile of edits the user never made.
+        # Tracked files only. A reset rewrites tracked files and leaves untracked ones alone,
+        # so the download in data/ is not an edit about to be lost, and neither is a
+        # __pycache__ written by importing this module from the fresh clone.
+        status = _git(
+            ["status", "--porcelain", "--untracked-files=no"], cwd=project, token=token, check=False
+        ).stdout
         discarded = len([line for line in status.splitlines() if line.strip()])
 
     try:
@@ -626,7 +638,9 @@ def clone_or_update(
 
     commit = _git(["rev-parse", "HEAD"], cwd=project, token=token).stdout.strip()
     describe = _git(["describe", "--tags", "--always"], cwd=project, token=token, check=False).stdout.strip()
-    dirty = _git(["status", "--porcelain"], cwd=project, token=token).stdout
+    dirty = _git(
+        ["status", "--porcelain", "--untracked-files=no"], cwd=project, token=token
+    ).stdout
     record = {
         "source": "git",
         "remote": url,

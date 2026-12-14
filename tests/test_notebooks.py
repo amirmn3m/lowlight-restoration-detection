@@ -322,43 +322,77 @@ def add_commit(work: Path, marker: str) -> None:
     git("commit", "-qm", marker, cwd=work)
 
 
-def clone_cell() -> dict:
+def clone_cell(name: str = "colab_stage1.ipynb") -> dict:
     """The Colab notebook's cell that clones the project."""
-    for cell in read_notebook("colab_stage1.ipynb")["cells"]:
+    for cell in read_notebook(name)["cells"]:
         if cell["cell_type"] == "code" and "git" in cell_source(cell) and "clone" in cell_source(cell):
             return cell
     raise AssertionError("the Colab notebook has no cell that clones the project")
 
 
-def run_clone_cell(tmp_path: Path, url: str | None = None) -> dict:
-    """Execute the real clone cell against a simulated ``/content`` tree."""
+def run_clone_cell(
+    tmp_path: Path,
+    url: str | None = None,
+    token: str | None = None,
+    notebook: str = "colab_stage1.ipynb",
+) -> dict:
+    """Execute the real clone cell in a fresh interpreter, the way a Colab runtime would.
+
+    A subprocess with ``-I`` is the honest simulation and the reason this test exists: no
+    ``PYTHONPATH``, no user site, and nothing from this checkout on ``sys.path``. The cell has
+    to bring the project's files down before it imports anything out of them, and a session
+    that cannot import ``colab_helpers`` fails here instead of passing because this checkout
+    happened to have a ``notebooks/`` directory on the path.
+
+    Args:
+        tmp_path: Where the simulated ``/content`` tree goes.
+        url: The repository to clone instead of the real one. Defaults to the real URL.
+        token: When given, a fake ``google.colab.userdata`` that returns it, so the private
+            repository path (and what it does to ``.git/config``) is exercised end to end.
+        notebook: Which notebook's clone cell to execute.
+
+    Returns:
+        ``{returncode, stdout, stderr, PROJECT}``: the child's exit status and output, and the
+        directory the cell would have cloned into.
+    """
     content = tmp_path / "content"
     content.mkdir(parents=True, exist_ok=True)
-    source = cell_source(clone_cell()).replace("/content", str(content))
+    source = cell_source(clone_cell(notebook)).replace("/content", str(content))
     if url is not None:
         source = source.replace(
             "https://github.com/amirmn3m/lowlight-restoration-detection.git", url, 1
         )
-    saved_cwd = os.getcwd()
-    namespace: dict = {}
-    # The cell imports ``colab_helpers`` from the tree it has just cloned, and that clone is made
-    # with ``--no-checkout``: at the moment of the import the clone holds no files, so the module
-    # it can import is this repository's own copy. Put it on the path here. Without this the cell
-    # only imported when another test module had already left ``colab_helpers`` on ``sys.path``
-    # or in ``sys.modules``, which made these five tests pass in a full-suite run and fail when
-    # the file was run alone.
-    notebooks = str(NOTEBOOKS)
-    added = notebooks not in sys.path
-    if added:
-        sys.path.insert(0, notebooks)
-    try:
-        exec(compile(source, "colab-clone", "exec"), namespace)
-    finally:
-        namespace["cwd_after"] = os.getcwd()
-        os.chdir(saved_cwd)
-        if added:
-            sys.path.remove(notebooks)
-    return namespace
+    if token is not None:
+        # The cell reads its credential from Colab's secret store. The script's own directory
+        # is the first entry on sys.path, so a package written there is what ``import`` finds.
+        package = tmp_path / "google"
+        (package / "colab").mkdir(parents=True, exist_ok=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (package / "colab" / "__init__.py").write_text(
+            "class _UserData:\n"
+            "    @staticmethod\n"
+            "    def get(name):\n"
+            "        return " + repr(token) + "\n"
+            "\n"
+            "userdata = _UserData()\n",
+            encoding="utf-8",
+        )
+    script = tmp_path / "clone_cell.py"
+    script.write_text(source, encoding="utf-8")
+    environment = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    finished = subprocess.run(
+        [sys.executable, "-I", str(script)],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        env=environment,
+    )
+    return {
+        "returncode": finished.returncode,
+        "stdout": finished.stdout,
+        "stderr": finished.stderr,
+        "PROJECT": content / "lowlight-restoration-detection",
+    }
 
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -366,15 +400,27 @@ needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not i
 
 @needs_git
 def test_the_clone_cell_clones_the_project_and_moves_there(tmp_path: Path) -> None:
+    """A fresh runtime: nothing on the path, no checkout, and the cell still gets there."""
     work = make_repo(tmp_path)
 
-    namespace = run_clone_cell(tmp_path, url=str(work))
+    result = run_clone_cell(tmp_path, url=str(work))
 
-    project = namespace["PROJECT"]
+    assert result["returncode"] == 0, result["stderr"]
+    project = result["PROJECT"]
     assert (project / "scripts" / "run_baseline.py").is_file()
     assert (project / "MARKER").read_text(encoding="utf-8") == "commit-one"
-    assert Path(namespace["cwd_after"]) == project
     assert (project / ".git").is_dir()
+
+
+@needs_git
+def test_the_clone_cell_does_not_report_a_fresh_clone_as_discarded_edits(tmp_path: Path) -> None:
+    """The first thing a new session prints must not accuse it of deleting 136 files."""
+    work = make_repo(tmp_path)
+
+    result = run_clone_cell(tmp_path, url=str(work))
+
+    assert result["returncode"] == 0, result["stderr"]
+    assert "discarded" not in result["stdout"], result["stdout"]
 
 
 @needs_git
@@ -382,10 +428,11 @@ def test_the_clone_cell_records_the_commit_it_ran(tmp_path: Path) -> None:
     """A number is only traceable if the session says which commit produced it."""
     work = make_repo(tmp_path)
 
-    namespace = run_clone_cell(tmp_path, url=str(work))
+    result = run_clone_cell(tmp_path, url=str(work))
 
+    assert result["returncode"] == 0, result["stderr"]
     record = json.loads(
-        (namespace["PROJECT"] / "outputs" / "archive_source.json").read_text(encoding="utf-8")
+        (result["PROJECT"] / "outputs" / "archive_source.json").read_text(encoding="utf-8")
     )
     assert record["source"] == "git"
     head = subprocess.run(
@@ -393,18 +440,22 @@ def test_the_clone_cell_records_the_commit_it_ran(tmp_path: Path) -> None:
     ).stdout.strip()
     assert record["commit"] == head
     assert record["dirty_files"] == 0
+    assert record["discarded_edits"] == 0
 
 
 @needs_git
 def test_the_clone_cell_updates_to_the_new_commit_on_the_second_run(tmp_path: Path) -> None:
     """A session that runs the cell again gets the new code, not the copy it cloned first."""
     work = make_repo(tmp_path)
-    run_clone_cell(tmp_path, url=str(work))
+    first = run_clone_cell(tmp_path, url=str(work))
+    assert first["returncode"] == 0, first["stderr"]
     add_commit(work, "commit-two")
 
-    namespace = run_clone_cell(tmp_path, url=str(work))
+    second = run_clone_cell(tmp_path, url=str(work))
 
-    assert (namespace["PROJECT"] / "MARKER").read_text(encoding="utf-8") == "commit-two"
+    assert second["returncode"] == 0, second["stderr"]
+    assert (second["PROJECT"] / "MARKER").read_text(encoding="utf-8") == "commit-two"
+    assert "discarded" not in second["stdout"], second["stdout"]
 
 
 @needs_git
@@ -417,20 +468,61 @@ def test_the_clone_cell_adopts_a_tree_left_by_the_zip_era(tmp_path: Path) -> Non
     (project / "scripts").mkdir(parents=True)
     (project / "scripts" / "run_baseline.py").write_text("", encoding="utf-8")
 
-    namespace = run_clone_cell(tmp_path, url=str(work))
+    result = run_clone_cell(tmp_path, url=str(work))
 
-    kept = namespace["PROJECT"] / "data" / "raw" / "lol" / "pair.png"
+    assert result["returncode"] == 0, result["stderr"]
+    assert "adopted" in result["stdout"], result["stdout"]
+    kept = result["PROJECT"] / "data" / "raw" / "lol" / "pair.png"
     assert kept.read_bytes() == b"downloaded data"
-    assert (namespace["PROJECT"] / "MARKER").read_text(encoding="utf-8") == "commit-one"
-    assert (namespace["PROJECT"] / ".git").is_dir()
+    assert (result["PROJECT"] / "MARKER").read_text(encoding="utf-8") == "commit-one"
+    assert (result["PROJECT"] / ".git").is_dir()
+
+
+@pytest.mark.parametrize("name", ["colab_stage1.ipynb", "colab_continue.ipynb"])
+@needs_git
+def test_both_clone_cells_work_in_a_fresh_runtime_with_nothing_on_the_path(
+    name: str, tmp_path: Path
+) -> None:
+    """Neither cell may depend on this checkout being importable, and neither may keep a token."""
+    work = make_repo(tmp_path)
+    secret = "ghp_" + "0" * 36
+
+    result = run_clone_cell(tmp_path, url=str(work), token=secret, notebook=name)
+
+    assert result["returncode"] == 0, result["stderr"]
+    project = result["PROJECT"]
+    assert (project / "MARKER").read_text(encoding="utf-8") == "commit-one"
+    config = (project / ".git" / "config").read_text(encoding="utf-8")
+    assert secret not in config
+    assert "x-access-token" not in config
+    assert secret not in result["stdout"] and secret not in result["stderr"]
+    assert "discarded" not in result["stdout"], result["stdout"]
+
+
+@needs_git
+def test_a_token_never_lands_in_the_checkouts_git_config(tmp_path: Path) -> None:
+    """The credential authenticates the clone; it is not copied into the checkout."""
+    work = make_repo(tmp_path)
+    secret = "ghp_" + "0" * 36
+
+    result = run_clone_cell(tmp_path, url=str(work), token=secret)
+
+    assert result["returncode"] == 0, result["stderr"]
+    config = (result["PROJECT"] / ".git" / "config").read_text(encoding="utf-8")
+    assert secret not in config
+    assert "x-access-token" not in config
+    assert "extraheader" not in config
+    assert secret not in result["stdout"] and secret not in result["stderr"]
 
 
 @needs_git
 def test_the_clone_cell_stops_when_the_repository_is_not_the_project(tmp_path: Path) -> None:
     work = make_repo(tmp_path, with_pipeline=False)
 
-    with pytest.raises(RuntimeError, match="does not hold the project"):
-        run_clone_cell(tmp_path, url=str(work))
+    result = run_clone_cell(tmp_path, url=str(work))
+
+    assert result["returncode"] != 0
+    assert "does not hold the project" in result["stderr"]
 
 
 @needs_git
@@ -438,8 +530,10 @@ def test_the_clone_cell_says_a_private_repository_needs_a_token(tmp_path: Path) 
     """The failure a stranger meets first: no access, and the message has to name the fix."""
     missing = tmp_path / "no-such-repository"
 
-    with pytest.raises(RuntimeError, match="GITHUB_TOKEN"):
-        run_clone_cell(tmp_path, url=str(missing))
+    result = run_clone_cell(tmp_path, url=str(missing))
+
+    assert result["returncode"] != 0
+    assert "GITHUB_TOKEN" in result["stderr"]
 
 
 def test_find_data_cache_recognises_the_archive_by_its_contents(tmp_path: Path) -> None:

@@ -49,7 +49,7 @@ python run_grid.py
 ```
 
 It runs the six steps as subprocesses of this project's own scripts, so the commands are exactly
-the ones section 3 lists: the data (download when absent, verify, convert the labels), a
+the ones section 3 lists: the data (download when absent, verify, convert the labels, hash every image into a manifest), a
 one-step VRAM probe per family, training ae, vae and gan at seed 0 for 100 epochs each with
 resume, `eval15` once per trained model, the frozen detector on the raw, gamma, CLAHE and
 restored frames, and finally the paired statistics. That is three training runs and five
@@ -268,7 +268,7 @@ Useful flags:
 
 ## 4. What appears in `outputs/`
 
-Every run gets `outputs/runs/<YYYYMMDD-HHMMSS>_<stage>/` and never overwrites an earlier one: a second run in the same second gets a `-01` suffix instead. A baseline run writes the following, in this order. Every script that starts a run (`check_gpu.py` does not) writes the same first six entries and then its own results.
+Every run gets `outputs/runs/<YYYYMMDD-HHMMSS>_<stage>/` and never overwrites an earlier one: a second run in the same second gets a `-01` suffix instead. A baseline run writes the following, in this order. The directory name in the block is an example, not a run that exists. Every script that starts a run (`check_gpu.py` does not) writes the same first six entries and then its own results.
 
 ```
 outputs/runs/20261211-093000_baseline/
@@ -326,7 +326,7 @@ The figures a baseline run writes:
 | `fig_confusion_<model>_<variant>_normalised.png` | the same, row-normalised |
 | `fig_pipeline.png` | the evaluated pipeline, with the preprocessing branch and the planned Stage 2 restoration drawn as planned |
 
-A Stage 2 run writes its own directory per family and seed:
+A Stage 2 run writes its own directory per family and seed (example name again, not a run that exists):
 
 ```
 outputs/runs/20261212-214500_stage2-ae/
@@ -468,9 +468,11 @@ What it cannot prove: how long a real epoch takes, whether batch 8 at 256 px fit
 The `stage2` block above the restoration block in `configs/stage2.yaml` (patience counted in mAP, mosaic and mixup augmentation, the detector learning rate) belongs to the detector-aware fine-tuning that comes after this stage. It is kept as written so the two recipes cannot be confused: the restoration trainer reads `stage2.restoration` and nothing else.
 
 The values below are `configs/stage2.yaml`'s, which is the base recipe. **The grid trains
-`configs/stage2_strong_stable.yaml`, and that file overrides three of them**: weight decay `0.01`,
-dropout `0.0` (the base recipe's `0.1` sits on the bottleneck, upstream of the decoder's
-BatchNorm layers) and gradient clip `0.5`. A run's own `config.yaml` records which values it used.
+`configs/stage2_strong_stable.yaml`, and that file differs from this table in two values**: weight
+decay `0.01` (here `0.0001`) and gradient clip `0.5` (here `1.0`). It also sets `dropout: 0.0`;
+this file sets no dropout key at all, so the base recipe's value is the loader's default, `0.0`
+(`src/config.py`), and the `0.1` that made dropout worth arguing about belongs to
+`configs/stage2_strong.yaml`. A run's own `config.yaml` records which values it used.
 
 | Control | `configs/stage2.yaml` | What it does |
 | --- | --- | --- |
@@ -532,7 +534,7 @@ python scripts/run_stage3.py --checkpoints outputs/runs/<stamp>_stage2-ae `
 | Restore 2,563 frames (U-Net, 32-64-128, fp16) | 670 ms per frame at 640x480 | 65 ms per frame, so 2 min 46 s |
 | Detect 2,563 frames (YOLO26s, 640 px) | 170 ms per frame | 10.9 ms per frame, so 28 s |
 | Score, bootstrap, strata, figures | 3-5 s | 1-2 min |
-| **One restored row** | - | **4 min 34 s** (measured, `20261213-144346_stage3`) |
+| **One restored row** | - | **4 min 34 s** (measured on a Colab T4 on 2026-12-13, run `20261213-144346_stage3`; that session's per-image chunks no longer exist, so this is a record of the measurement and not something a reader can re-open - a new row is measured again) |
 | **One baseline row** | - | **1 min 50 s to 2 min 51 s** (measured) |
 | **One training run** (100 epochs, 440 pairs, 256 px) | - | **about 45 min** (25.8-28.2 s per epoch, measured on a T4 with amp off; `RUN_STAGE2.md` has the five epoch times, and 100 x 27 s is the 45 minutes) |
 | **The grid as `run_grid.py` runs it** (3 training runs at seed 0, then 5 restoration rows and the 3 baselines re-measured at the working size) | - | **about 3 hours** (3 x 45 min of training, about 23 min of restored rows and 8 min of baselines; arithmetic on the measurements above, not a measured grid) |
@@ -541,7 +543,7 @@ A free Colab session holds that comfortably, and nothing about it has to fit in 
 
 **Resumable, by chunk.** The split is processed `stage3.chunk_images` images at a time (512 by default, so six chunks over the 2,563 test images). Each chunk's per-image detections are cached beside the checkpoint that produced them, in `outputs/runs/<stage2-run>/stage3/<detector>__<checkpoint>/chunks/`, together with a fingerprint of the settings that produced them. Re-running the same command skips every finished chunk and finishes a row in seconds; a chunk from another detector, another checkpoint or another image size is discarded rather than mixed in. `--no-cache` keeps nothing on disk, `--no-resume` recomputes, `--force` re-measures a row that already exists, and `--cache-dir` puts the cache somewhere else. Nothing else is cached: re-scoring a fully cached row is what a table rebuild costs.
 
-**Frames larger than one forward pass.** At the default working size this cannot happen: a frame whose long side is at most 2048 has an area of at most 2048^2 = 4,194,304 px, which is exactly `stage3.max_restore_pixels`, so no frame reaches the tiling path. The path is still there for a run that raises the working size: a frame above `max_restore_pixels` is restored **at its own resolution in overlapping 1024 px tiles with 128 px of context**, never downscaled, and the tiled output is bit-identical to a single pass (`tests/test_stage3.py`). Before the working-size rule existed, 69 of the 2,563 test frames took that path, the largest being 4320x3240. Stage 4 refuses to run unless every row, restored and baseline, was scored on exactly the same frames in the same order and at the same working size.
+**Frames larger than one forward pass.** At the default working size this cannot happen: a frame whose long side is at most 2048 has an area of at most 2048^2 = 4,194,304 px, which is exactly `stage3.max_restore_pixels`, so no frame reaches the tiling path. The path is still there for a run that raises the working size: a frame above `max_restore_pixels` is restored **at its own resolution in overlapping 1024 px tiles with 128 px of context**, never downscaled. Tiling is exact except within the network's receptive field of a tile seam, which the margin covers, and `tests/test_stage3.py` pins bit-equality with a single pass for the shared backbone; a restorer that declares global context is refused rather than tiled. Before the working-size rule existed, 69 of the 2,563 test frames took that path, the largest being 4320x3240. Stage 4 refuses to run unless every row, restored and baseline, was scored on exactly the same frames in the same order and at the same working size.
 
 **What a Stage 3 run writes.**
 
@@ -761,15 +763,15 @@ The sidebar takes a config path and an optional data root, so the GUI follows th
 ## 8. Tests
 
 ```powershell
-pytest                       # fast suite: 562 tests, 2 deselected, no downloads, no GPU
+pytest                       # fast suite: 566 tests, 2 deselected, no downloads, no GPU
 pytest -m slow               # the end-to-end runs that load a real detector
 pytest -m ""                 # everything, slow included
 ```
 
-A full environment reports **562 passed, 2 deselected**. The two deselected are the tests marked
+A full environment reports **566 passed, 2 deselected**. The two deselected are the tests marked
 `slow`, which load a real frozen detector and fetch its weights; `-m slow` runs them and
 `-m ""` runs everything. `pytest.ini` deselects the `slow` marker by default, so the plain command
-never downloads weights. The suite is CPU-bound: measured 562 tests in about three minutes on a
+never downloads weights. The suite is CPU-bound: measured 566 tests in about three minutes on a
 single CPU core, less on a laptop with more.
 
 The suite covers the label geometry against hand-computed values, the official split, the failure paths that matter (missing image, stem collision, missing LOL pair, out-of-range coordinates), configuration validation, and an end-to-end run over a small synthetic dataset that converts, builds the data card, remaps the labels into COCO space and (in the slow test) evaluates a real frozen detector.
@@ -915,7 +917,7 @@ The project also runs on a free Colab T4, from the notebook `notebooks/colab_sta
 | Data card, every image | 2-4 min | measured 79 s for 3,600 images, so about 160 s for all 7,363 |
 | Baseline, both models, three variants | 2-4 min | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4 at 3-5 ms per image, plus about 30 s of CPU work (the 500-resample bootstrap costs 2.8 s per variant, measured) |
 | Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
-| Test suite | 2-3 min | 562 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core, and a Colab runtime has two |
+| Test suite | 2-3 min | 566 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core, and a Colab runtime has two |
 | **First session** | **17-28 min** | sum of the above |
 | **Later sessions** | **8-15 min** | the data comes from the Drive cache |
 
@@ -964,7 +966,7 @@ The same pipeline runs on a free Kaggle GPU from `notebooks/kaggle_stage1.ipynb`
 | Data card, every image | 2-4 min | measured 79 s for 3,600 images |
 | Baseline, both models, three variants | the longest cell | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4, never measured |
 | Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
-| Test suite | 2-3 min | 562 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core |
+| Test suite | 2-3 min | 566 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core |
 | **First session** | **17-32 min** | sum of the above, about 2 percent of the weekly quota |
 | **Later sessions** | **10-15 min** | with the prepared data attached |
 
@@ -1003,7 +1005,7 @@ has not produced yet.
 | Dataset integrity: 7,363 images, 23,710 boxes, the 3,000 / 1,800 / 2,563 split, per-class image counts, 485 / 15 LOL pairs | `scripts/verify_data.py` | `<stamp>_verify/verification.json` | measured on the real data, kept |
 | Label conversion: boxes written, clipped, empty and size-corrected images | `scripts/convert_labels.py` | `data/processed/exdark_yolo/conversion_report.json` | measured, kept |
 | Data card: per-class counts, brightness histogram, image sizes, lighting, LOL pair brightness | `scripts/make_data_card.py` | `<stamp>_datacard/exdark/data_card_*.csv` and `.json`, `lol/...` | measured, kept (section 16) |
-| One SHA-256 and byte count per image | `scripts/make_manifest.py` | `data/manifest.json` | measured, kept |
+| One SHA-256 and byte count per image, so any run can name the exact files behind its numbers | `scripts/make_manifest.py`, which `run_grid.py`'s data step runs | `data/manifest.json` | the 12 December archive holds no copy; the first grid run writes it, and `--verify` checks the tree against it |
 | Baseline mAP@0.5 and mAP@0.5:0.95 per model and preprocessing variant, with bootstrap intervals, per-class AP, brightness and size strata, confusion matrices and the Ultralytics cross-check | `scripts/run_baseline.py` | `<stamp>_baseline/results.csv`, `results_strata.csv`, `results.json`, `summary.md` | measured at native frame size and kept as the Stage 1 record; **not** the row the paper compares against |
 | The same rows re-measured at the working size of 640, which is the comparison baseline the statistics pair against | `scripts/run_stage3.py` (any Stage 3 run re-measures them; `--baseline-only` does only them) | `<stamp>_stage3/baseline_reproduction.csv`, the per-variant `baseline_reproduction_<detector>_<variant>.csv`, and the baseline entries in `per_image.json` | **does not exist yet**: no amp-off Stage 3 run |
 | Latency and throughput per model per device | `scripts/benchmark_latency.py` | `<stamp>_benchmark/benchmark.csv`, `benchmark.md`, `benchmark.json` | measured, kept as a machine-specific figure |
@@ -1034,8 +1036,9 @@ says where the ones that do exist are kept.
 
 ## 16. Where the measured results live
 
-The measured results are deliberately outside the repository. They are kept in Amir's Google Drive
-folder `lowlight-results`, which holds the seven Stage 1 runs of 12 December 2026:
+The measured results are deliberately outside the repository. They are kept in a Google Drive
+folder `lowlight-results` that belongs to another Google account and is shared with Amir; it holds
+the seven Stage 1 runs of 12 December 2026:
 
 | Run | What it holds |
 | --- | --- |
@@ -1065,7 +1068,8 @@ the Stage 3 run.
 The folder's id is `1yWlmsnApN_GV1ieFUgkePvSvS95M6vtM`. It is a folder id, and that is the durable
 kind: it does not change when the files inside it are edited, so a reference built on it keeps
 working, which is why it is recorded here and not left to a folder name two sessions could spell
-differently.
+differently. The durability is the id's, not the archive's: the folder lives in another account and
+is shared with him, so it stays reachable only as long as that account keeps it shared.
 
 `tests/test_no_drive_ids.py` refuses Drive ids in the tree for the reason section 8 gives - a *file*
 id changes on every edit, and every path built on one went stale - and it allows this one id, in
