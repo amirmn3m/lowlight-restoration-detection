@@ -1423,7 +1423,8 @@ from them, and the control run (base recipe exactly as shipped, amp on) belongs 
 the evidence that the decay was the defect rather than the data. Until that control
 lands, this entry is a withdrawal of a claim, not a replacement claim.
 
-The one thing that still stands on its own: at around 14 dB the model is mostly
+The one thing that still stands on its own: at around 14 dB (withdrawn - see `TRUSTED.md`;
+the checkpoint was trained with mixed precision on) the model is mostly
 brightening. Its test LPIPS came out worse than the untouched dark frame's, which is what
 brightening in the wrong colour space does to a perceptual metric. That was measured on a
 checkpoint produced under the defect, so it too is provisional, but nothing about the
@@ -1464,15 +1465,16 @@ Three things in the measurement path could have contributed, and here is how far
 1. **Domain shift.** The detector was trained on dark ExDark frames and is being scored on brightened ones. Real
    and expected. But gamma and CLAHE also shift the statistics away from the training distribution and lost far
    less, so distribution shift alone cannot account for 0.39 mAP. What is left is what the restorer does to
-   structure: blur, colour error and hallucinated texture on a model that scores 14 dB. My inference, and it is
-   the most likely reading.
+   structure: blur, colour error and hallucinated texture on a model that scores 14 dB (withdrawn - see
+   `TRUSTED.md`; that figure comes from an amp-on checkpoint). My inference, and it is the most likely reading.
 2. **69 frames restored at reduced scale** (D12). This biases against restoration, so it cannot manufacture the
    drop, and it is 2.7% of the frames.
 3. **fp16 restoration pass** (D12). Small, applies only to restoration rows, and unverified rather than measured.
 
 So the collapse stands as a finding about this checkpoint, and the re-run should confirm it with the reduced-scale
-frames removed and the fp16 path checked. It is also worth saying plainly: a 14 dB restorer that makes detection
-much worse is a publishable negative result, and a more honest one than a marginal improvement would have been.
+frames removed and the fp16 path checked. It is also worth saying plainly: a 14 dB restorer (withdrawn - see `TRUSTED.md`; the
+figure is from an amp-on checkpoint) that makes detection much worse is a publishable negative result, and a more
+honest one than a marginal improvement would have been.
 
 ### D. The SSIM fp16 NaN, and what it does to a GradScaler
 
