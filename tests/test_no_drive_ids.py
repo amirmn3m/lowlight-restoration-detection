@@ -28,6 +28,18 @@ ROOT = Path(__file__).resolve().parents[1]
 #: a SHA-256 is 64 hex characters and cannot match.
 DRIVE_ID = re.compile(r"(?<![A-Za-z0-9_-])1[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])")
 
+#: The one exception, and it is deliberately a single literal in a single file. A *folder* id
+#: does not change when the files inside it are edited, so it is a durable way to name the
+#: archive of measured results, and the README records it for that reason. The rule this test
+#: enforces exists to stop *code* depending on Drive - a file id changes on every edit and every
+#: path built on one goes stale - and a documented archive path is not a dependency. Nothing else
+#: is relaxed: a different id, or this id in any other file, still fails.
+#: Written in two pieces on purpose: this file is one of the files the gate reads, so a literal
+#: here would trip the rule it is carving an exception out of, and an exception that needs an
+#: exception of its own is not one.
+ALLOWED_FOLDER_ID = "1yWlmsnApN_GV1ieFUgkePvS" + "vS95M6vtM"
+ALLOWED_FOLDER_ID_FILE = "README.md"
+
 #: Text files worth reading. Everything else is data (a fixture PNG) or a run output.
 TEXT_SUFFIXES = {".py", ".ipynb", ".md", ".yaml", ".yml", ".json", ".txt", ".cfg", ".ini", ""}
 
@@ -72,14 +84,49 @@ def notebook_sources() -> dict[str, str]:
     return cells
 
 
+def drive_id_hits(name: str, text: str) -> list[str]:
+    """Drive-shaped ids in one file's text, minus the one documented exception.
+
+    ``name`` is the file's name relative to the project root, because the exception is scoped to
+    the README: the same id in another file is a hit like any other.
+    """
+    hits = []
+    for match in DRIVE_ID.finditer(text):
+        if name == ALLOWED_FOLDER_ID_FILE and match.group(0) == ALLOWED_FOLDER_ID:
+            continue
+        line = text[: match.start()].count("\n") + 1
+        hits.append(f"{name}:{line} holds a Drive-shaped id ({match.group(0)[:6]}...)")
+    return hits
+
+
 def test_no_drive_file_id_appears_anywhere() -> None:
     hits = []
     for path in text_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        for match in DRIVE_ID.finditer(text):
-            line = text[: match.start()].count("\n") + 1
-            hits.append(f"{path.relative_to(ROOT)}:{line} holds a Drive-shaped id ({match.group(0)[:6]}...)")
+        hits += drive_id_hits(
+            path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8", errors="replace")
+        )
     assert not hits, "a Drive file id is back in the tree:\n" + "\n".join(hits)
+
+
+def test_the_one_allowed_folder_id_is_the_readme_archive_path() -> None:
+    """The exception is real: the id is in the README, and it is a Drive-shaped id.
+
+    Both halves matter. If the README stops recording the folder the archive loses its durable
+    name, and if the id stops matching the pattern the exception below would be proving nothing.
+    """
+    readme = (ROOT / ALLOWED_FOLDER_ID_FILE).read_text(encoding="utf-8")
+    assert ALLOWED_FOLDER_ID in readme, "the README no longer records the archive folder id"
+    assert [match.group(0) for match in DRIVE_ID.finditer(ALLOWED_FOLDER_ID)] == [ALLOWED_FOLDER_ID]
+    assert drive_id_hits(ALLOWED_FOLDER_ID_FILE, readme) == []
+
+
+def test_the_exception_covers_one_id_in_one_file_only() -> None:
+    """A mutation of the allowed id fails, and so does the id in any other file."""
+    mutated = ALLOWED_FOLDER_ID[:-1] + ("A" if ALLOWED_FOLDER_ID[-1] != "A" else "B")
+    assert mutated != ALLOWED_FOLDER_ID
+    assert drive_id_hits(ALLOWED_FOLDER_ID_FILE, f"see `{mutated}`") != []
+    assert drive_id_hits("HANDOFF.md", f"see `{ALLOWED_FOLDER_ID}`") != []
+    assert drive_id_hits(ALLOWED_FOLDER_ID_FILE, f"see `{ALLOWED_FOLDER_ID}`") == []
 
 
 def test_no_drive_download_url_appears_in_the_notebooks() -> None:

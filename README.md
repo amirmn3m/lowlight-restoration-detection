@@ -761,15 +761,15 @@ The sidebar takes a config path and an optional data root, so the GUI follows th
 ## 8. Tests
 
 ```powershell
-pytest                       # fast suite: 560 tests, 2 deselected, no downloads, no GPU
+pytest                       # fast suite: 562 tests, 2 deselected, no downloads, no GPU
 pytest -m slow               # the end-to-end runs that load a real detector
 pytest -m ""                 # everything, slow included
 ```
 
-A full environment reports **560 passed, 2 deselected**. The two deselected are the tests marked
+A full environment reports **562 passed, 2 deselected**. The two deselected are the tests marked
 `slow`, which load a real frozen detector and fetch its weights; `-m slow` runs them and
 `-m ""` runs everything. `pytest.ini` deselects the `slow` marker by default, so the plain command
-never downloads weights. The suite is CPU-bound: measured 560 tests in about three minutes on a
+never downloads weights. The suite is CPU-bound: measured 562 tests in about three minutes on a
 single CPU core, less on a laptop with more.
 
 The suite covers the label geometry against hand-computed values, the official split, the failure paths that matter (missing image, stem collision, missing LOL pair, out-of-range coordinates), configuration validation, and an end-to-end run over a small synthetic dataset that converts, builds the data card, remaps the labels into COCO space and (in the slow test) evaluates a real frozen detector.
@@ -778,7 +778,10 @@ The suite covers the label geometry against hand-computed values, the official s
 in the tree - code, notebooks, configs and this prose - and fails on a Google Drive file id, on a
 Drive download URL in a notebook, or on an absolute path into somebody's home directory. The
 project used to travel as a zip addressed by a Drive file id, and every re-upload broke the paths
-built on one; the gate is what stops that coming back.
+built on one; the gate is what stops that coming back. Its one exception is the archive folder id
+in section 16: a single literal, allowed in that one file, and a test of its own proves both halves
+of that - the documented id passes there, and a mutation of it, or the id in any other file, still
+fails.
 
 `tests/test_stage3.py` adds twenty tests around the measurement. Three of them are the ones that matter: a Stage 3 row is written through `write_results`, the function a baseline run uses, and the two files must be equal column for column; an identity restorer must give back the frame the baseline would have detected on, to the last bit, including on a frame whose size needs padding; and a chunked, cached collection must produce exactly the records an unchunked one produces, with the second pass reading them off the disk instead of running the detector again. A quality observer (BRISQUE) is the one case that used to force a recompute, because the frames are what it measures; each chunk now writes its scores to a sidecar beside itself, so a reused chunk brings its scores back with it and the restore is not repeated either.
 
@@ -912,7 +915,7 @@ The project also runs on a free Colab T4, from the notebook `notebooks/colab_sta
 | Data card, every image | 2-4 min | measured 79 s for 3,600 images, so about 160 s for all 7,363 |
 | Baseline, both models, three variants | 2-4 min | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4 at 3-5 ms per image, plus about 30 s of CPU work (the 500-resample bootstrap costs 2.8 s per variant, measured) |
 | Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
-| Test suite | 2-3 min | 560 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core, and a Colab runtime has two |
+| Test suite | 2-3 min | 562 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core, and a Colab runtime has two |
 | **First session** | **17-28 min** | sum of the above |
 | **Later sessions** | **8-15 min** | the data comes from the Drive cache |
 
@@ -961,7 +964,7 @@ The same pipeline runs on a free Kaggle GPU from `notebooks/kaggle_stage1.ipynb`
 | Data card, every image | 2-4 min | measured 79 s for 3,600 images |
 | Baseline, both models, three variants | the longest cell | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4, never measured |
 | Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
-| Test suite | 2-3 min | 560 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core |
+| Test suite | 2-3 min | 562 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core |
 | **First session** | **17-32 min** | sum of the above, about 2 percent of the weekly quota |
 | **Later sessions** | **10-15 min** | with the prepared data attached |
 
@@ -1059,12 +1062,16 @@ refuses to compute the statistics while the two disagree. So read the 12 Decembe
 Stage 1 record of what the frozen detector does on ExDark, and take the comparison baseline from
 the Stage 3 run.
 
-The folder is identified by its name and by the seven run directories inside it. Its Drive id is not
-written here, and that is a decision, not an oversight: `tests/test_no_drive_ids.py` fails on a
-Drive-shaped id anywhere in the tree, because a file id changes whenever the file behind it is
-edited and that is what broke this project's paths once already. A folder id is stable in a way a
-file id is not, but the gate cannot tell the two apart, so the id is kept out of the tree rather
-than the gate being weakened to hold it.
+The folder's id is `1yWlmsnApN_GV1ieFUgkePvSvS95M6vtM`. It is a folder id, and that is the durable
+kind: it does not change when the files inside it are edited, so a reference built on it keeps
+working, which is why it is recorded here and not left to a folder name two sessions could spell
+differently.
+
+`tests/test_no_drive_ids.py` refuses Drive ids in the tree for the reason section 8 gives - a *file*
+id changes on every edit, and every path built on one went stale - and it allows this one id, in
+this one file, as the documented path to the archive: a documented archive path is not a dependency,
+and nothing in the code resolves a path into it. The allowance is a single literal, so a different
+id, or this one anywhere but here, still fails the suite.
 
 ## 17. License
 

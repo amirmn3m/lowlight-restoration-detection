@@ -341,11 +341,23 @@ def run_clone_cell(tmp_path: Path, url: str | None = None) -> dict:
         )
     saved_cwd = os.getcwd()
     namespace: dict = {}
+    # The cell imports ``colab_helpers`` from the tree it has just cloned, and that clone is made
+    # with ``--no-checkout``: at the moment of the import the clone holds no files, so the module
+    # it can import is this repository's own copy. Put it on the path here. Without this the cell
+    # only imported when another test module had already left ``colab_helpers`` on ``sys.path``
+    # or in ``sys.modules``, which made these five tests pass in a full-suite run and fail when
+    # the file was run alone.
+    notebooks = str(NOTEBOOKS)
+    added = notebooks not in sys.path
+    if added:
+        sys.path.insert(0, notebooks)
     try:
         exec(compile(source, "colab-clone", "exec"), namespace)
     finally:
         namespace["cwd_after"] = os.getcwd()
         os.chdir(saved_cwd)
+        if added:
+            sys.path.remove(notebooks)
     return namespace
 
 
