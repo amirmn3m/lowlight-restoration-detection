@@ -8,6 +8,7 @@ unpacked yet.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib
 import json
@@ -17,7 +18,6 @@ import subprocess
 import sys
 import tarfile
 import time
-import zipfile
 from pathlib import Path
 from typing import Callable
 
@@ -479,6 +479,29 @@ def _scrub(text: str, token: str) -> str:
     return text.replace(token, "***") if token else text
 
 
+def _auth_env(token: str) -> dict[str, str]:
+    """The environment that carries a token to one git command, and to nothing else.
+
+    The token travels as an ``http.extraheader`` supplied through git's environment
+    configuration, never in the remote URL. A URL with a credential in it is copied into
+    ``.git/config`` by ``git clone``, where it stays for the life of the checkout and is
+    printed by any command that echoes the remote; this entry is read for the one command
+    it is set on and is stored nowhere.
+
+    ``GIT_TERMINAL_PROMPT`` is turned off so a rejected credential fails with git's own
+    message instead of waiting for a username that no notebook can type.
+    """
+    if not token:
+        return {}
+    credential = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+    return {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.extraheader",
+        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {credential}",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+
+
 def _git(
     args: list[str], *, cwd: Path | None = None, token: str = "", check: bool = True
 ) -> subprocess.CompletedProcess:
@@ -488,6 +511,7 @@ def _git(
         cwd=None if cwd is None else str(cwd),
         capture_output=True,
         text=True,
+        env={**os.environ, **_auth_env(token)},
     )
     if check and finished.returncode != 0:
         detail = _scrub((finished.stderr or finished.stdout or "").strip(), token)
@@ -495,7 +519,7 @@ def _git(
     return finished
 
 
-def _clone(project: Path, token_url: str, token: str, log: Callable[[str], None]) -> None:
+def _clone(project: Path, url: str, token: str, log: Callable[[str], None]) -> None:
     """Clone into ``project``, adopting an existing non-git tree rather than deleting it.
 
     A session that ran before this notebook cloned anything already holds the project
@@ -508,7 +532,7 @@ def _clone(project: Path, token_url: str, token: str, log: Callable[[str], None]
     staging = project.parent / (project.name + ".clone-tmp")
     if staging.exists():
         shutil.rmtree(staging)
-    _git(["clone", "--quiet", "--no-checkout", token_url, str(staging)], token=token)
+    _git(["clone", "--quiet", "--no-checkout", url, str(staging)], token=token)
     if project.exists() and any(project.iterdir()):
         if (project / ".git").exists():
             shutil.rmtree(staging)
@@ -542,7 +566,9 @@ def clone_or_update(
         ref: A tag, branch or commit to check out. Empty means the default branch tip,
             which is what a session that just wants the current code should use.
         token: A GitHub token for a private repository, read from Colab's secrets by the
-            notebook. It is never printed and never written into the record.
+            notebook. It is never printed, never written into the record, and never written
+            into the checkout's git config: it authenticates each command through git's
+            environment (:func:`_auth_env`), not through the remote URL.
         log: Where progress lines go.
 
     Returns:
@@ -554,9 +580,6 @@ def clone_or_update(
         RuntimeError: the clone failed, or what landed is not the project.
     """
     project = Path(project)
-    token_url = url
-    if token:
-        token_url = url.replace("https://", f"https://x-access-token:{token}@", 1)
 
     fresh = not (project / ".git").is_dir()
     discarded = 0
@@ -569,7 +592,7 @@ def clone_or_update(
 
     try:
         if fresh:
-            _clone(project, token_url, token, log)
+            _clone(project, url, token, log)
     except RuntimeError as error:
         if token:
             raise
@@ -630,8 +653,8 @@ def clone_or_update(
 def find_data_cache(root: Path = DRIVE_ROOT, max_depth: int = 3) -> Path | None:
     """The newest tar under the mounted Drive that holds a ``data/`` tree.
 
-    Same idea as :func:`find_project_zip`: the archive is recognised by what is inside
-    it, so its name and folder do not have to match a constant in a notebook cell.
+    The archive is recognised by what is inside it, so its name and folder do not have
+    to match a constant in a notebook cell.
 
     Args:
         root: The Drive mount point.

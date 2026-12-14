@@ -34,7 +34,15 @@ git clone https://github.com/amirmn3m/lowlight-restoration-detection.git
 cd lowlight-restoration-detection
 ```
 
-**Run it.** One command runs the whole grid, in order, and is safe to run again after a crash:
+**Run it, after section 2.** The grid imports `torch` in its first step, so it needs the
+environment section 2 builds. On a machine that has not run that install it stops at once with
+`ModuleNotFoundError: No module named 'torch'`, raised from `run_grid.py`'s `gate()`; a missing
+`ultralytics`, `opencv-contrib-python` or `pandas` fails the same way in the first step that
+imports it. There is no dependency guard before that point and no fallback: the first package
+that is missing is the error you see. `python scripts/check_gpu.py` is the quickest way to prove
+torch and the GPU are there before starting.
+
+One command then runs the whole grid, in order, and is safe to run again after a crash:
 
 ```bash
 python run_grid.py
@@ -44,8 +52,17 @@ It runs the six steps as subprocesses of this project's own scripts, so the comm
 the ones section 3 lists: the data (download when absent, verify, convert the labels), a
 one-step VRAM probe per family, training ae, vae and gan at seed 0 for 100 epochs each with
 resume, `eval15` once per trained model, the frozen detector on the raw, gamma, CLAHE and
-restored frames, and finally the paired statistics. It stops before training if the recipe in
+restored frames, and finally the paired statistics. That is three training runs and five
+restoration rows - the three families and the two published arms - plus the three baseline
+variants re-measured at the same working size, at one seed, on `yolo26s`; the timing table in
+section 6 is for exactly this grid. It stops before training if the recipe in
 `configs/stage2_strong_stable.yaml` is not the approved one.
+
+**The grid measures one detector.** `run_grid.py` runs `yolo26s` only. The reference detector
+`yolo11s` is a deferred cross-check, not part of the grid: a second detector would double the
+most expensive step, so the agreed grid is the primary detector alone. `--models yolo26s yolo11s`
+in the examples below runs that cross-check by hand, one row per checkpoint, and no number in
+the paper comes from a `yolo11s` row until it has been run.
 
 Two things it will not do quietly. It refuses to run on the CPU: `--device cuda` is the
 default, and a machine without a visible GPU stops at the first check with what to do about it,
@@ -54,7 +71,7 @@ training step per family before an hour is spent, so a batch size that does not 
 is reported before training starts, not during it. `--allow-cpu` is there for a deliberate CPU
 run, and `--smoke` proves the whole plumbing on a synthetic tree in about a minute.
 
-**The test suite** needs no data, no GPU and no download, and takes about two minutes:
+**The test suite** needs no data, no GPU and no download, and takes a few minutes:
 
 ```bash
 python -m pytest -q
@@ -82,12 +99,21 @@ it is in the repository (both datasets carry research-only terms):
 `scripts/download_data.py` is the only thing that fetches data, and `scripts/verify_data.py`
 checks it against the published totals and the official split before anything uses it.
 
-**The frozen snapshot.** The first commit on `main` is the frozen Stage 1-4 tree (134 files),
-tagged `frozen-stage1-2026-12-14`. To run exactly what the thesis numbers were produced with:
+**The frozen snapshot.** The tree is tagged `frozen-stage1-2026-12-14`, and the tag points at
+the second commit on `main` (`3d83cdf`, 136 files), which is the frozen Stage 1-4 tree. The first
+commit (`b5df650`) holds one file, a one-line README: it is the repository's initial commit, not
+the snapshot. The tag's name is historical - the snapshot it marks covers Stages 1 to 4.
+
+What the tag marks is the frozen migrated tree, and there are no measured results in it: no run
+artifact is in the repository, and `TRUSTED.md` withdraws every measured restoration number
+produced before the amp-off re-run. Checking it out gives you the code exactly as frozen, which
+is what a reader needs to see the code a later run was made from; it does not reproduce a result.
 
 ```bash
 git checkout frozen-stage1-2026-12-14
 ```
+
+What the paper will report, and which file produces each number, is section 15.
 
 Nothing in the code names a path outside the checkout: the project root is found from the file
 that is running (`Path(__file__).resolve().parents[1]`), and every data and output path is
@@ -100,7 +126,11 @@ resolved from `configs/base.yaml`'s `paths.data_root` and `outputs.root`, which 
 * Windows 11 (developed and tested against it; the code also runs on Linux, on a free Colab T4 - section 13, and on a free Kaggle GPU - section 14)
 * Python 3.11 (64-bit) - `python --version` must say 3.11.x
 * An NVIDIA GPU with a recent driver. The project targets the RTX 3060 Laptop (6 GB VRAM); `nvidia-smi` must work in a terminal
-* About 6 GB of free disk: ~1.5 GB ExDark images, ~350 MB LOL, plus outputs. The converted datasets are hard links to the downloaded images (`conversion.image_mode: hardlink`), so they cost a few megabytes of labels, not a second copy; set it to `copy` and you need about 2 GB more
+* At least 12 GB of free disk. The preflight enforces the number (`MIN_FREE_GB = 12.0` in
+  `src/preflight.py`) and refuses to start below it; it covers ~1.5 GB of ExDark images, ~350 MB
+  of LOL, the run directories and a working margin. The converted datasets are hard links to the
+  downloaded images (`conversion.image_mode: hardlink`), so they cost a few megabytes of labels,
+  not a second copy; set it to `copy` and you need about 2 GB more
 * Internet access for the first download and for the pretrained detector weights
 
 Everything is pinned in `requirements.txt`, and in `requirements-colab.txt` for Colab and Kaggle (the same file: both platforms ship their own torch, so it is left out there).
@@ -359,6 +389,16 @@ Written down so they are not discovered in a viva.
 
 The question this stage answers is whether low-light restoration actually helps a detector. To answer it, three families are trained on one backbone, on one data pipeline, with one budget, so that the only thing that differs between the runs is the training objective.
 
+**One recipe is the comparison.** `run_grid.py` trains `configs/stage2_strong_stable.yaml` and
+refuses to start if that file's recipe fingerprint is not the approved value
+(`APPROVED_RECIPE_FINGERPRINT` in `src/preflight.py`). The other two files are not alternatives
+for the grid: `configs/stage2.yaml` is the base recipe and the default for
+`scripts/train_restoration.py` when no `--config` is given, and `configs/stage2_strong.yaml` is
+the earlier strong recipe, kept for the records in `RUN_STAGE2_STABLE.md`. A run trained from
+either of them is not a grid row: the grid selects a finished run by its recipe fingerprint, so
+such a run is skipped with the reason printed instead of being measured as if it were the
+approved recipe.
+
 ### The backbone
 
 `src/models/` holds it. Three down stages and three up stages at 32-64-128 channels, a spatial attention block after each of the six stages, the bottleneck at an eighth of the input resolution, and a sigmoid head so a restored frame is in `[0, 1]`, the range the data loader produces and the range PSNR, SSIM and L1 are defined in.
@@ -379,9 +419,9 @@ The GAN's discriminator is a conditional 70x70 PatchGAN (2.77 M parameters, thre
 | --- | --- | --- |
 | `ae` | `1.0 * L1 + 1.0 * (1 - SSIM)` | `src/losses.py` |
 | `vae` | the same reconstruction `+ 1e-3 * KL` | `src/losses.py` |
-| `gan` | `1.0 * L1 + 0.1 * perceptual(VGG16) + 0.1 * BCE(D(low, restored), real)` | `src/losses.py` |
+| `gan` | `1.0 * L1 + 1.0 * (1 - SSIM) + 0.1 * perceptual(VGG16) + 0.1 * BCE(D(low, restored), real)` | `src/losses.py` |
 
-The weights are `stage2.restoration.loss` in `configs/stage2.yaml`, not constants in a function, so the recipe is part of the run's record. PSNR and SSIM are implemented in `src/image_metrics.py` rather than imported, so the window, the range and the reduction are written down and unit-tested; LPIPS uses the published `lpips` package, because the learned linear weights are what make LPIPS LPIPS, and a run without the package records `null` and says so instead of reporting a different distance under the same name.
+The SSIM term is added for every family, `gan` included (`src/losses.py`): the GAN's objective is the autoencoder's reconstruction term plus the perceptual and adversarial ones, and there is no family without it. The weights are `stage2.restoration.loss` in `configs/stage2.yaml`, not constants in a function, so the recipe is part of the run's record. PSNR and SSIM are implemented in `src/image_metrics.py` rather than imported, so the window, the range and the reduction are written down and unit-tested; LPIPS uses the published `lpips` package, because the learned linear weights are what make LPIPS LPIPS, and a run without the package records `null` and says so instead of reporting a different distance under the same name.
 
 ### The split: 440 train, 45 validation, and eval15 untouched
 
@@ -427,7 +467,12 @@ What it cannot prove: how long a real epoch takes, whether batch 8 at 256 px fit
 
 The `stage2` block above the restoration block in `configs/stage2.yaml` (patience counted in mAP, mosaic and mixup augmentation, the detector learning rate) belongs to the detector-aware fine-tuning that comes after this stage. It is kept as written so the two recipes cannot be confused: the restoration trainer reads `stage2.restoration` and nothing else.
 
-| Control | Default | What it does |
+The values below are `configs/stage2.yaml`'s, which is the base recipe. **The grid trains
+`configs/stage2_strong_stable.yaml`, and that file overrides three of them**: weight decay `0.01`,
+dropout `0.0` (the base recipe's `0.1` sits on the bottleneck, upstream of the decoder's
+BatchNorm layers) and gradient clip `0.5`. A run's own `config.yaml` records which values it used.
+
+| Control | `configs/stage2.yaml` | What it does |
 | --- | --- | --- |
 | `stage2.restoration.guard.enabled` | `true` | Stop a run that has diverged (never one that has merely plateaued) |
 | `stage2.restoration.guard.nonfinite_patience` | `2` | Consecutive epochs with a non-finite loss that end a run |
@@ -464,7 +509,8 @@ python scripts/run_stage3.py --checkpoints outputs/runs/<stamp>_stage2-ae
 # the whole grid: every finished Stage 2 run under outputs/runs
 python scripts/run_stage3.py
 
-# both detectors, from the best-by-validation checkpoints
+# both detectors, from the best-by-validation checkpoints (the yolo11s rows are the deferred
+# cross-check; the grid itself measures yolo26s only)
 python scripts/run_stage3.py --checkpoint best --models yolo26s yolo11s
 
 # a smoke test: the first 12 test images, nothing cached, on the CPU
@@ -488,8 +534,8 @@ python scripts/run_stage3.py --checkpoints outputs/runs/<stamp>_stage2-ae `
 | Score, bootstrap, strata, figures | 3-5 s | 1-2 min |
 | **One restored row** | - | **4 min 34 s** (measured, `20261213-144346_stage3`) |
 | **One baseline row** | - | **1 min 50 s to 2 min 51 s** (measured) |
-| **One training run** (100 epochs, 440 pairs, 256 px) | - | **about 23 min** (14 s per epoch, measured) |
-| **The full grid (9 training runs + 9 rows + 3 baselines)** | - | **about 5 hours** |
+| **One training run** (100 epochs, 440 pairs, 256 px) | - | **about 45 min** (25.8-28.2 s per epoch, measured on a T4 with amp off; `RUN_STAGE2.md` has the five epoch times, and 100 x 27 s is the 45 minutes) |
+| **The grid as `run_grid.py` runs it** (3 training runs at seed 0, then 5 restoration rows and the 3 baselines re-measured at the working size) | - | **about 3 hours** (3 x 45 min of training, about 23 min of restored rows and 8 min of baselines; arithmetic on the measurements above, not a measured grid) |
 
 A free Colab session holds that comfortably, and nothing about it has to fit in one session: the run is chunked and resumable.
 
@@ -715,14 +761,24 @@ The sidebar takes a config path and an optional data root, so the GUI follows th
 ## 8. Tests
 
 ```powershell
-pytest                       # fast suite: 276 tests, no downloads, no GPU, under a minute
+pytest                       # fast suite: 560 tests, 2 deselected, no downloads, no GPU
 pytest -m slow               # the end-to-end runs that load a real detector
 pytest -m ""                 # everything, slow included
 ```
 
-`pytest.ini` deselects the `slow` marker by default, so the plain command never downloads weights.
+A full environment reports **560 passed, 2 deselected**. The two deselected are the tests marked
+`slow`, which load a real frozen detector and fetch its weights; `-m slow` runs them and
+`-m ""` runs everything. `pytest.ini` deselects the `slow` marker by default, so the plain command
+never downloads weights. The suite is CPU-bound: measured 560 tests in about three minutes on a
+single CPU core, less on a laptop with more.
 
 The suite covers the label geometry against hand-computed values, the official split, the failure paths that matter (missing image, stem collision, missing LOL pair, out-of-range coordinates), configuration validation, and an end-to-end run over a small synthetic dataset that converts, builds the data card, remaps the labels into COCO space and (in the slow test) evaluates a real frozen detector.
+
+`tests/test_no_drive_ids.py` is the gate on how the project is addressed. It reads every text file
+in the tree - code, notebooks, configs and this prose - and fails on a Google Drive file id, on a
+Drive download URL in a notebook, or on an absolute path into somebody's home directory. The
+project used to travel as a zip addressed by a Drive file id, and every re-upload broke the paths
+built on one; the gate is what stops that coming back.
 
 `tests/test_stage3.py` adds twenty tests around the measurement. Three of them are the ones that matter: a Stage 3 row is written through `write_results`, the function a baseline run uses, and the two files must be equal column for column; an identity restorer must give back the frame the baseline would have detected on, to the last bit, including on a frame whose size needs padding; and a chunked, cached collection must produce exactly the records an unchunked one produces, with the second pass reading them off the disk instead of running the detector again. A quality observer (BRISQUE) is the one case that used to force a recompute, because the frames are what it measures; each chunk now writes its scores to a sidecar beside itself, so a reused chunk brings its scores back with it and the restore is not repeated either.
 
@@ -803,14 +859,14 @@ notebooks/kaggle_helpers.py   Kaggle paths, attached-data detection, GPU gate
 requirements-colab.txt        the cloud pins: everything except torch, torchvision, streamlit
 tests/              pytest suite
 app/streamlit_app.py  dataset browser and statistics dashboard
-LICENSE             MIT licence (section 15)
+LICENSE             MIT licence (section 17)
 outputs/            run directories (git-ignored)
 ```
 
 ## 11. Data, licences and attribution
 
 * **LOL** - Wei et al., *Deep Retinex Decomposition for Low-Light Enhancement* (BMVC 2018). Research use; the images are not redistributed here.
-* **ExDark** - Loh and Chan, *Getting to Know Low-light Images with the Exclusively Dark Dataset* (CVIU 2019). Research use; the images are not redistributed here. The object annotations are the authors' `ExDark_Annno` release, fetched from the Universiti Malaya Research Data Repository (DOI `10.22452/RD/JUSQEK`, CC0) or from the Google Drive file the authors' `Groundtruth/README.md` links to; the split comes from the authors' `Groundtruth/imageclasslist.txt`, and the copy of that list inside the archive is identical to it. The images come from the `fuhao7i/ExDark` mirror on Hugging Face, with `ShantyCam/exdark` configured as the fallback; `SatwikKambham/ex-dark` also exists but carries 7,361 images, so it would fail the official count check and is not configured.
+* **ExDark** - Loh and Chan, *Getting to Know Low-light Images with the Exclusively Dark Dataset* (CVIU 2019). Research use; the images are not redistributed here. The object annotations are the authors' `ExDark_Annno` release, fetched from the Universiti Malaya Research Data Repository (DOI `10.22452/RD/JUSQEK`, CC0), which is the only source configured - the copy the authors' `Groundtruth/README.md` links to on Google Drive was removed with the rest of the Drive paths, and the mirror's own boxes are the fallback when the archive cannot be reached; the split comes from the authors' `Groundtruth/imageclasslist.txt`, and the copy of that list inside the archive is identical to it. The images come from the `fuhao7i/ExDark` mirror on Hugging Face, with `ShantyCam/exdark` configured as the fallback; `SatwikKambham/ex-dark` also exists but carries 7,361 images, so it would fail the official count check and is not configured.
 * **Detectors** - Ultralytics YOLO26 and YOLO11, under their stated licences.
 * The restoration networks of Stage 2 are this project's own code. The perceptual term of the GAN uses torchvision's ImageNet VGG16 weights, and LPIPS uses the `lpips` package (Zhang et al., 2018) with its AlexNet backbone.
 
@@ -828,10 +884,21 @@ The project also runs on a free Colab T4, from the notebook `notebooks/colab_sta
 
 **Steps, in order.**
 
-1. Put `lowlight-restoration-detection.zip` in the top level of your Google Drive (My Drive).
-2. In Colab: `File > Open notebook > Upload` (or `Google Drive` and pick it), choose `notebooks/colab_stage1.ipynb`.
+1. Add a GitHub token with read access to this private repository as a Colab secret named
+   `GITHUB_TOKEN`: the key icon in the left sidebar, `Add new secret`. The notebook reads it to
+   clone; it is never printed and never written into the checkout, and a public fork needs
+   nothing.
+2. In Colab: `File > Open notebook > GitHub` and pick `notebooks/colab_stage1.ipynb` from the
+   repository, or upload that one file from your checkout (`File > Upload notebook`). There is
+   nothing to put on the Drive: the notebook clones the repository and has no use for a zip.
 3. `Runtime > Change runtime type > T4 GPU`, then `Runtime > Run all`.
-4. The notebook checks the GPU, mounts your Drive, unpacks the zip to `/content/lowlight-restoration-detection`, installs `requirements-colab.txt` and then imports every package in a fresh interpreter to prove the install took (a kernel still holding the old numpy fails here with the exact fix, not later with an unrelated ImportError). It then downloads and caches the data and runs verify, convert, the manifest, data card, baseline, benchmark, detection grid and the test suite.
+4. The notebook checks the GPU, mounts your Drive for the data cache and the results folder,
+   clones the repository to `/content/lowlight-restoration-detection` and checks out the tip of
+   the default branch (or the commit `PIN` names, when it is set), installs
+   `requirements-colab.txt` and then imports every package in a fresh interpreter to prove the
+   install took (a kernel still holding the old numpy fails here with the exact fix, not later
+   with an unrelated ImportError). It then downloads and caches the data and runs verify,
+   convert, the manifest, data card, baseline, benchmark, detection grid and the test suite.
 5. The last cell copies `outputs/runs/` to `My Drive/lowlight-results/`, so the results survive the session.
 
 **What a full run costs.** Measured on this project's own machine where a number is given, and marked as an estimate where it depends on the T4:
@@ -845,8 +912,8 @@ The project also runs on a free Colab T4, from the notebook `notebooks/colab_sta
 | Data card, every image | 2-4 min | measured 79 s for 3,600 images, so about 160 s for all 7,363 |
 | Baseline, both models, three variants | 2-4 min | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4 at 3-5 ms per image, plus about 30 s of CPU work (the 500-resample bootstrap costs 2.8 s per variant, measured) |
 | Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
-| Test suite | under a minute | measured 37 s for 251 tests; 276 with the Stage 3 tests |
-| **First session** | **15-25 min** | sum of the above |
+| Test suite | 2-3 min | 560 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core, and a Colab runtime has two |
+| **First session** | **17-28 min** | sum of the above |
 | **Later sessions** | **8-15 min** | the data comes from the Drive cache |
 
 **What is different from the Windows setup, and why.**
@@ -871,11 +938,17 @@ The same pipeline runs on a free Kaggle GPU from `notebooks/kaggle_stage1.ipynb`
 
 **Steps, in order.**
 
-1. Create a private dataset from `lowlight-restoration-detection.zip` (`kaggle.com/datasets` -> `New Dataset` -> drop the zip in). Kaggle extracts zips on upload, so the extracted folder inside the dataset works just as well.
+1. Build the archive from your checkout, on the machine that has it: `python scripts/build_archive.py`.
+   It writes `lowlight-restoration-detection.zip` beside the repository and refuses to finish
+   unless every file in the tree is in it byte for byte. Then create a private dataset from that
+   zip (`kaggle.com/datasets` -> `New Dataset` -> drop the zip in). Kaggle extracts zips on
+   upload, so the extracted folder inside the dataset works just as well: the notebook accepts a
+   directory that holds `scripts/run_baseline.py` or a `lowlight*.zip`, and refuses to guess when
+   two copies are attached.
 2. In Kaggle: `Notebooks` -> `New Notebook`, then `File > Import notebook` and pick `notebooks/kaggle_stage1.ipynb`.
 3. Right-hand panel, `Session options`: set `Accelerator` to `GPU T4 x2` (two T4 cards of 16 GB each; the pipeline uses the first, `cuda:0`) and `Internet` to `On` (Kaggle offers that only on a phone-verified account). Kaggle retired the P100 in September 2026, so `GPU T4 x2` is the only free accelerator.
 4. Top-right `Add Data` -> your dataset -> `Attach`.
-5. `Run all`. The first code cell stops with the exact fix if no GPU is visible, and the results section stops if the baseline's own `results.json` does not say `cuda`, so a CPU run cannot be mistaken for a GPU result. The cell that unpacks the project also stops if two copies are attached, rather than guessing which code to run.
+5. `Run all`. The first code cell stops with the exact fix if no GPU is visible, and the results section stops if the baseline's own `results.json` does not say `cuda`, so a CPU run cannot be mistaken for a GPU result. The cell that copies the project in also stops if two copies are attached, rather than guessing which code to run.
 
 **What a run costs.** Kaggle gives about 30 GPU hours a week (more at quiet times), 12 hours per session, and 20 GB of auto-saved output.
 
@@ -888,8 +961,8 @@ The same pipeline runs on a free Kaggle GPU from `notebooks/kaggle_stage1.ipynb`
 | Data card, every image | 2-4 min | measured 79 s for 3,600 images |
 | Baseline, both models, three variants | the longest cell | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4, never measured |
 | Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
-| Test suite | under a minute | measured 37 s for 251 tests; 276 with the Stage 3 tests |
-| **First session** | **15-30 min** | sum of the above, about 2 percent of the weekly quota |
+| Test suite | 2-3 min | 560 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core |
+| **First session** | **17-32 min** | sum of the above, about 2 percent of the weekly quota |
 | **Later sessions** | **10-15 min** | with the prepared data attached |
 
 The GPU timings are estimates: no Stage 1 run has been made on Kaggle yet, and the first real run is what turns them into measurements. Stop the session when you are done instead of closing the tab, because an idle session keeps burning GPU time.
@@ -915,6 +988,84 @@ The GPU timings are estimates: no Stage 1 run has been made on Kaggle yet, and t
 
 **How this notebook was checked.** It has not been executed on Kaggle; the timings above say so where they are estimates. What was checked: every code cell compiles, and the bootstrap cell was executed against a simulated `/kaggle` tree with a zip dataset, with an extracted one, with two copies attached (it must refuse), and with nothing attached (it must fail loudly) (`tests/test_notebooks.py`). `tests/test_kaggle_helpers.py` covers the attached-data detection, the copy, the GPU gate and the device read-back.
 
-## 15. License
+## 15. What the paper will report, and which file produces each number
+
+One row per number the paper can carry: the quantity, the script that produces it, and the file it
+lands in. Every path is a run directory under `outputs/runs/<stamp>_<kind>/`, written by the run
+itself. The last column is the honest one - what exists today, what is withdrawn, and what the grid
+has not produced yet.
+
+| Number | Produced by | Lands in | Today |
+| --- | --- | --- | --- |
+| Dataset integrity: 7,363 images, 23,710 boxes, the 3,000 / 1,800 / 2,563 split, per-class image counts, 485 / 15 LOL pairs | `scripts/verify_data.py` | `<stamp>_verify/verification.json` | measured on the real data, kept |
+| Label conversion: boxes written, clipped, empty and size-corrected images | `scripts/convert_labels.py` | `data/processed/exdark_yolo/conversion_report.json` | measured, kept |
+| Data card: per-class counts, brightness histogram, image sizes, lighting, LOL pair brightness | `scripts/make_data_card.py` | `<stamp>_datacard/exdark/data_card_*.csv` and `.json`, `lol/...` | measured, kept (section 16) |
+| One SHA-256 and byte count per image | `scripts/make_manifest.py` | `data/manifest.json` | measured, kept |
+| Baseline mAP@0.5 and mAP@0.5:0.95 per model and preprocessing variant, with bootstrap intervals, per-class AP, brightness and size strata, confusion matrices and the Ultralytics cross-check | `scripts/run_baseline.py` | `<stamp>_baseline/results.csv`, `results_strata.csv`, `results.json`, `summary.md` | measured at native frame size and kept as the Stage 1 record; **not** the row the paper compares against |
+| The same rows re-measured at the working size of 640, which is the comparison baseline the statistics pair against | `scripts/run_stage3.py` (any Stage 3 run re-measures them; `--baseline-only` does only them) | `<stamp>_stage3/baseline_reproduction.csv`, the per-variant `baseline_reproduction_<detector>_<variant>.csv`, and the baseline entries in `per_image.json` | **does not exist yet**: no amp-off Stage 3 run |
+| Latency and throughput per model per device | `scripts/benchmark_latency.py` | `<stamp>_benchmark/benchmark.csv`, `benchmark.md`, `benchmark.json` | measured, kept as a machine-specific figure |
+| Restoration quality per epoch: every loss term, PSNR, SSIM, LPIPS, the dark-frame baseline, the learning rate, seconds | `scripts/train_restoration.py` | `<stamp>_stage2-<family>/history.csv` | **withdrawn**: every checkpoint measured so far was trained with amp on |
+| The primary restoration number: the last epoch of the fixed budget, PSNR / SSIM / LPIPS with the EMA weights, beside best-by-validation, the guard verdict, the parameter budget and the KL series | `scripts/train_restoration.py` | `<stamp>_stage2-<family>/results.json` and `summary.md` | withdrawn (amp-on); the amp-off grid has not run |
+| eval15 test numbers per family and seed, with the mean and spread across seeds | `scripts/evaluate_stage2.py` | `<stamp>_stage2-test/test_table.csv`, `test_table.md`, `test_results.json` | withdrawn (amp-on) |
+| Detection on restored frames: mAP@0.5 and mAP@0.5:0.95 with intervals, per-class AP, per-image timings, the metric cross-check, the working size and the count of tiled or downscaled frames | `scripts/run_stage3.py` | `<stamp>_stage3/results.csv` and `stage3.json`; per row `<stage2-run>/stage3/<detector>__<checkpoint>/row.json` | the one measured row (0.6509 to 0.2586 mAP@0.5) is **withdrawn**: its checkpoint was amp-on |
+| The per-image detections every paired test reads | `scripts/run_stage3.py` | `<stamp>_stage3/per_image.json` and each row's `chunks/*.npz` | same status as the row above |
+| Per-image BRISQUE on the raw and the restored frame, and LPIPS between them | `scripts/run_stage3.py` (quality observer) | `<row dir>/quality.json` | **does not exist yet** |
+| The detection table the paper prints: baseline rows, then one line per family with the spread over seeds | `scripts/run_stage3.py` | `<stamp>_stage3/stage3_table.md` and `stage3_table.csv` | does not exist yet |
+| Paired difference, percentile bootstrap interval, Wilcoxon signed-rank p, Holm-adjusted p, rank-biserial, Cohen's dz and a verdict | `scripts/run_stats.py` | `<stamp>_stage4/stats.csv` and `stats.md` | does not exist yet |
+| The dataset-level interval for the change in mAP, labelled against the per-image interval | `scripts/run_stats.py` | `<stamp>_stage4/stats.json` and its section in `stats.md` | does not exist yet |
+| Image-level transfer coefficient: change in AP against change in BRISQUE, paired by image over the 2,563 frames, with LPIPS as the secondary axis and the sign check | `scripts/run_stats.py` | `<stamp>_stage4/stats.json` (`image_level`) and `stats.md` | does not exist yet |
+| Family-by-seed transfer coefficient: change in mAP against change in LPIPS at one point per family per seed | `scripts/run_stats.py` | `<stamp>_stage4/stats.json` (`transfer_coefficients`) | does not exist yet, and with one seed it is a cross-family slope |
+| Baseline reproduction: the re-measured baseline against the Stage 1 row, field by field | `scripts/run_stage3.py` | `<stamp>_stage3/baseline_reproduction.csv` and `.json` | does not exist yet |
+| The figures: baseline curves and confusion matrices, the detection grid, the Stage 3 grid | `run_baseline.py`, `make_detection_grid.py`, `make_stage3_grid.py` | `<stamp>_baseline/figures/...`, `<stamp>_detection_grid/figures/fig_detection_grid.png`, `<stamp>_stage3-grid/figures/fig_stage3_grid.png` | the Stage 1 figures exist (section 16); the Stage 3 grid does not |
+
+One distinction in that table is easy to get wrong. The baseline lines printed at the top of
+`stage3_table.md` are read from a Stage 1 baseline run's `results.csv`
+(`src/stage3.py::read_baseline_rows`), so they are the native-size rows; the baseline the paired
+statistics compare against is the one Stage 3 re-measured at the working size, which is what
+`per_image.json` holds under `kind: baseline` and what `require_same_geometry` checks. The two must
+not be quoted as the same number.
+
+None of those files is in the repository. They are run artifacts, `outputs/` is git-ignored, and a
+results file in the tree would be a number nobody can re-derive from the code beside it. Section 16
+says where the ones that do exist are kept.
+
+## 16. Where the measured results live
+
+The measured results are deliberately outside the repository. They are kept in Amir's Google Drive
+folder `lowlight-results`, which holds the seven Stage 1 runs of 12 December 2026:
+
+| Run | What it holds |
+| --- | --- |
+| `20261212-111151_download` | the download log and the mirror it used |
+| `20261212-113252_verify` | `verification.json`: the totals, the split and the per-class checks |
+| `20261212-113259_convert` | the conversion report and the label samples |
+| `20261212-113321_datacard` | the data card CSVs, the JSON and six figures |
+| `20261212-113742_baseline` | `results.csv`, `results_strata.csv`, `results.json`, `summary.md` and the figures |
+| `20261212-115436_benchmark` | `benchmark.csv`, `benchmark.json`, `benchmark.md` |
+| `20261212-115610_detection_grid` | `figures/fig_detection_grid.png` |
+
+These folders are an archive of the Stage 1 runs, not an input to anything: no script resolves a
+path into them, and a session gets its own numbers by running the scripts again. What is trusted in
+them is `TRUSTED.md`'s business, and it comes out like this: the dataset checks, the data card, the
+manifest, the parameter counts and the measurement machinery are kept; the baseline rows are kept
+as Stage 1 measurements; every Stage 2 checkpoint and every PSNR / SSIM / LPIPS or detection number
+taken from one is withdrawn, because those checkpoints were trained with mixed precision on.
+
+**The baseline in that folder is not the baseline the paper compares against.** Those rows were
+measured on frames at their native size. The row a restored row is compared with is re-measured at
+the working size of 640 inside Stage 3 (section 6e), because a restored row at 640 beside a
+baseline at native size would differ in geometry as well as in treatment; `require_same_geometry`
+refuses to compute the statistics while the two disagree. So read the 12 December baseline as the
+Stage 1 record of what the frozen detector does on ExDark, and take the comparison baseline from
+the Stage 3 run.
+
+The folder is identified by its name and by the seven run directories inside it. Its Drive id is not
+written here, and that is a decision, not an oversight: `tests/test_no_drive_ids.py` fails on a
+Drive-shaped id anywhere in the tree, because a file id changes whenever the file behind it is
+edited and that is what broke this project's paths once already. A folder id is stable in a way a
+file id is not, but the gate cannot tell the two apart, so the id is kept out of the tree rather
+than the gate being weakened to hold it.
+
+## 17. License
 
 This project is released under the MIT License; the full text is in [`LICENSE`](LICENSE). The datasets and the pretrained detectors keep their own terms, described in section 11, and are not covered by it.

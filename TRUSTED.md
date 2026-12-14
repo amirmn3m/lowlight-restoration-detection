@@ -214,8 +214,10 @@ disabled around it; the skipped-step counter and AMP scale on the epoch line and
 14,741 gradient entries on real dark crops where fp32 was finite; after the fix, fp32, fp16
 and bfloat16 give identical values and identical gradients.
 
-**Re-proof.** The notebook greps the three facts out of the checkout it is about to train
-with, and runs the tests that pin them.
+**Re-proof.** The notebook checks the three facts behaviourally out of the checkout it is about
+to train with - it loads that checkout's config and asserts `amp` is false, runs the
+autocast-disabled SSIM test and calls `format_epoch_line` - and runs the tests that pin them. It
+does not grep the source (`HANDOFF.md` section 4, item 12).
 
 **Untrusted if.** `amp: false` is absent, the autocast-disabled block is absent, or the
 skip counter is absent. That means the checkout is not the fixed code, whatever its name.

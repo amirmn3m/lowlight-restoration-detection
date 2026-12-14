@@ -1,9 +1,10 @@
 # Handoff
 
-Written 2026-12-13 by the build agent, as its filesystem was about to be discarded. If you
-are reading this, you have this zip and nothing else: no `/tmp`, no earlier transcript, no
-scratch reference downloads. Everything you need to continue is in this tree or in the Drive
-items listed below.
+Written 2026-12-13 by the build agent, and updated 2026-12-14 for the repository. If you are
+reading this, you have a clone of
+`https://github.com/amirmn3m/lowlight-restoration-detection` and nothing else: no `/tmp`, no
+earlier transcript, no scratch reference downloads. Everything you need to continue is in the
+tree; the Drive items in section 2 are an archive of results, not an input.
 
 ## 1. What this tree is
 
@@ -16,15 +17,19 @@ restoration helps detection.
 Pipeline: Stage 1 baselines (none / gamma / CLAHE) -> Stage 2 restoration training -> Stage 3
 detector on restored frames -> Stage 4 paired statistics.
 
-State of the tree: green. `python -m pytest -q` gives **491 passed, 5 skipped, 2 deselected**
-(2026-12-13, evening pass). The five skips need `ultralytics` or `pycocotools`, which are not
-installed where this was built; they are not failures. Before that pass it was 416/5/2; the
-41 new tests are the external adapters and the sweep in section 8.
+State of the tree: green. `python -m pytest -q` in a full environment gives **560 passed,
+2 deselected** (2026-12-14, on the frozen tree). The 2026-12-13 figure of 491 passed / 5 skipped /
+2 deselected came from a machine without `ultralytics` or `pycocotools`, where five tests skip
+instead of running; the two deselected are the `slow` tests, which load a real frozen detector.
+Before that pass it was 416/5/2; the 41 new tests are the external adapters and the sweep in
+section 8.
 
-Build and pack with `python scripts/build_archive.py`. It writes
-`/tmp/merge/lowlight-restoration-detection.zip` and runs the archive gate (every file present
-byte for byte, nothing extra, every module importing from the unpacked archive in an empty
-directory). A bad zip cannot be produced.
+`python scripts/build_archive.py` still exists and still refuses to finish on a zip that does not
+hold the tree byte for byte (the archive gate: every file present, nothing extra, every module
+importing from the unpacked archive in an empty directory). Nothing is delivered through it any
+more - the project travels as the repository - but a Kaggle session can use its output as its
+dataset (README section 14). It writes `lowlight-restoration-detection.zip` beside the repository;
+the `/tmp/merge` path in the old text was the build agent's own scratch directory.
 
 ## 1b. What the evening pass of 2026-12-13 added
 
@@ -118,7 +123,7 @@ Items 1, 2 and 3 of section 6's order are done. Read this before touching the ad
   strata bins, so the published 570/2,529/4,018 can be checked on the first run with data.
 * **One working size from the split's own dimension histogram (D27).** `src.preflight`
   reports a `(w, h)` histogram in the data line and recommends a size by a documented rule
-  (modal long side, rounded up to a multiple of 32, clamped to `[320, 2048]`); the data gate
+  (modal long side, rounded up to a multiple of 32, clamped to `[640, 2048]`); the data gate
   fails when `stage3.working_size` is 0, disagrees with the recommendation, or exceeds 2048.
   2048 is the clamp because 2048^2 = `stage3.max_restore_pixels`, so no frame can land above
   the restore budget and Retinexformer's no-tiling design is safe by arithmetic. Every row
@@ -155,7 +160,7 @@ resolves its paths relative to the project root, so nothing names a Drive file.
 
 | Item | Where | Notes |
 | --- | --- | --- |
-| The code | the repository, branch `main` | The frozen Stage 1-4 snapshot is the first commit, tagged `frozen-stage1-2026-12-14`. Every run writes its own `git.json` (commit, branch, dirty) through `src/provenance.py`. |
+| The code | the repository, branch `main` | The frozen Stage 1-4 snapshot is the second commit (`3d83cdf`, 136 files), tagged `frozen-stage1-2026-12-14`; the first commit (`b5df650`) holds one file, a one-line README, and the tag's name is historical (the snapshot covers Stages 1 to 4). Every run writes its own `git.json` (commit, branch, dirty) through `src/provenance.py`. |
 | Continue notebook | `notebooks/colab_continue.ipynb` in the repository | The canonical one. The standalone copy of this notebook in Amir's Drive is a superseded snapshot: it still unpacks a zip by file id, it will not be updated, and nobody should run it. Clone the repository and open the file inside it. |
 | The datasets | downloaded by `scripts/download_data.py` from the Hugging Face mirrors | Never committed: 1.9 GB and research-only terms. |
 | Prepared data cache | Amir's Drive, a tar recognised by its contents (`colab_helpers.find_data_cache`) | A convenience for Colab sessions, not a source of code. |
@@ -170,10 +175,12 @@ what they need by content and by name, and the code comes from a commit.
 
 - Amir does not want to touch the code. Everything has to run as delivered. He reruns the
   notebook from cell 1.
-- Every fix goes to Drive (zip + notebook) and is verified by downloading it back and
-  comparing sha256. A hash that was not read back is not a verification.
-- One canonical id per artifact. A change is a new write to the same id with a new hash,
-  never a new file.
+- Every fix is a commit pushed to `main`, and the evidence it landed is the commit sha the push
+  printed. There is no zip and no Drive id to re-upload: the repository is the delivery, and a
+  commit cannot be replaced by an incomplete one without leaving the old one in the history.
+  A change is verified by the suite and, when it produces a number, by the run directory that
+  records its own commit through `src/provenance.py`.
+- One writer, one branch. A change is a new commit on `main`, never a force-push over one.
 - Nothing user-facing until it is verified with no errors left.
 - Deletions: list first, then delete only the listed items, to trash (not permanent). Never
   delete anything unclear.
@@ -329,9 +336,9 @@ Order of work (items 1-3 are done; section 1b says what they produced):
    - Refuse a row where a per-image value is NaN instead of producing a finite interval around a
      NaN mean.
 6. **Stage 3 wiring** so an external arm is a row like any other, and the alpha arms likewise.
-7. **Docs reconciliation.** `TRUSTED.md` withdraws every restoration number while `DEFECTS.md`
-   Part 2C argues the collapse stands as a finding; the second is wrong, given the three defects
-   in that measurement. Fix `README.md` and the config docstring too: the SSIM term is added
+7. **Docs reconciliation.** **DONE 2026-12-14.** `TRUSTED.md` withdraws every restoration number
+   while `DEFECTS.md` Part 2C argues the collapse stands as a finding; the second is wrong, given
+   the three defects in that measurement. Fix `README.md` and the config docstring too: the SSIM term is added
    unconditionally for every family, so the GAN objective is
    `L1 + (1 - SSIM) + perceptual + adversarial`, not what the docs say. Also state in the docs
    that the GAN arm has a critic and an ImageNet perceptual loss, so "capacity matched" is true

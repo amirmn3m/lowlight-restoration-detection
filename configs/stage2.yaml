@@ -1,5 +1,8 @@
-# Stage 2: training. Nothing here runs yet; the file exists so the controls are
-# explicit and reviewed before the first training run, not after it.
+# Stage 2: training. This is the base recipe, and it is not the grid's: run_grid.py trains
+# configs/stage2_strong_stable.yaml and refuses to start unless that file's recipe fingerprint
+# is the approved one, so a run trained from this file is a measurement the grid will not
+# select. It is kept as the base the strong recipes extend, and as the default
+# scripts/train_restoration.py uses when no --config is given.
 #
 # It extends stage1.yaml, so the data, paths and evaluation settings are shared and
 # cannot drift between the stage that measures the baseline and the stage that
@@ -156,8 +159,9 @@ stage2:
     ablation:
       beta_kl: [0.001, 0.0001, 0.01]
 
-    # The objective. `ae` reads l1 and ssim, `vae` adds beta_kl, `gan` reads l1,
-    # perceptual and adversarial. The weights the proposal fixes are the defaults.
+    # The objective. Every family reads l1 and ssim; `vae` adds beta_kl, and `gan` adds
+    # perceptual and adversarial on top of the same l1 + ssim (src/losses.py applies the ssim
+    # term for every family). The weights the proposal fixes are the defaults.
     loss:
       l1: 1.0
       ssim: 1.0

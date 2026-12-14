@@ -3,7 +3,7 @@
 
     python run_grid.py
 
-That is the whole thing. It runs the five steps the paper's table needs, in order, and it is
+That is the whole thing. It runs the six steps the paper's table needs, in order, and it is
 safe to run again after a crash: every step that can be resumed is resumed, and the steps that
 cannot are cheap enough to repeat.
 

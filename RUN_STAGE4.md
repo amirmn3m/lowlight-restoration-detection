@@ -41,18 +41,34 @@ sample. For each comparison the report gives:
 
 A difference is reported as supported only when all three conditions the proposal sets
 hold: the interval excludes zero, the Holm-adjusted p-value is below 0.05, and the
-difference is larger than the variance between seeds. The report names the first condition
+difference is larger than the between-seed **standard deviation**. The proposal says "variance",
+and a difference and a variance are not the same quantity, so `src/stats.py::seed_variance_rule`
+compares against the standard deviation and reports both numbers beside the verdict. The report names the first condition
 that failed, so a reader sees why a difference was not reported rather than only that it
 was not.
 
 ## 4. The transfer coefficient
 
-The proposal defines it as the change in mAP per unit change in LPIPS, and exactly as the
-slope of delta-mAP on delta-LPIPS, with its interval. LPIPS needs a reference image:
-ExDark has boxes and no references, LOL has references and no boxes. The only level where
-both quantities exist is one point per family per seed, and that is the level the report
-states. With fewer than three points, or a constant delta-LPIPS, no slope is reported and
-the report says which condition failed. No substitute metric is invented in its place.
+Two levels are computed, and they answer different questions.
+
+**Image level, which is where the paper's claim lives.** `src.stats.image_level_transfer`
+regresses the per-image change in detection score on the per-image change in **BRISQUE**, paired
+by image id: one point per image of the 2,563-frame test split, so the coefficient rests on 2,563
+pairs rather than on three family means. BRISQUE is the primary axis because it needs no reference
+frame. **LPIPS between the raw and the restored frame is the secondary axis**, labelled as an
+amount of change rather than a quality score, and both slopes are printed. The report says whether
+they agree in sign, and agreement is consistent with a transfer effect without establishing one.
+Stage 3 writes the per-image scores to `quality.json` beside each row's chunks; a row without one
+prints "Not computed" instead of a slope.
+
+**Family by seed, the level the proposal names.** The proposal defines the coefficient as the
+change in mAP per unit change in LPIPS. LPIPS needs a reference image: ExDark has boxes and no
+references, LOL has references and no boxes, so at that level the only place both quantities exist
+is one point per family per seed. `transfer_coefficient` fits that slope when at least
+`stage4.transfer_min_points` (3) points exist and delta-LPIPS is not constant, and otherwise
+reports which condition failed. With one seed per family those three points differ by
+architecture, not by seed, so the slope is a cross-family slope and the report labels it as one.
+No substitute metric is invented in its place.
 
 ## 5. What it refuses to say
 

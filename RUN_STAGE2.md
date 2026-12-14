@@ -125,7 +125,15 @@ machine.
 
 ## 3. One real run
 
+**The grid's recipe is `configs/stage2_strong_stable.yaml`.** That is the file `run_grid.py`
+trains, and it is the one that produces a row: the grid selects a finished run by its recipe
+fingerprint, so a run trained from another config is a real measurement the grid will not pick up.
+
 ```powershell
+# the approved recipe, which is what the grid trains
+python scripts/train_restoration.py --config configs/stage2_strong_stable.yaml --family ae --seed 0
+
+# the base recipe: the default config, and not a grid row
 python scripts/train_restoration.py --family ae --seed 0
 ```
 
