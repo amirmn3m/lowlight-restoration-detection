@@ -203,10 +203,12 @@ evaluation:
   # tolerance and both numbers are recorded in results.json.
   #
   # 0.005 rather than 0.02 because the metric check has no reason to differ at
-  # all: with the NMS conventions matched, the two agree to about 5e-5 on mAP@0.5,
-  # so a tolerance of 0.02 only leaves room for a real disagreement to pass. The
-  # wider end-to-end spread on mAP@0.5:0.95 (about 0.003, from the two pipelines'
-  # image transforms) is recorded as difference_95 rather than folded in here.
+  # all: with the NMS conventions matched, the two agree to 0.00017 on mAP@0.5 in
+  # the archived baseline run (0.65089 own against 0.65105 Ultralytics, its
+  # results.json), so a tolerance of 0.02 only leaves room for a real disagreement
+  # to pass. The wider end-to-end difference on mAP@0.5:0.95 (0.00094 there, from
+  # the two pipelines' image transforms) is recorded as difference_95 rather than
+  # folded in here.
   cross_check_tolerance: 0.005
 
 training:

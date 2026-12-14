@@ -201,23 +201,59 @@ def test_tiles_are_aligned_to_the_network_stride() -> None:
     assert stage3.TILE_CORE % 8 == 0 and stage3.TILE_MARGIN % 8 == 0 and stage3.TILE_MARGIN >= 64
 
 
-def test_tiled_restoration_equals_a_single_pass_for_a_real_network(monkeypatch) -> None:
+def _shared_backbone():
+    """The shared U-Net, built and warmed the way a trained one is, for the tiling tests."""
     import torch
 
-    import src.stage3 as stage3
     from src.models import build_restorer
 
     torch.manual_seed(0)
-    monkeypatch.setattr(stage3, "TILE_CORE", 64)
     model = build_restorer("ae", channels=[32, 64, 128], attention=True)
     model.train()
     with torch.no_grad():
         model(torch.rand(4, 3, 64, 64) * 0.2)
     model.eval()
-    image = np.random.default_rng(2).integers(0, 90, size=(150, 210, 3), dtype=np.uint8)
+    return model
+
+
+def test_tiled_restoration_equals_a_single_pass_for_a_real_network(monkeypatch) -> None:
+    """The real margin, on a frame several times its width: tiling must not change a pixel.
+
+    The frame is 500x700 with a 64 px core and the real 128 px margin, so a tile's expanded region
+    is a 320 px square well inside the frame: this is genuine tiling, not one tile clipped to the
+    whole picture. The previous version of this test shrank the core and left the margin at 128 on
+    a 150x210 frame, where every tile's region was clipped to nearly the whole frame - a single
+    pass compared with a single pass, which could not fail for the reason it named.
+    """
+    import src.stage3 as stage3
+
+    monkeypatch.setattr(stage3, "TILE_CORE", 64)
+    model = _shared_backbone()
+    image = np.random.default_rng(2).integers(0, 90, size=(500, 700, 3), dtype=np.uint8)
     single = RestorerTransform(model, "cpu", amp=False, max_pixels=0)(image)
     tiled = RestorerTransform(model, "cpu", amp=False, max_pixels=1)(image)
     assert np.array_equal(single, tiled), "tiling changed a pixel: the margin does not cover the receptive field"
+
+
+def test_a_margin_too_small_for_the_receptive_field_changes_the_frame(monkeypatch) -> None:
+    """The equality above can fail, and this is the proof: shrink the margin and it does.
+
+    Without this the equality test could be passing for a reason that has nothing to do with the
+    margin. At 8 px of context the seams of a 64 px tiling are visible to a network that
+    downsamples three times, so the two images must differ.
+    """
+    import src.stage3 as stage3
+
+    monkeypatch.setattr(stage3, "TILE_CORE", 64)
+    monkeypatch.setattr(stage3, "TILE_MARGIN", 8)
+    model = _shared_backbone()
+    image = np.random.default_rng(3).integers(0, 90, size=(200, 260, 3), dtype=np.uint8)
+    single = RestorerTransform(model, "cpu", amp=False, max_pixels=0)(image)
+    tiled = RestorerTransform(model, "cpu", amp=False, max_pixels=1)(image)
+    assert not np.array_equal(single, tiled), (
+        "an 8 px margin left no visible seam, so the equality test cannot be detecting a margin "
+        "that is too small for the receptive field"
+    )
 
 
 def test_every_row_must_be_scored_on_the_same_frames() -> None:

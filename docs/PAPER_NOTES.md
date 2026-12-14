@@ -109,10 +109,19 @@ frames are printed with every run and recorded on every row.
 restoration.** The measured drop, 0.65 to 0.26 mAP@0.5, comes from a checkpoint trained with
 mixed precision on, which this project withdrew, so the amp-off re-run supersedes it as the
 paper's number; what that measurement shows is the size of the effect for a restorer of that
-quality. It is five to ten times larger than any published inference-only drop. The explanation is in the same table: the restorer's own
-validation PSNR is 12.1 dB, only about 4 dB above the dark-frame floor. The direction
-reproduces the published negative result; the magnitude is set by the quality of the restorer
-that was trained here, and it should be reported that way.
+quality. It is five to ten times larger than any published inference-only drop.
+
+The explanation is in the same table, and it has to be quoted from an artifact rather than from
+memory: **the restorer's own validation PSNR behind that drop is withdrawn.** The figure that used
+to stand here, 12.1 dB "only about 4 dB above the dark-frame floor", has no surviving artifact, and
+the runs it would have come from are exactly the ones `TRUSTED.md` withdraws: every checkpoint in
+the 12 December archive was trained with mixed precision on, and its published figures (15.503 dB
+best, 12.485 dB at the last epoch) are withdrawn with it. Do not put a dB figure in this paragraph
+until the amp-off grid has run; when it has, the number is the last epoch's `val_psnr` in
+`outputs/runs/<stamp>_stage2-<family>/history.csv`, with the dark-frame baseline beside it in the
+same run's `results.json` and `summary.md`. Until then the paper says the magnitude is set by the
+quality of the restorer that was trained here, and leaves the number out. The direction
+reproduces the published negative result; that part stands.
 
 **Two smaller ones, stated rather than buried.** BRISQUE is computed on luma, so a restorer's
 colour cast does not enter the primary quality axis, which matters most for the external arms

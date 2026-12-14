@@ -17,7 +17,7 @@ restoration helps detection.
 Pipeline: Stage 1 baselines (none / gamma / CLAHE) -> Stage 2 restoration training -> Stage 3
 detector on restored frames -> Stage 4 paired statistics.
 
-State of the tree: green. `python -m pytest -q` in a full environment gives **566 passed,
+State of the tree: green. `python -m pytest -q` in a full environment gives **567 passed,
 2 deselected** (2026-12-14, on the frozen tree). The 2026-12-13 figure of 491 passed / 5 skipped /
 2 deselected came from a machine without `ultralytics` or `pycocotools`, where five tests skip
 instead of running; the two deselected are the `slow` tests, which load a real frozen detector.

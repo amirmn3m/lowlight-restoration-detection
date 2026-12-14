@@ -383,7 +383,7 @@ Written down so they are not discovered in a viva.
 * **Detections are capped at `baseline.max_det`, set to 1000.** At confidence 0.001 a COCO detector returns about 110 detections per image on ExDark across all 80 classes, with a 95th percentile near 300 and a maximum near 570, measured on 150 test images; Ultralytics' default of 300 truncates a handful of images and truncates a different number for each preprocessing variant, which would confound the none/gamma/clahe comparison. The cap is in the config (`baseline.max_det`, default 1000, so a config written before the key existed still loads), applied to the run and to the cross-check alike, and recorded in `results.json`.
 * **One image in the dataset disagrees with its own header.** `2015_05337.jpeg` carries EXIF orientation 6: the annotation file declares 1920x2560 while the stored pixels are 2560x1920, and the boxes are written in the stored frame. The converter now normalises it by the real file size and the evaluator reads pixels with EXIF orientation ignored, so the labels are right. That image sits in the *validation* split, so no Stage 1 number depends on it; Ultralytics' own loader honours EXIF, so if a later stage evaluates the validation split, its cross-check would differ on that single image.
 * **One run per model.** The detector is frozen, so repeating a run reproduces the number apart from nondeterministic GPU kernels; there is no seed spread to report for Stage 1, and none should be invented for it.
-* **The cross-check against Ultralytics' evaluator** compares like with like, and the convention it had to pin is worth stating in a methods section. This project scores one class per box: `model.predict` keeps the highest-scoring class for each detection. Ultralytics' detection validator does not: `DetectionValidator.postprocess` asks for `multi_label=True`, which turns every (box, class) pair above the confidence threshold into its own detection, so a dark image where the model gives a box 0.30 for dog and 0.29 for horse scores a dog detection under the validator and nothing under the predictor. On ExDark at conf 0.001 that is worth about **0.024 mAP@0.5** (measured: 0.65089 single-label against 0.67483 multi-label for yolo26s, 0.63339 against 0.66032 for yolo11s), which is larger than any tolerance worth setting. So a stock `model.val` will read higher than the numbers in this README, by roughly that much, and that is expected rather than a discrepancy. With the two conventions matched, the two evaluators agree to 5e-5 on mAP@0.5; the remaining 0.003 on mAP@0.5:0.95 comes from the two pipelines' image transforms (the predictor upscales images whose long side is under 640, the val dataset pads them) and is recorded as `difference_95`. The tolerance is 0.005 for that reason: a wider one leaves room for a real disagreement to pass unnoticed, which is how a 0.024 gap survived a 0.02 tolerance and a fixture that scored zero on both sides.
+* **The cross-check against Ultralytics' evaluator** compares like with like, and the convention it had to pin is worth stating in a methods section. This project scores one class per box: `model.predict` keeps the highest-scoring class for each detection. Ultralytics' detection validator does not: `DetectionValidator.postprocess` asks for `multi_label=True`, which turns every (box, class) pair above the confidence threshold into its own detection, so a dark image where the model gives a box 0.30 for dog and 0.29 for horse scores a dog detection under the validator and nothing under the predictor. So a stock `model.val` reads higher than the numbers here, and that is expected rather than a discrepancy. **How much higher is not supported by any surviving artifact.** This paragraph used to quote 0.024 mAP@0.5 with a per-detector pair (0.65089 single-label against 0.67483 multi-label for yolo26s, 0.63339 against 0.66032 for yolo11s); the archived baseline run's `results.json` holds only the matched-convention comparison, no multi-label pair, and the two detectors' gaps do not even agree on one number (0.024 and 0.027). So the gap has to be re-measured before it is quoted, with `model.val` on the same split and the `multi_label` flag switched. What the archive does support: with the two conventions matched, the two evaluators agree to **0.00017** on mAP@0.5 - 0.65089 from this project against 0.65105 from Ultralytics' matcher and AP code on the same detections, in `results.json` of run `20261212-113742_baseline` - and `difference_95` in that file is **0.00094**, the mAP@0.5:0.95 difference the two pipelines' image transforms leave (the predictor upscales images whose long side is under 640, the val dataset pads them). The tolerance is 0.005 for that reason: the metric check has no reason to differ at all, so a wider one leaves room for a real disagreement to pass unnoticed, which is why `tests/test_crosscheck.py` pins the matcher and the AP code and why its real-image test asserts that mAP is above zero - a fixture that scores zero on both sides agrees whatever the metric does.
 
 ## 5. Stage 2: the three restoration families
 
@@ -763,15 +763,15 @@ The sidebar takes a config path and an optional data root, so the GUI follows th
 ## 8. Tests
 
 ```powershell
-pytest                       # fast suite: 566 tests, 2 deselected, no downloads, no GPU
+pytest                       # fast suite: 567 tests, 2 deselected, no downloads, no GPU
 pytest -m slow               # the end-to-end runs that load a real detector
 pytest -m ""                 # everything, slow included
 ```
 
-A full environment reports **566 passed, 2 deselected**. The two deselected are the tests marked
+A full environment reports **567 passed, 2 deselected**. The two deselected are the tests marked
 `slow`, which load a real frozen detector and fetch its weights; `-m slow` runs them and
 `-m ""` runs everything. `pytest.ini` deselects the `slow` marker by default, so the plain command
-never downloads weights. The suite is CPU-bound: measured 566 tests in about three minutes on a
+never downloads weights. The suite is CPU-bound: measured 567 tests in about three minutes on a
 single CPU core, less on a laptop with more.
 
 The suite covers the label geometry against hand-computed values, the official split, the failure paths that matter (missing image, stem collision, missing LOL pair, out-of-range coordinates), configuration validation, and an end-to-end run over a small synthetic dataset that converts, builds the data card, remaps the labels into COCO space and (in the slow test) evaluates a real frozen detector.
@@ -917,7 +917,7 @@ The project also runs on a free Colab T4, from the notebook `notebooks/colab_sta
 | Data card, every image | 2-4 min | measured 79 s for 3,600 images, so about 160 s for all 7,363 |
 | Baseline, both models, three variants | 2-4 min | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4 at 3-5 ms per image, plus about 30 s of CPU work (the 500-resample bootstrap costs 2.8 s per variant, measured) |
 | Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
-| Test suite | 2-3 min | 566 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core, and a Colab runtime has two |
+| Test suite | 2-3 min | 567 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core, and a Colab runtime has two |
 | **First session** | **17-28 min** | sum of the above |
 | **Later sessions** | **8-15 min** | the data comes from the Drive cache |
 
@@ -966,7 +966,7 @@ The same pipeline runs on a free Kaggle GPU from `notebooks/kaggle_stage1.ipynb`
 | Data card, every image | 2-4 min | measured 79 s for 3,600 images |
 | Baseline, both models, three variants | the longest cell | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4, never measured |
 | Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
-| Test suite | 2-3 min | 566 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core |
+| Test suite | 2-3 min | 567 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core |
 | **First session** | **17-32 min** | sum of the above, about 2 percent of the weekly quota |
 | **Later sessions** | **10-15 min** | with the prepared data attached |
 
@@ -1069,7 +1069,9 @@ The folder's id is `1yWlmsnApN_GV1ieFUgkePvSvS95M6vtM`. It is a folder id, and t
 kind: it does not change when the files inside it are edited, so a reference built on it keeps
 working, which is why it is recorded here and not left to a folder name two sessions could spell
 differently. The durability is the id's, not the archive's: the folder lives in another account and
-is shared with him, so it stays reachable only as long as that account keeps it shared.
+is shared with him, so it stays reachable only as long as that account keeps it shared. It is
+link-shared with **write** access, so anyone holding the link can change the only real numbers the
+project has; for provenance it should be reader-only, and only the owning account can change that.
 
 `tests/test_no_drive_ids.py` refuses Drive ids in the tree for the reason section 8 gives - a *file*
 id changes on every edit, and every path built on one went stale - and it allows this one id, in
