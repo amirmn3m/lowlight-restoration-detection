@@ -1585,3 +1585,40 @@ def test_an_effect_size_without_an_interval_says_so_in_the_table(tmp_path) -> No
     report = module.markdown_report(tmp_path, {"mAP@0.5": table}, [], [], [], 1000, 0.95)
     assert "+0.62 (no interval)" in report
     assert "| +0.62 |" not in report
+
+
+def test_the_table_carries_cohens_dz_with_its_interval(tmp_path) -> None:
+    """The README says the Stage 4 row carries Cohen dz; the table printed only the other one.
+
+    stats.csv carried cohens_dz and the markdown did not, so a reader of stats.md alone
+    never saw the second effect size the report claims to carry.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    from src.stats import DESCRIPTIVE, Interval, PairedTest
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "run_stats.py"
+    spec = importlib.util.spec_from_file_location("_run_stats_dz", script)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+
+    test = PairedTest(
+        label="ae vs none",
+        unit="image",
+        n=40,
+        mean_difference=0.02,
+        median_difference=0.02,
+        interval=Interval(0.01, 0.03),
+        rank_biserial=0.62,
+        rank_biserial_interval=Interval(0.41, 0.78),
+        dz=0.55,
+        dz_interval=Interval(0.33, 0.77),
+        role=DESCRIPTIVE,
+        verdict=DESCRIPTIVE,
+    )
+    table = module.comparison_table([test], "mAP@0.5", "yolo26s")
+    report = module.markdown_report(tmp_path, {"mAP@0.5": table}, [], [], [], 1000, 0.95)
+    assert "Cohen's dz [95%]" in report
+    assert "+0.55 [+0.33, +0.77]" in report

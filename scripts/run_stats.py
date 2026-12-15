@@ -504,6 +504,12 @@ def comparison_table(tests: list[PairedTest], metric: str, detector: str) -> pd.
                     else float("nan")
                 ),
                 "cohens_dz": test.dz,
+                "cohens_dz_low": (
+                    test.dz_interval.low if test.dz_interval is not None else float("nan")
+                ),
+                "cohens_dz_high": (
+                    test.dz_interval.high if test.dz_interval is not None else float("nan")
+                ),
                 "seed_variance": (test.seed_rule or {}).get("between_seed_variance"),
                 "verdict": test.verdict,
                 "why": "; ".join(test.reasons),
@@ -629,10 +635,10 @@ def markdown_report(
         lines.append("")
         header = (
             "| comparison | level (unit of analysis) | pairs | used | difference | 95% interval | "
-            "p (descriptive only) | rank-biserial [95%] | verdict |"
+            "p (descriptive only) | rank-biserial [95%] | Cohen's dz [95%] | verdict |"
         )
         lines.append(header)
-        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for row in table.to_dict("records"):
             p_text = "not run" if pd.isna(row["p_value"]) else f"{row['p_value']:.4g}"
             # The effect size gets its interval in the same cell: a point estimate beside a
@@ -649,6 +655,17 @@ def markdown_report(
                 effect = (
                     f"{row['rank_biserial']:+.2f} "
                     f"[{row['rank_biserial_low']:+.2f}, {row['rank_biserial_high']:+.2f}]"
+                )
+            # Cohen's dz is the other effect size the row carries, and the same rule applies:
+            # a bare point under a header that promises an interval reads as exact.
+            if pd.isna(row.get("cohens_dz")):
+                dz_text = "n/a"
+            elif pd.isna(row.get("cohens_dz_low")) or pd.isna(row.get("cohens_dz_high")):
+                dz_text = f"{row['cohens_dz']:+.2f} (no interval)"
+            else:
+                dz_text = (
+                    f"{row['cohens_dz']:+.2f} "
+                    f"[{row['cohens_dz_low']:+.2f}, {row['cohens_dz_high']:+.2f}]"
                 )
             used = "-" if pd.isna(row["effective_n"]) else str(int(row["effective_n"]))
             if row["dropped_zeros"]:
@@ -671,7 +688,8 @@ def markdown_report(
                 interval_text = f"[{row['ci_low']:+.4f}, {row['ci_high']:+.4f}]"
             lines.append(
                 f"| {row['comparison']} | {level_text} | {row['n']} | {used} | "
-                f"{difference_text} | {interval_text} | {p_text} | {effect} | {row['verdict']} |"
+                f"{difference_text} | {interval_text} | {p_text} | {effect} | {dz_text} | "
+                f"{row['verdict']} |"
             )
         lines.append("")
         # The correction has to be checkable against the table it corrects. `holm_tests` is the
