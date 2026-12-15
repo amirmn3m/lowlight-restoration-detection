@@ -7,9 +7,11 @@ If the runs overfit (validation PSNR peaking early and then decaying), `RUN_STAG
 Every training run sets `stage2.restoration.determinism: true`. What it does, and what it
 cannot do:
 
-- Seeds Python, NumPy, torch and CUDA from the run seed; every DataLoader worker is seeded
-  from that seed plus its worker id, and the shuffle order comes from its own generator,
-  so worker count and worker order cannot change which batches a run sees.
+- Seeds Python, NumPy, torch and CUDA from the run seed, and seeds every DataLoader worker
+  from that seed plus its worker id. The shuffle order and the per-sample augmentation are
+  both keyed on `(seed, epoch)`, not drawn from a generator that advances once per epoch:
+  worker count and worker order cannot change which batches a run sees, and a run resumed
+  at epoch 60 sees the batches the uninterrupted run saw at epoch 60.
 - `cudnn.deterministic = True`, `cudnn.benchmark = False`, TF32 off, and
   `torch.use_deterministic_algorithms(True)` with `CUBLAS_WORKSPACE_CONFIG=:4096:8`.
 - The run summary records the determinism state, every seed, the resolved config's

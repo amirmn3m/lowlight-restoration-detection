@@ -19,7 +19,7 @@ import pytest
 import torch
 
 from src.config import load_config
-from src.data.datamodule import LOLPairDataset
+from src.data.datamodule import LOLPairDataset, set_loader_epoch
 from src.data.synthetic import build_synthetic_lol
 from src.evaluate_restoration import aggregate, evaluate_checkpoint
 from src.logging_utils import get_logger
@@ -557,7 +557,7 @@ def test_every_family_trains_on_the_same_crops_and_a_new_view_each_epoch(
     }
 
     def first_batch(trainer, epoch: int) -> torch.Tensor:
-        trainer.train_loader.dataset.set_epoch(epoch)
+        set_loader_epoch(trainer.train_loader, epoch)
         return next(iter(trainer.train_loader))["low"]
 
     epoch_one = {family: first_batch(trainer, 1) for family, trainer in trainers.items()}
