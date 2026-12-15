@@ -652,3 +652,43 @@ def test_the_failure_cases_csv_carries_four_decimals_like_the_rest_of_the_set(tm
     assert record["brightness"] == "0.0723"
     assert record["delta_ap50"] == "-0.1235"
     assert record["lost"] == "1"
+
+
+def test_the_artifact_csvs_share_one_precision(tmp_path: Path) -> None:
+    """Four scripts each wrote their own CSV, and each spelled its own precision.
+
+    The MDE table wrote ``0.3012345678901`` beside a markdown column of ``0.3012``, and the
+    failure-case table wrote a brightness at full float precision. One writer now rounds every
+    float cell, so a plot built from a CSV is built from the numbers the table prints.
+    """
+    from src.logging_utils import write_csv_table
+
+    path = tmp_path / "table.csv"
+    write_csv_table(
+        path,
+        [{"arm": "ae", "sd": 0.3012345678901, "pairs": 32, "note": None}],
+        ["arm", "sd", "pairs", "note", "absent"],
+    )
+    header, values = path.read_text(encoding="utf-8").splitlines()
+    record = dict(zip(header.split(","), values.split(",")))
+
+    assert record["sd"] == "0.3012"
+    assert record["pairs"] == "32"
+    assert record["absent"] == ""
+
+
+def test_the_mde_csv_rounds_like_its_own_markdown(tmp_path: Path) -> None:
+    """The same defect the failure-case CSV had: a number the table prints at four decimals."""
+    module = load("make_mde")
+    rows = mde_rows(32)
+    rows[0].update(
+        {"sd": 0.3012345678901, "analytic": 0.0223456789, "simulated": 0.0323456789}
+    )
+    path = tmp_path / "mde.csv"
+    module._write_csv(path, rows)
+    header, values = path.read_text(encoding="utf-8").splitlines()[:2]
+    record = dict(zip(header.split(","), values.split(",")))
+
+    assert record["sd"] == "0.3012"
+    assert record["analytic"] == "0.0223"
+    assert record["simulated"] == "0.0323"

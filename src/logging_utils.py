@@ -19,7 +19,7 @@ import os
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import yaml
 
@@ -28,6 +28,7 @@ __all__ = [
     "copy_config_into_run",
     "create_run_dir",
     "get_logger",
+    "write_csv_table",
     "write_json",
     "write_text",
 ]
@@ -177,6 +178,45 @@ def read_json_or_none(path: Path) -> Any:
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def write_csv_table(
+    path: Path,
+    rows: Sequence[Mapping[str, Any]],
+    columns: Sequence[str],
+    *,
+    decimals: int = 4,
+) -> Path:
+    """Write ``rows`` as a CSV in ``columns``, every float at the precision the report prints.
+
+    Each artifact script carried its own copy of this writer and each spelled its own precision:
+    the MDE table wrote a standard deviation as ``0.3012345678901`` beside a markdown column of
+    ``0.3012``, and the failure-case table wrote a brightness at full float precision beside a
+    data card that rounds luminance to four decimals. A reader comparing a CSV with the table
+    above it was comparing two different numbers.
+
+    Args:
+        path: The CSV to write.
+        rows: The rows, keyed by column name. A missing column is written empty.
+        columns: The column order, which is also the order the report prints.
+        decimals: Decimal places for a float cell. Four is what the artifact set uses.
+
+    Returns:
+        ``path``, written.
+    """
+    import csv
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(columns), extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            record = {key: row.get(key, "") for key in columns}
+            for key, value in record.items():
+                if isinstance(value, float):
+                    record[key] = round(value, decimals)
+            writer.writerow(record)
+    return path
 
 
 def write_text(path: Path, text: str) -> Path:
