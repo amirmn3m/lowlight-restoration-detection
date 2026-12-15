@@ -25,6 +25,7 @@ from PIL import Image  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
 from src.constants import IMAGE_EXTENSIONS, LIGHTING_TYPES  # noqa: E402
+from src.imaging import open_image  # noqa: E402
 from src.logging_utils import write_json  # noqa: E402
 from src.data.exdark_to_yolo import load_classlist, load_lighting  # noqa: E402
 from src.plots import (  # noqa: E402
@@ -107,7 +108,7 @@ def _describe_split(
     rows: list[dict[str, Any]] = []
     for image_path in tqdm(selected, desc=f"data card [{split}]", unit="img", leave=False):
         boxes = read_yolo_label(labels_dir / f"{image_path.stem}.txt")
-        with Image.open(image_path) as image:
+        with open_image(image_path) as image:
             width, height = image.size
             stats = luminance_stats(image)
         rows.append(
@@ -437,7 +438,7 @@ def build_lol_data_card(
             if not high_path.is_file():
                 logger.warning("LOL pair missing a bright frame: %s", low_path.name)
                 continue
-            with Image.open(low_path) as low_image, Image.open(high_path) as high_image:
+            with open_image(low_path) as low_image, open_image(high_path) as high_image:
                 low_stats = luminance_stats(low_image)
                 high_stats = luminance_stats(high_image)
                 low_array = np.asarray(low_image.convert("RGB"), dtype=np.float64) / 255.0

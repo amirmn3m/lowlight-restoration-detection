@@ -18,6 +18,7 @@ import yaml
 from PIL import Image
 
 from src.config import Config
+from src.imaging import ImageDecodeError, image_size, open_image
 from src.paths import resolve_recorded_path
 from src.constants import (
     IMAGE_EXTENSIONS,
@@ -109,9 +110,8 @@ def _image_size(path: Path) -> tuple[int, int] | None:
     never the pixels, keeps this cheap enough to run over the whole dataset.
     """
     try:
-        with Image.open(path) as handle:
-            return int(handle.width), int(handle.height)
-    except (OSError, ValueError):
+        return image_size(path)
+    except ImageDecodeError:
         return None
 
 
@@ -163,16 +163,27 @@ def verify_lol(cfg: Config, logger: logging.Logger) -> list[Check]:
         for stem in sorted(set(low) & set(high))[:25]:
             opened += 1
             try:
-                with Image.open(low[stem]) as low_image, Image.open(high[stem]) as high_image:
+                with open_image(low[stem]) as low_image, open_image(high[stem]) as high_image:
                     if low_image.size != high_image.size:
                         mismatched.append(f"{stem}: {low_image.size} vs {high_image.size}")
-            except OSError as exc:
+            except (OSError, ImageDecodeError) as exc:
+                # The message already names the file and says whether it is truncated;
+                # the stem is kept in front so the pair is identifiable at a glance.
                 unreadable.append(f"{stem}: {exc}")
+        detail = (
+            f"{opened} pairs opened; {len(mismatched)} size mismatch(es), "
+            f"{len(unreadable)} unreadable"
+        )
+        # The paths, not only the counts: a check that says "1 unreadable" sends the
+        # reader looking through 485 pairs, and the message already names the file and
+        # says whether it is truncated.
+        if mismatched or unreadable:
+            detail += "; " + "; ".join((mismatched + unreadable)[:3])
         checks.append(
             _check(
                 f"lol.{split}.readable",
                 not mismatched and not unreadable,
-                f"{opened} pairs opened; {len(mismatched)} size mismatch(es), {len(unreadable)} unreadable",
+                detail,
             )
         )
 
@@ -345,10 +356,9 @@ def verify_exdark(cfg: Config, logger: logging.Logger, check_official_totals: bo
             missing_images.append(file_name)
             continue
         try:
-            with Image.open(path) as image:
-                width, height = image.size
-        except Exception as exc:  # noqa: BLE001 - reported, never fatal here
-            size_mismatches.append(f"{file_name}: unreadable ({exc})")
+            width, height = image_size(path)
+        except ImageDecodeError as exc:  # reported, never fatal here
+            size_mismatches.append(f"{file_name}: {exc}")
             continue
         if (width, height) != (record.width, record.height):
             size_mismatches.append(
@@ -547,10 +557,9 @@ def verify_labels_against_official(cfg: Config, logger: logging.Logger) -> list[
                 unlabelled.append(f"{label_path.name} (no image {official_name})")
                 continue
             try:
-                with Image.open(image_path) as image:
-                    width, height = image.size
-            except OSError as exc:
-                unlabelled.append(f"{label_path.name} (unreadable image: {exc})")
+                width, height = image_size(image_path)
+            except ImageDecodeError as exc:
+                unlabelled.append(f"{label_path.name} ({exc})")
                 continue
 
             expected: list[tuple[int, tuple[float, float, float, float]]] = []
