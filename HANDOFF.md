@@ -167,13 +167,13 @@ file.
 | Continue notebook | `notebooks/colab_continue.ipynb` in the repository | The canonical one. The standalone copy of this notebook in Amir's Drive is a superseded snapshot: it still unpacks a zip by file id, it will not be updated, and nobody should run it. Clone the repository and open the file inside it. |
 | The datasets | downloaded by `scripts/download_data.py` from the Hugging Face mirrors | Never committed: 1.9 GB and research-only terms. |
 | Prepared data cache | Amir's Drive, a tar recognised by its contents (`colab_helpers.find_data_cache`) | A convenience for Colab sessions, not a source of code. |
-| Results folders | Amir's Drive, `lowlight-results/` | Two folders share that name; the copy cell writes a `.lowlight-results-canonical` marker and both the restore and the copy cell prefer the marked one. Found by content, never by id. |
+| Results folders | Amir's own Drive, the folder the notebook is configured with (`DRIVE_RESULTS_DIR`, section 2 of either notebook) | Named once in the configuration cell and read from the environment by every other cell, so there is no search and no default: a session that has not been given it stops and names the cell. No folder id and no folder name is committed. |
 | Stage 3 and Stage 4 runs | inside those results folders | Each run directory is self-describing: `per_image.json`, `baseline_reproduction.json`, `stats.csv/json/md`. |
 | Stage 1 results archive | `archive/stage1-2026-12-12/` in the repository | A frozen copy of the seven Stage 1 runs of 12 December 2026, with its own README as the provenance. A record, not an input: no script resolves a path into it, and the Drive folder above is still the original. |
 
 Drive file ids are deliberately absent from this document. An id changes every time the file
-behind it is edited, which is what broke the paths in the first place: the notebooks now find
-what they need by content and by name, and the code comes from a commit.
+behind it is edited, which is what broke the paths in the first place: the notebooks now take the
+results folder from one setting the user fills in, and the code comes from a commit.
 
 ## 3. Rules this project runs on
 

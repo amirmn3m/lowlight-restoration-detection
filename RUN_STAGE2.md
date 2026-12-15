@@ -159,9 +159,10 @@ Stopping is safe at any point, and so is continuing:
 python scripts/train_restoration.py --family ae --seed 0 --resume outputs/runs/<stamp>_stage2-ae/last.pt
 ```
 
-On Colab a new session unpacks the project fresh, so the run only exists in
-`My Drive/lowlight-results`. The notebook's S5 cell copies it back before looking for a
-checkpoint; on the command line, copy that folder into `outputs/runs` first.
+On Colab a new session unpacks the project fresh, so the run only exists in the results folder
+the notebook is configured with (section 1 of `colab_continue.ipynb`). The notebook's S5 cell
+copies it back before looking for a checkpoint; on the command line, copy that folder into
+`outputs/runs` first.
 
 The run continues at the next epoch. It does not start over.
 

@@ -360,7 +360,7 @@ critical path of a session that was waiting. It also means the register could no
 Stage 1 at all, which was the whole point of the continued notebook.
 
 **Fix.** The copy cell now copies `outputs/cache` to
-`My Drive/lowlight-results/cache/stage3-baseline/` alongside `outputs/runs`, and the
+`<results folder>/cache/stage3-baseline/` alongside `outputs/runs`, and the
 notebook has a step that produces the pass when the records are absent
 (`scripts/run_stage3.py --baseline-only`, chunked and resumable) and then re-verifies them.
 The new `--baseline-only` flag exists for exactly this: it measures the raw, gamma and
@@ -480,8 +480,8 @@ from the stem set and the seed and compares the assignment, not the union. A com
 requires a minimum number of non-NaN cells on both sides before it may pass. Completion is a
 parseable, non-empty marker. The register imports the code and runs the fp16 SSIM test
 instead of grepping. The eval15 guard and the metric cross-check fail rather than warn. The
-copy cell marks its folder canonical and both the restore and the copy cell prefer the marked
-one. The unpack cell records the archive's name, size and sha256 in the cell's output and in
+results folder is named once, in the notebook's configuration cell, and no cell searches the
+Drive for one. The unpack cell records the archive's name, size and sha256 in the cell's output and in
 `outputs/archive_source.json`.
 
 **Gate.** `tests/test_stage3.py` (two models never share a cache; a moved box discards it),

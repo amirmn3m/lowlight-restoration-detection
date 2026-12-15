@@ -64,12 +64,12 @@ the detector.
 **Where the records live, and how a fresh session gets them.** They are written to
 `outputs/cache/stage3-baseline/<detector>-<preprocess>/chunk_*.npz`, which is outside
 `outputs/runs` and so was never carried to the Drive by the original notebook's copy cell.
-They belong on the Drive at `My Drive/lowlight-results/cache/stage3-baseline/`, produced by
-the run `20261212-113742_baseline`. As of this push that copy does **not** exist: the
-records were made in a Colab session and only the run directory was copied back, so the
-first session that runs `colab_continue.ipynb` will find them absent, recompute the
-baseline once, and then write the cache to that Drive path itself. After that the restore
-step has something to restore and the baseline can be skipped.
+They belong in the results folder the notebook is configured with, at
+`cache/stage3-baseline/` inside it, produced by the run `20261212-113742_baseline`. As of this
+push that copy does **not** exist: the records were made in a Colab session and only the run
+directory was copied back, so the first session that runs `colab_continue.ipynb` will find them
+absent, recompute the baseline once, and then write the cache to that folder itself. After that
+the restore step has something to restore and the baseline can be skipped.
 
 **Re-proof in a fresh session.** Section 7 of the notebook restores the records from the
 Drive into `outputs/cache/stage3-baseline/`, prints what it restored and from where, and

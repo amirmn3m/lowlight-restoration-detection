@@ -28,7 +28,7 @@ What "GPU hours" means here, stated plainly
 
 Examples:
     python scripts/make_runtime_table.py
-    python scripts/make_runtime_table.py --runs-root "/content/drive/My Drive/lowlight-results"
+    python scripts/make_runtime_table.py --runs-root "/content/drive/My Drive/<your results folder>"
     python scripts/make_runtime_table.py --stage stage2-ae --stage stage3
 """
 
