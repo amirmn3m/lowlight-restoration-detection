@@ -21,7 +21,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from src.evaluate import _load_model, _model_size, _read_image
-from src.logging_utils import write_json
+from src.logging_utils import write_frame_csv, write_json
 from src.plots import plot_latency_benchmark
 
 __all__ = ["benchmark_models", "hardware_report"]
@@ -148,7 +148,7 @@ def benchmark_models(
     import pandas as pd
 
     frame = pd.DataFrame(rows)
-    frame.to_csv(run_dir / "benchmark.csv", index=False)
+    write_frame_csv(frame, run_dir / "benchmark.csv")
     (run_dir / "benchmark.md").write_text(_markdown(payload), encoding="utf-8")
     figure = plot_latency_benchmark(rows, run_dir / "figures" / "fig_benchmark.png")
     payload["outputs"] = {

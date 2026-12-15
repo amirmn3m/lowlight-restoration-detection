@@ -25,7 +25,7 @@ from tqdm import tqdm  # noqa: E402
 
 from src.constants import IMAGE_EXTENSIONS, LIGHTING_TYPES  # noqa: E402
 from src.imaging import open_image  # noqa: E402
-from src.logging_utils import read_json_or_none, write_json  # noqa: E402
+from src.logging_utils import read_json_or_none, write_frame_csv, write_json  # noqa: E402
 from src.data.exdark_to_yolo import (  # noqa: E402
     conversion_report,
     label_anomalies,
@@ -341,9 +341,9 @@ def build_exdark_data_card(
         "per_class": out_dir / "data_card_per_class.csv",
         "brightness_histogram": out_dir / "data_card_brightness_histogram.csv",
     }
-    images.to_csv(csv_paths["images"], index=False)
-    per_class.to_csv(csv_paths["per_class"], index=False)
-    histogram.to_csv(csv_paths["brightness_histogram"], index=False)
+    write_frame_csv(images, csv_paths["images"])
+    write_frame_csv(per_class, csv_paths["per_class"])
+    write_frame_csv(histogram, csv_paths["brightness_histogram"])
 
     figure_paths = [
         _plot_brightness(histogram, out_dir / "fig_brightness_histogram.png"),
@@ -470,7 +470,7 @@ def write_lighting_distribution(
         for name, count in per_split.items()
     ]
     csv_path = out_dir / "data_card_lighting.csv"
-    pd.DataFrame(rows).sort_values(["split", "lighting"]).to_csv(csv_path, index=False)
+    write_frame_csv(pd.DataFrame(rows).sort_values(["split", "lighting"]), csv_path)
     figure_path = plot_lighting_distribution(
         counts, out_dir / "fig_lighting_distribution.png", order=list(LIGHTING_TYPES)
     )
@@ -544,7 +544,7 @@ def build_lol_data_card(
 
     frame = pd.DataFrame(rows)
     csv_paths = {"images": out_dir / "data_card_lol_pairs.csv"}
-    frame.to_csv(csv_paths["images"], index=False)
+    write_frame_csv(frame, csv_paths["images"])
 
     apply_style()
     figure, axes = plt.subplots(figsize=(6, 4))

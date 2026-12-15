@@ -114,3 +114,53 @@ def test_a_rename_that_is_refused_every_time_is_raised(tmp_path: Path) -> None:
     ):
         with pytest.raises(PermissionError):
             replace_file(source, target, attempts=3, delay=0.0)
+
+
+def test_a_csv_write_that_dies_leaves_the_previous_table(tmp_path: Path) -> None:
+    """results.csv is what every later stage parses, and a truncated one reads as complete.
+
+    pandas reads a half-written CSV without an error, either as one row fewer or as a last row
+    whose missing fields are NaN, so the artifact looks like a finished table. Written beside
+    the target and renamed, a crash leaves the previous table in place instead.
+    """
+    import pandas as pd
+
+    from src.logging_utils import write_frame_csv
+
+    target = tmp_path / "results.csv"
+    write_frame_csv(pd.DataFrame({"a": [1, 2]}), target)
+    before = target.read_text(encoding="utf-8")
+
+    def dies(frame, path, **kwargs):
+        Path(path).write_text("a\n1\n", encoding="utf-8")  # half a table, as a crash leaves it
+        raise OSError("no space left on device")
+
+    with mock.patch.object(pd.DataFrame, "to_csv", dies):
+        with pytest.raises(OSError):
+            write_frame_csv(pd.DataFrame({"a": [1, 2, 3]}), target)
+
+    assert target.read_text(encoding="utf-8") == before
+    assert not (tmp_path / "results.csv.part").exists()
+
+
+def test_the_two_names_for_a_text_or_json_write_are_both_atomic(tmp_path: Path) -> None:
+    """The in-place versions sat beside the atomic ones and callers picked them for run files.
+
+    metadata.json, results.json and summary.md are all written through these two names, so a
+    crash mid-write used to leave a truncated file that the next reader raised on or treated as
+    an absent run. Both names now go through replace_file, which is what this pins.
+    """
+    from src import logging_utils
+
+    calls = []
+    real = logging_utils.replace_file
+
+    def counting(source, target, **kwargs):
+        calls.append(Path(target).name)
+        return real(source, target, **kwargs)
+
+    with mock.patch.object(logging_utils, "replace_file", counting):
+        logging_utils.write_text(tmp_path / "summary.md", "# summary\n")
+        logging_utils.write_json(tmp_path / "results.json", {"ok": True})
+
+    assert calls == ["summary.md", "results.json"]

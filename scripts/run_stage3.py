@@ -46,7 +46,7 @@ from src.cli import add_config_arguments, finish_run, read_config, start_run  # 
 from src.constants import check_coco_names  # noqa: E402
 from src.external import EXTERNAL_FAMILIES, build_external, weights_cache_dir  # noqa: E402
 from src.evaluate import _load_model, build_ground_truth, results_frame  # noqa: E402
-from src.logging_utils import write_json, write_text  # noqa: E402
+from src.logging_utils import write_frame_csv, write_json, write_text  # noqa: E402
 from src.paths import is_inside, record_path  # noqa: E402
 from src.preflight import APPROVED_RECIPE_FINGERPRINT  # noqa: E402
 from src.preprocess import describe as describe_preprocess  # noqa: E402
@@ -658,16 +658,17 @@ def main(argv: list[str] | None = None) -> int:
                 # which raised on the first baseline row of every run.
                 frame = with_geometry(result_frame(result), entry)
                 baseline_reproduction[f"{spec.name}|{label}"] = entry
-                frame.to_csv(
+                write_frame_csv(
+                    frame,
                     context.run_dir / f"baseline_reproduction_{spec.name}_{preprocess.name}.csv",
-                    index=False,
                 )
         write_json(context.run_dir / "baseline_reproduction.json", baseline_reproduction)
         # One row per baseline arm, in the summary layout Stage 4 reads, and carrying the
         # geometry it was measured at: the field list below used to be nine keys wide with none
         # of the geometry columns, so Stage 4 read this file as a table of rows measured at 0 px
         # and refused the run for mixing geometries the file never had.
-        pd.DataFrame(
+        write_frame_csv(
+            pd.DataFrame(
             [
                 {
                     "detector": entry["detector"],
@@ -687,7 +688,9 @@ def main(argv: list[str] | None = None) -> int:
                 }
                 for entry in baseline_reproduction.values()
             ]
-        ).to_csv(context.run_dir / "baseline_reproduction.csv", index=False)
+            ),
+            context.run_dir / "baseline_reproduction.csv",
+        )
 
     if args.baseline_only:
         missing = [key for key in baseline_reproduction if not baseline_reproduction[key]["images"]]
@@ -725,11 +728,11 @@ def main(argv: list[str] | None = None) -> int:
     # results.csv is their concatenation and needs no second formatter.
     combined = pd.concat([pd.read_csv(path) for path in row_csvs if path.is_file()], ignore_index=True)
     results_csv = context.run_dir / "results.csv"
-    combined.to_csv(results_csv, index=False)
+    write_frame_csv(combined, results_csv)
     strata_present = [pd.read_csv(path) for path in strata_csvs if path.is_file()]
     strata_csv = context.run_dir / "results_strata.csv"
     if strata_present:
-        pd.concat(strata_present, ignore_index=True).to_csv(strata_csv, index=False)
+        write_frame_csv(pd.concat(strata_present, ignore_index=True), strata_csv)
 
     entries: list[dict[str, Any]] = []
     for position, row in enumerate(rows):
@@ -762,8 +765,9 @@ def main(argv: list[str] | None = None) -> int:
 
     write_text(context.run_dir / "stage3_table.md", table_markdown(table))
     write_json(context.run_dir / "stage3.json", table)
-    pd.DataFrame(
-        [
+    write_frame_csv(
+        pd.DataFrame(
+            [
             {
                 "detector": entry["model"],
                 "family": entry["family"],
@@ -777,8 +781,10 @@ def main(argv: list[str] | None = None) -> int:
                 "subset": entry["subset"],
             }
             for entry in table["families"]
-        ]
-    ).to_csv(context.run_dir / "stage3_table.csv", index=False)
+            ]
+        ),
+        context.run_dir / "stage3_table.csv",
+    )
 
     logger.info("=" * 78)
     for line in table_markdown(table).splitlines():

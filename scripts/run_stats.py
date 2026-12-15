@@ -47,7 +47,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
-from src.logging_utils import read_json_or_none, write_json, write_text  # noqa: E402
+from src.logging_utils import (
+    read_json_or_none,
+    write_frame_csv,
+    write_json,
+    write_text,
+)  # noqa: E402
 from src.paths import resolve_recorded_path  # noqa: E402
 from src.stage3 import (  # noqa: E402
     newest_stage3_run,
@@ -1544,7 +1549,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     combined = pd.concat(tables.values(), ignore_index=True) if tables else pd.DataFrame()
-    combined.to_csv(context.run_dir / "stats.csv", index=False)
+    write_frame_csv(combined, context.run_dir / "stats.csv")
     write_json(
         context.run_dir / "stats.json",
         {
