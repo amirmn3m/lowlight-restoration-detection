@@ -21,6 +21,8 @@ import numpy as np
 import pytest
 
 from src.metrics import COCO_IOU_THRESHOLDS, ImageRecord
+from src.evaluate import ClassResult, VariantResult, _markdown_summary
+from src.config import load_config
 from src.runs import (
     FINISHED,
     PARTIAL,
@@ -295,3 +297,76 @@ def test_the_history_records_skips_and_the_amp_scale(tmp_path: Path) -> None:
     assert "train_amp_scale" in row and row["train_amp_scale"] == 1.0
     assert result["skipped_steps"] == 0
     assert result["steps_attempted"] >= 1
+
+
+def test_the_brightness_table_renders_the_bins_it_computed(tmp_path: Path) -> None:
+    """The stratum tables indexed their bin rows by label, and the rows are a list.
+
+    ``found.strata[kind][row["bin"]]`` raised ``TypeError: list indices must be integers``
+    on any run whose strata held a row, which is every run over a real split: the smoke tree's
+    bins are empty, so the slow test that renders this report never reached the line. The
+    report now finds the bin's row and prints its number, which is what this holds it to.
+    """
+    entry = ClassResult(
+        exdark_class="dog",
+        coco_class="dog",
+        coco_id=18,
+        instances=4,
+        ap50=0.2345,
+        ap50_95=0.1234,
+        ap50_low=0.2000,
+        ap50_high=0.2700,
+        ap50_95_low=0.1000,
+        ap50_95_high=0.1400,
+        precision=0.5,
+        precision_low=0.4,
+        precision_high=0.6,
+        recall=0.5,
+        recall_low=0.4,
+        recall_high=0.6,
+    )
+    variant = VariantResult(
+        model="yolo26s",
+        role="primary",
+        weights="yolo26s.pt",
+        preprocessing="none",
+        parameters=11100000,
+        gflops=28.4,
+        images=2,
+        instances=4,
+        map50=0.2345,
+        map50_95=0.1234,
+        map50_low=0.2000,
+        map50_high=0.2700,
+        map50_95_low=0.1000,
+        map50_95_high=0.1400,
+        classes=[entry],
+        strata={
+            "brightness": [
+                {
+                    "bin": "dark",
+                    "lower": 0.0,
+                    "upper": 0.1,
+                    "objects": 2,
+                    "map50": 0.1987,
+                    "map50_low": 0.1500,
+                    "map50_high": 0.2400,
+                    "resamples": 10,
+                    "empty_resamples": 0,
+                }
+            ],
+            "size": [],
+        },
+        speed={"inference": 11.5},
+    )
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml",
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}", "device=cpu"],
+    )
+
+    text = _markdown_summary(
+        [variant], config, {"dog": 4}, {"iterations": 10, "confidence": 0.95, "seed": 1, "unit": "image"}
+    )
+
+    assert "## By image brightness - yolo26s" in text
+    assert "| 0.00-0.10 | 2 | 0.1987 |" in text

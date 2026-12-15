@@ -271,11 +271,18 @@ def stage2_metrics(
     key = "primary" if checkpoint == "last" else "best_by_validation"
     restored = metrics.get(key) or {}
     baseline = metrics.get("input_baseline") or {}
+    def number(value: Any) -> float:
+        # A metric the run could not compute is written as null now, because a bare NaN is not
+        # JSON; reading it back is the same "not a number" this function has always reported.
+        if value is None:
+            return float("nan")
+        return float(value)
+
     return {
-        "psnr": float(restored.get("psnr", float("nan"))),
-        "lpips": float(restored.get("lpips", float("nan"))),
-        "input_psnr": float(baseline.get("psnr", float("nan"))),
-        "input_lpips": float(baseline.get("lpips", float("nan"))),
+        "psnr": number(restored.get("psnr")),
+        "lpips": number(restored.get("lpips")),
+        "input_psnr": number(baseline.get("psnr")),
+        "input_lpips": number(baseline.get("lpips")),
     }
 
 

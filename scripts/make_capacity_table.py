@@ -50,7 +50,7 @@ from torch import nn  # noqa: E402
 
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
 from src.external import EXTERNAL_WEIGHTS  # noqa: E402
-from src.logging_utils import write_json, write_text  # noqa: E402
+from src.logging_utils import write_frame_csv, write_json, write_text  # noqa: E402
 from src.models import build_discriminator, build_restorer  # noqa: E402
 from src.models.unet import count_parameters  # noqa: E402
 from src.train import ParameterBudgetError, check_parameter_budget  # noqa: E402
@@ -425,27 +425,24 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
-    """The table as a CSV, in the columns the markdown shows."""
-    import csv
+    """The table as a CSV, in the columns the markdown shows, written atomically."""
+    import pandas as pd
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(
-            ["family", "parameters", "macs", "flops", "in_budget", "note"]
-        )
-        for row in rows:
-            macs = row.get("macs")
-            writer.writerow(
-                [
-                    row["family"],
-                    int(row["parameters"]),
-                    "" if macs is None else int(macs),
-                    "" if macs is None else 2 * int(macs),
-                    bool(row.get("in_budget")),
-                    row.get("note", ""),
-                ]
-            )
+    table = pd.DataFrame(
+        [
+            {
+                "family": row["family"],
+                "parameters": int(row["parameters"]),
+                "macs": "" if row.get("macs") is None else int(row["macs"]),
+                "flops": "" if row.get("macs") is None else 2 * int(row["macs"]),
+                "in_budget": bool(row.get("in_budget")),
+                "note": row.get("note", ""),
+            }
+            for row in rows
+        ],
+        columns=["family", "parameters", "macs", "flops", "in_budget", "note"],
+    )
+    write_frame_csv(table, path)
 
 
 if __name__ == "__main__":

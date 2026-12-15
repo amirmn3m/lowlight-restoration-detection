@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import shutil
 import time
@@ -32,6 +33,7 @@ __all__ = [
     "replace_file",
     "write_csv_table",
     "write_frame_csv",
+    "jsonable",
     "write_json",
     "write_text",
 ]
@@ -164,6 +166,26 @@ def replace_file(source: Path, target: Path, *, attempts: int = 20, delay: float
     return target
 
 
+def jsonable(payload: Any) -> Any:
+    """``payload`` with every non-finite float replaced by ``None``.
+
+    ``json.dumps`` writes a bare ``NaN`` or ``Infinity`` for a float that is not a number,
+    which is not JSON: Python reads it back, jq reads it, and JavaScript's ``JSON.parse``,
+    Go's ``encoding/json`` and Rust's ``serde`` refuse the whole document. A Stage 3 row with
+    an interval it could not compute, and a Stage 4 comparison with a rank-biserial it could
+    not evaluate, are ordinary and expected - so those artifacts were unreadable to anything
+    but Python. A value that is not a number is written as ``null``: absent, and visibly so,
+    rather than a token only one language accepts.
+    """
+    if isinstance(payload, float):
+        return payload if math.isfinite(payload) else None
+    if isinstance(payload, dict):
+        return {key: jsonable(value) for key, value in payload.items()}
+    if isinstance(payload, (list, tuple)):
+        return [jsonable(value) for value in payload]
+    return payload
+
+
 def write_json(path: Path, payload: Any) -> Path:
     """Write ``payload`` as UTF-8 JSON with a trailing newline, atomically.
 
@@ -188,7 +210,7 @@ def write_json_atomic(path: Path, payload: Any) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(path.suffix + ".part")
     part.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n",
+        json.dumps(jsonable(payload), indent=2, ensure_ascii=False, default=str) + "\n",
         encoding="utf-8",
     )
     replace_file(part, path)
