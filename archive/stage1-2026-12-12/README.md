@@ -1,8 +1,9 @@
 # Stage 1 results archive, 12 December 2026
 
 This directory holds the seven Stage 1 run directories produced on 12 December 2026, copied out of
-the Google Drive folder `lowlight-results` (README section 16) so that the numbers and the figures
-travel with the code that produced them. The Drive folder is still the original copy.
+the Google Drive results folder the project used at the time, so that the numbers and the figures
+travel with the code that produced them. That folder belonged to another account and is no longer
+read by anything; README section 16 says where a session keeps its results now.
 
 **It is a record, not an input.** No script in this project resolves a path into `archive/`: every
 number a session reports comes from running the scripts again. These files are here so a claim can
