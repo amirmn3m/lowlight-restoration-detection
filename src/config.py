@@ -325,7 +325,11 @@ class RestorationLossConfig:
 
     l1: float = 1.0
     ssim: float = 1.0
-    beta_kl: float = 0.001
+    #: Weight of the KL term (VAE only), on a KL summed over the latent dimensions.
+    #: 1.5e-4 puts the KL at about 10 percent of the loss at initialisation on this
+    #: latent (128 x 32 x 32 elements); ``configs/stage2.yaml`` carries the
+    #: measurement, and every run records the share it actually got.
+    beta_kl: float = 0.00015
     perceptual: float = 0.1
     adversarial: float = 0.1
     perceptual_pretrained: bool = True
@@ -430,8 +434,9 @@ class AblationConfig:
     """Configured-but-not-run variants, so an ablation is a flag and not a fork."""
 
     #: KL weights for the VAE ablation. The first entry is the one the comparison
-    #: uses; the rest are run only when asked for with --beta-kl.
-    beta_kl: tuple[float, ...] = (0.001, 0.0001, 0.01)
+    #: uses; the other two are a factor of five down and up, run only when asked for
+    #: with --beta-kl.
+    beta_kl: tuple[float, ...] = (0.00015, 0.00003, 0.00075)
 
 
 @dataclass(frozen=True)

@@ -24,11 +24,15 @@ the recipe is part of the record rather than a constant inside a function.
 
 Two notes on choices a reader would otherwise have to guess:
 
-* **The KL term is averaged per latent element**, not summed per image. The
-  latent is a ``128 x H/4 x W/4`` map, so a per-image sum is in the thousands of
-  nats and a ``beta`` of 1e-3 would still swamp the reconstruction term. Per
-  element, a healthy KL sits near 1 and ``beta`` behaves as the small weight the
-  proposal intends.
+* **The KL term is summed over the latent dimensions and averaged over the batch**,
+  which is the textbook formulation: one image's KL is the sum of the per-element
+  divergences of its own latent map. With a ``128 x 32 x 32`` latent that is about
+  131,072 terms per image, so the number is in the thousands of nats and ``beta``
+  has to be small. It is: ``beta_kl`` in ``configs/stage2.yaml`` was chosen by the
+  criterion stated there (a target share of the loss on the first batch at
+  initialisation), and the share it produced is recorded in every run's history as
+  ``train_kl_share``. A per-element *mean* would make the term 131,072 times
+  smaller than the textbook one and would leave the VAE an autoencoder with noise.
 * **The perceptual term uses VGG16 features**, which is the same family of
   measurement LPIPS makes but not LPIPS itself: the trained linear weights that
   turn feature distances into the published LPIPS number are not available as a
@@ -47,7 +51,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from src.image_metrics import ssim
-from src.models.unet import FAMILIES, LOGVAR_MIN, RestorerOutput
+from src.models.unet import FAMILIES, LOGVAR_EXP_MAX, LOGVAR_EXP_MIN, RestorerOutput
 
 __all__ = [
     "LossBreakdown",
@@ -83,15 +87,28 @@ def ssim_loss(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
 
 
 def kl_divergence(mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
-    """KL between the latent posterior and a standard normal, per latent element.
+    """KL between the diagonal posterior and a standard normal.
 
-    ``KL = -0.5 * mean(1 + logvar - mu^2 - exp(logvar))``, averaged over the batch
-    and over every latent element. See the module docstring for why it is a mean
-    and not a per-image sum.
+    ``KL = 0.5 * sum_dims(mu^2 + exp(logvar) - 1 - logvar)``, summed over every
+    latent dimension of one image and averaged over the batch. That is the
+    textbook formulation: one image's divergence from the prior is the sum of the
+    divergences of its own latent elements, not their mean, so a latent map of
+    131,072 elements carries a KL in the thousands of nats rather than near 1.
+
+    ``exp`` is evaluated between :data:`LOGVAR_EXP_MIN` and :data:`LOGVAR_EXP_MAX`
+    for overflow only. ``logvar`` itself is **not** clamped: below any bound the
+    clamped term's gradient is zero, and a collapsed posterior could then sit on
+    the bound and pay nothing. Unclamped, the ``-logvar`` term grows linearly with
+    a gradient of -0.5 per element, so the penalty keeps pulling a collapsing
+    posterior back and cannot be escaped.
     """
     if mu.shape != logvar.shape:
         raise ValueError(f"mu and logvar must match: {tuple(mu.shape)} against {tuple(logvar.shape)}")
-    return -0.5 * (1.0 + logvar - mu.pow(2) - logvar.exp()).mean()
+    mu = mu.float()
+    logvar = logvar.float()
+    safe = torch.clamp(logvar, min=LOGVAR_EXP_MIN, max=LOGVAR_EXP_MAX)
+    per_image = 0.5 * (mu.pow(2) + safe.exp() - 1.0 - logvar).flatten(1).sum(dim=1)
+    return per_image.mean()
 
 
 def adversarial_loss(score: torch.Tensor, *, real: bool) -> torch.Tensor:
@@ -313,11 +330,11 @@ class RestorationObjective(nn.Module):
             kl_value = kl_divergence(output.mu, output.logvar)
             total = total + self.weights["kl"] * kl_value
             terms["kl"] = float(kl_value.detach())
-            # The share of latent elements held at the lower clamp. A posterior that
-            # has collapsed onto the bound is a point mass: the KL stops responding
-            # (the clamp's gradient is zero below it) and the family is an
-            # autoencoder with noise, whatever the objective is called.
-            terms["kl_saturated"] = float((output.logvar <= LOGVAR_MIN).float().mean())
+            # The share of latent elements whose variance is at the numerical
+            # floor. It no longer buys an escape - the KL still charges for the
+            # log-variance below the floor - but a posterior that far collapsed is
+            # worth seeing in the run's history.
+            terms["kl_saturated"] = float((output.logvar <= LOGVAR_EXP_MIN).float().mean())
 
         if self.family == "gan":
             if self.perceptual is not None:

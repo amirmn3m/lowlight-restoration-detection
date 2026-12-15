@@ -48,17 +48,43 @@ def test_kl_grows_with_a_mean_that_leaves_zero() -> None:
     small = kl_divergence(torch.full((1, 4, 8, 8), 0.1), logvar)
     large = kl_divergence(torch.full((1, 4, 8, 8), 1.0), logvar)
     assert large > small > 0
-    # -0.5 * (1 + 0 - mu^2 - 1) = mu^2 / 2, per element.
-    assert large.item() == pytest.approx(0.5, rel=1e-5)
+    # 0.5 * mu^2 per element, summed over the 256 elements of the map.
+    assert large.item() == pytest.approx(0.5 * 256, rel=1e-5)
 
 
-def test_kl_is_a_mean_per_latent_element_not_a_sum_per_image() -> None:
-    # Four elements with mu = 1 and logvar = 0: each contributes 0.5, and the
-    # mean is 0.5 whatever the size of the map. A per-image sum would scale with
-    # the number of elements and make beta meaningless.
-    mu = torch.ones(1, 2, 2, 2)
-    logvar = torch.zeros(1, 2, 2, 2)
-    assert kl_divergence(mu, logvar).item() == pytest.approx(0.5)
+def test_kl_is_summed_over_the_latent_dimensions_not_averaged() -> None:
+    """The textbook KL, so a per-element mean cannot come back.
+
+    Four elements with mu = 1 and logvar = 0 contribute 0.5 each: one image's
+    divergence from the prior is their sum, 2.0, not their mean, 0.5. On the real
+    latent map that is the difference between a term in the hundreds of nats and one
+    near 1, and it is the whole reason beta can be a meaningful number.
+    """
+    mu = torch.ones(1, 1, 2, 2)
+    logvar = torch.zeros(1, 1, 2, 2)
+    assert kl_divergence(mu, logvar).item() == pytest.approx(2.0)
+    # Averaged over the batch, so two identical images give the same number.
+    assert kl_divergence(mu.repeat(2, 1, 1, 1), logvar.repeat(2, 1, 1, 1)).item() == pytest.approx(2.0)
+
+
+def test_a_collapsed_posterior_still_pays_and_still_has_a_gradient() -> None:
+    """The numerical floor on exp() must not become a free escape.
+
+    A clamp on logvar itself has a zero gradient below the bound, so a posterior that
+    collapsed onto it would stop paying the KL and the encoder could hide an
+    arbitrarily deep collapse behind it. Only exp() is bounded, so the -logvar term
+    keeps growing and keeps pulling back, at a gradient of -0.5 per element that
+    never vanishes.
+    """
+    mu = torch.zeros(1, 2, 2, 2)
+    logvar = torch.full((1, 2, 2, 2), -200.0, requires_grad=True)
+    kl = kl_divergence(mu, logvar)
+    assert torch.isfinite(kl)
+    # 0.5 * (exp(logvar) - 1 - logvar) per element, 8 elements: 0.5 * 199 * 8 = 796.
+    assert kl.item() == pytest.approx(796.0, rel=1e-3)
+    kl.backward()
+    assert logvar.grad is not None
+    assert torch.all(logvar.grad < 0), "the gradient must push the log-variance up"
 
 
 def test_adversarial_loss_is_lower_when_the_discriminator_is_fooled() -> None:
@@ -90,16 +116,19 @@ def test_the_autoencoder_objective_is_l1_plus_ssim() -> None:
     assert set(breakdown.terms) == {"loss", "l1", "ssim"}
 
 
-def test_the_vae_objective_adds_a_small_kl_term() -> None:
-    objective = RestorationObjective("vae", l1=1.0, ssim=1.0, beta_kl=1e-3)
+def test_the_vae_objective_adds_a_kl_term_that_is_not_a_rounding_error() -> None:
+    objective = RestorationObjective("vae", l1=1.0, ssim=1.0, beta_kl=1.5e-4)
     target = torch.zeros(2, 3, 32, 32)
-    breakdown = objective(_output("vae"), target)
+    output = _output("vae")
+    breakdown = objective(output, target)
     assert "kl" in breakdown.terms
-    # mu = 0.5 and logvar = 0 give mu^2 / 2 = 0.125 per latent element.
-    assert breakdown.terms["kl"] == pytest.approx(0.125, rel=1e-4)
-    # beta 1e-3 on a KL near 0.06 is a hundredth of the L1 term: small, which is
-    # what the proposal intends, but not zero.
-    assert 0 < breakdown.terms["kl"] * 1e-3 < breakdown.terms["l1"]
+    # mu = 0.5 and logvar = 0 contribute 0.125 per latent element, summed over the map.
+    elements = output.mu.numel() // output.mu.shape[0]
+    assert breakdown.terms["kl"] == pytest.approx(0.125 * elements, rel=1e-4)
+    assert breakdown.terms["kl_weighted"] == pytest.approx(1.5e-4 * breakdown.terms["kl"])
+    # The configured weight puts the KL inside the band configs/stage2.yaml states:
+    # visible, so it shapes the latent, and not dominant, so the reconstruction trains.
+    assert 0.0 < breakdown.terms["kl_share"] < 0.15
 
 
 def test_the_gan_objective_needs_a_discriminator_score() -> None:
@@ -181,23 +210,23 @@ def test_the_vae_records_the_kl_share_and_whether_the_posterior_is_clamped() -> 
     latent distribution, and a posterior pinned at the lower clamp cannot be pulled
     back by it. Both are recorded per epoch so the run answers the question itself.
     """
-    from src.models.unet import LOGVAR_MIN
+    from src.models.unet import LOGVAR_EXP_MIN
 
-    objective = RestorationObjective("vae", l1=1.0, ssim=1.0, beta_kl=1e-3)
+    objective = RestorationObjective("vae", l1=1.0, ssim=1.0, beta_kl=1.5e-4)
     target = torch.zeros(2, 3, 32, 32)
     output = _output("vae")
     breakdown = objective(output, target)
 
     assert breakdown.terms["kl_saturated"] == 0.0
-    assert 0.0 < breakdown.terms["kl_share"] < 0.01
-    assert breakdown.terms["kl_weighted"] == pytest.approx(1e-3 * breakdown.terms["kl"])
+    assert 0.0 < breakdown.terms["kl_share"] < 0.15
+    assert breakdown.terms["kl_weighted"] == pytest.approx(1.5e-4 * breakdown.terms["kl"])
     assert breakdown.terms["kl_share"] == pytest.approx(
         breakdown.terms["kl_weighted"] / breakdown.terms["loss"]
     )
 
-    clamped = RestorerOutput(
+    collapsed = RestorerOutput(
         restored=output.restored,
         mu=output.mu,
-        logvar=torch.full_like(output.logvar, LOGVAR_MIN),
+        logvar=torch.full_like(output.logvar, LOGVAR_EXP_MIN),
     )
-    assert objective(clamped, target).terms["kl_saturated"] == 1.0
+    assert objective(collapsed, target).terms["kl_saturated"] == 1.0

@@ -44,8 +44,8 @@ from src.models.blocks import ConvBlock, DownBlock, SpatialAttention, UpBlock
 
 __all__ = [
     "FAMILIES",
-    "LOGVAR_MAX",
-    "LOGVAR_MIN",
+    "LOGVAR_EXP_MAX",
+    "LOGVAR_EXP_MIN",
     "RestorerOutput",
     "UNetRestorer",
     "count_parameters",
@@ -57,13 +57,17 @@ FAMILIES: tuple[str, ...] = ("ae", "vae", "gan")
 #: Encoder widths, from the proposal.
 DEFAULT_CHANNELS: tuple[int, ...] = (32, 64, 128)
 
-#: The clamp on the VAE's log-variance. A posterior that has collapsed toward the
-#: lower bound is held there, and the KL term can no longer lower it: the clamp's
-#: gradient is zero below the bound. The bound is named because the training
-#: history reports the share of latent elements sitting on it, which is the number
-#: that says whether the VAE's regulariser is doing anything at all.
-LOGVAR_MIN: float = -30.0
-LOGVAR_MAX: float = 20.0
+#: Bounds on the log-variance **inside the exponential only**: ``exp(logvar)`` is
+#: evaluated between these, for overflow. The log-variance itself is not clamped,
+#: because a clamped value has a zero gradient past the bound and that is exactly
+#: the escape a collapsed posterior needs: it can drive the variance to nothing,
+#: sit on the clamp, and stop paying the KL. Left unclamped, the ``-logvar`` term
+#: keeps growing linearly with a gradient of -0.5 that never vanishes, which is what
+#: a VAE's regulariser is supposed to do. The share of elements at the lower bound
+#: is still reported (``kl_saturated``), because a posterior that far collapsed is
+#: worth seeing even though it can no longer be hidden from the penalty.
+LOGVAR_EXP_MIN: float = -30.0
+LOGVAR_EXP_MAX: float = 20.0
 
 
 @dataclass
@@ -202,9 +206,12 @@ class UNetRestorer(nn.Module):
 
         statistics = self.latent(features)
         mu, logvar = statistics.chunk(2, dim=1)
-        logvar = torch.clamp(logvar, min=LOGVAR_MIN, max=LOGVAR_MAX)
+        # The log-variance is returned as it is, unclamped: the objective has to be
+        # able to see, and to charge for, a posterior that runs away. Only the
+        # exponential is bounded, here for the sampler's overflow and in the KL for
+        # the same reason.
         if self.training:
-            std = torch.exp(0.5 * logvar)
+            std = torch.exp(0.5 * torch.clamp(logvar, min=LOGVAR_EXP_MIN, max=LOGVAR_EXP_MAX))
             z = mu + std * torch.randn_like(std)
         else:
             z = mu

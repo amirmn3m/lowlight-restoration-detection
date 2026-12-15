@@ -46,6 +46,22 @@ the frame ids of every row in the run before a single test is computed, and
 `scripts/run_stats.py` actually executes, which `tests/test_end_to_end.py` drives through
 `main()` - a refusal nothing runs is not a refusal.
 
+**The VAE's KL weight, and what a VAE row measures.** The KL is summed over the latent
+dimensions and averaged over the batch, which is the textbook formulation. The latent is
+128 x 32 x 32 = 131,072 elements per 256 px crop, so the term is in the hundreds of nats and
+`beta_kl` is 1.5e-4 rather than 1. beta was chosen by a stated criterion rather than tuned: it
+puts the KL at about 10 percent of the loss on the first batch at initialisation, measured as
+0.350 of reconstruction (L1 0.183 + 1-SSIM 0.167) against 252.6 nats of KL, so
+0.10 x 0.350 / 252.6 = 1.4e-4, taken as 1.5e-4. Every run records the share it actually got as
+`train_kl_share` in `history.csv`, and `summary.md` reports it beside the KL itself. The
+log-variance is not clamped; only `exp(logvar)` is bounded, for overflow, so a posterior that
+collapses keeps paying the KL and cannot hide behind a saturated clamp whose gradient is zero.
+Two consequences the paper has to state. The VAE row now measures a genuinely regularised
+latent, which is a different quantity from the earlier per-element-mean version (131,072 times
+smaller before beta was applied), so no VAE number produced before this change can be compared
+with one produced after it. And if the first real epoch's share falls outside 5 to 15 percent,
+beta is re-derived from that run's own numbers by the same rule rather than adjusted by hand.
+
 **Frame size, which is our own convention.** Every frame is downscaled, never cropped and never
 upscaled, so that its long side is at most the working size (640 by default). The size is
 chosen from the split's own dimension distribution by a documented rule: the modal long side,
