@@ -18,6 +18,7 @@ import yaml
 from PIL import Image
 
 from src.config import Config
+from src.paths import resolve_recorded_path
 from src.constants import (
     IMAGE_EXTENSIONS,
     IGNORED_FILENAMES,
@@ -73,6 +74,19 @@ class VerificationError(RuntimeError):
 
 def _check(name: str, ok: bool, detail: str, severity: str = "error") -> Check:
     return Check(name=name, ok=bool(ok), detail=detail, severity=severity)
+
+
+def _addresses(recorded: Path, root: Path) -> bool:
+    """Whether a recorded path names ``root`` after both are resolved.
+
+    Resolved on both sides, so a Windows path written with one case and read back with
+    another, a trailing separator, or a short 8.3 name compares equal to the tree it
+    names.
+    """
+    try:
+        return recorded.resolve() == root.resolve()
+    except OSError:
+        return False
 
 
 def _image_files(directory: Path) -> list[Path]:
@@ -623,6 +637,30 @@ def verify_converted(cfg: Config, logger: logging.Logger) -> list[Check]:
                 f"nc={document.get('nc')} (expected {len(cfg.data.classes)})",
             )
         )
+        # data.yaml addresses the dataset by absolute path, which is right for the machine
+        # that converted it and stale on any other. A tree converted on Windows and restored
+        # on Colab passed every other check here - the names, the counts, the boxes - and then
+        # failed inside Ultralytics with a dataset it could not find, so the address is checked
+        # too. A relative record is resolved against the tree being verified, so one written
+        # that way still passes.
+        recorded = document.get("path")
+        recorded_tree = resolve_recorded_path(recorded, root) if recorded else None
+        addresses_tree = (
+            recorded_tree is not None
+            and recorded_tree.is_absolute()
+            and _addresses(recorded_tree, root)
+        )
+        if addresses_tree:
+            detail = f"data.yaml addresses this tree ({recorded})"
+        elif recorded_tree is not None and not recorded_tree.is_absolute():
+            detail = (
+                f"data.yaml records path={recorded}, an absolute path from another machine, "
+                f"so this tree at {root} is not what it addresses; re-run "
+                "scripts/convert_labels.py here"
+            )
+        else:
+            detail = f"data.yaml records path={recorded}, which is not {root}"
+        checks.append(_check("yolo.data_yaml_path", addresses_tree, detail))
 
     total_boxes = 0
     for split in SPLITS:

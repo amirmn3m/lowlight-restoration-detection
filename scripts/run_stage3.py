@@ -47,6 +47,7 @@ from src.constants import check_coco_names  # noqa: E402
 from src.external import EXTERNAL_FAMILIES, build_external, weights_cache_dir  # noqa: E402
 from src.evaluate import _load_model, build_ground_truth  # noqa: E402
 from src.logging_utils import write_json, write_text  # noqa: E402
+from src.paths import is_inside, record_path  # noqa: E402
 from src.preflight import APPROVED_RECIPE_FINGERPRINT  # noqa: E402
 from src.preprocess import describe as describe_preprocess  # noqa: E402
 from src.runtime import resolve_device, seed_everything  # noqa: E402
@@ -246,7 +247,11 @@ def _row_dir(
     # A published arm's run_dir is the weights cache, which is ~/.cache and dies with the
     # session. Its rows go under outputs/cache/stage3-external instead, so the Drive copy
     # carries them and per_image.json does not point at a path the next session cannot see.
-    if str(run_dir).startswith(str(weights_cache_dir())):
+    # Resolved and compared as paths, not as strings: on Windows one directory has many
+    # spellings (a different case, forward slashes), and a prefix compare answered False
+    # for the weights cache, which put an external arm's chunks in ~/.cache instead of
+    # the run's own outputs/cache where the Drive copy carries them.
+    if is_inside(run_dir, weights_cache_dir()):
         base = args.cache_dir or (
             fallback / "cache" / "stage3-external" / str(arm or run_dir.name)
         )
@@ -535,7 +540,9 @@ def main(argv: list[str] | None = None) -> int:
                     "frames_kept_at_size": int(len(records))
                     - int(counts.get("frames_downscaled", 0)),
                     "largest_source_area_px": int(counts.get("largest_source_area_px", 0)),
-                    "cache": str(baseline_cache_dir(cfg, spec, preprocess)),
+                    "cache": record_path(
+                        baseline_cache_dir(cfg, spec, preprocess), cfg.project_root
+                    ),
                     "map50": float(result.map50),
                     "map50_ci": [float(result.map50_low), float(result.map50_high)],
                     "map50_95": float(result.map50_95),
@@ -704,7 +711,7 @@ def main(argv: list[str] | None = None) -> int:
                 "family": row.get("family"),
                 "seed": row.get("seed"),
                 "images": int(row.get("images", 0)),
-                "cache": str(cache),
+                "cache": record_path(cache, cfg.project_root),
                 "kind": "restoration",
             }
         )

@@ -67,6 +67,7 @@ from src.evaluate_restoration import (
 )
 from src.logging_utils import read_json_or_none, write_json, write_json_atomic
 from src.metrics import COCO_IOU_THRESHOLDS, ImageRecord
+from src.paths import record_path
 from src.preprocess import describe as describe_preprocess
 from src.models import build_restorer, count_parameters
 from src.runtime import resolve_device
@@ -1176,7 +1177,9 @@ def measure_row(
         "checkpoint_epoch": restoration.epoch,
         "reported_weights": restoration.weights,
         "generator_parameters": restoration.parameters,
-        "restoration_run": str(restoration.run_dir),
+        # Recorded relative to the project root: a Stage 3 row measured on a laptop and
+        # read by a session on Colab has to name the run the way the reader can find it.
+        "restoration_run": record_path(restoration.run_dir, cfg.project_root),
         "published": bool(getattr(restoration, "published", False)),
         "licence": str(getattr(restoration, "licence", "")),
         "images": result.images,
