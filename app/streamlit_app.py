@@ -156,6 +156,20 @@ def page_browser(cfg: Config) -> None:
         st.dataframe(table.style.format("{:.3f}"), width="stretch")
 
 
+def is_baseline_results(run_dir: Path) -> bool:
+    """Whether a run directory holds a Stage 1 baseline table.
+
+    Stage 3 writes its detection rows as ``results.csv`` too, with ``ap50`` columns, so
+    the file name alone would offer a detection table to a picker that charts ``map50``
+    and stop the page on a KeyError.
+    """
+    try:
+        columns = pd.read_csv(run_dir / "results.csv", nrows=0).columns
+    except (OSError, pd.errors.ParserError):
+        return False
+    return {"map50", "map50_95"} <= set(columns)
+
+
 def find_runs(cfg: Config, marker: str) -> list[Path]:
     """Run directories that contain ``marker``, newest first."""
     runs_root = cfg.outputs.runs_root
@@ -203,7 +217,7 @@ def page_stats(cfg: Config) -> None:
             for figure in figures:
                 st.image(str(figure), caption=figure.name, use_container_width=True)
 
-    baseline_runs = find_runs(cfg, "results.csv")
+    baseline_runs = [run for run in find_runs(cfg, "results.csv") if is_baseline_results(run)]
     st.subheader("Baseline results")
     if not baseline_runs:
         st.info("No baseline results yet. Run:\n\n```\npython scripts/run_baseline.py\n```")
