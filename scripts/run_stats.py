@@ -543,6 +543,17 @@ def markdown_report(
         f"{confidence:.0%}."
     )
     lines.append("")
+    if (geometry or {}).get("subset"):
+        # The Stage 3 table says this in its own notes, but this report is the one with the
+        # verdicts, and it is read on its own. A two-frame smoke comparison that reaches here
+        # otherwise looks exactly like a result.
+        lines.append(
+            "**These rows are a subset run.** At least one row was measured on the first images "
+            "of the split rather than all of it, so every number below describes those images "
+            "and is a smoke test, not a result. Check the images column of the table this report "
+            "was built from against the split size."
+        )
+        lines.append("")
     lines.append(
         "**The headline is the seed-level comparison, and its unit is the training run.** Each "
         "row marked `headline` compares a family with a baseline at one point per seed: the mean "
@@ -985,6 +996,11 @@ def main(argv: list[str] | None = None) -> int:
     entries: list[dict[str, Any]] = list(index.get("rows") or [])
     rows = load_rows(run_dir)
     baseline_rows = load_baseline_rows(run_dir)
+    # Whether the run behind these rows measured a prefix of the split. stage3.json carries it
+    # at the top level; the results.csv frame the geometry guard reads does not.
+    subset_run = bool(
+        (read_json_or_none(Path(run_dir) / "stage3.json") or {}).get("subset")
+    )
     row_records = load_row_records(run_dir)
     for entry in entries:
         key = (str(entry["detector"]), str(entry["preprocessing"]))
@@ -1024,6 +1040,10 @@ def main(argv: list[str] | None = None) -> int:
             "network_input_imgsz": int(
                 max((int(row.get("network_input_imgsz") or 0) for row in measured), default=0)
             ),
+            # Whether any row was measured on a prefix of the split. The Stage 3 table says so
+            # in its notes; this report has to say it too, or a smoke comparison reads as a
+            # result in the one document that carries verdicts.
+            "subset": subset_run,
             # The frames the rows actually measured, so the report cannot quote a split size
             # the rows do not have (it said 2,563 after the exclusion list made it 2,557).
             "frames": int(max((int(row.get("images") or 0) for row in measured), default=0)),
