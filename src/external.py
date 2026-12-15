@@ -98,6 +98,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from src.logging_utils import replace_file
 from src.models.unet import RestorerOutput
 from src.vendor.zero_dce_model import enhance_net_nopool
 
@@ -379,7 +380,7 @@ def fetch_weights(
             f"{spec.filename} has sha256 {digest}, expected {spec.sha256}. The file "
             "at that URL is not the one this project measured; nothing was cached."
         )
-    os.replace(partial, target)
+    replace_file(partial, target)
     return target
 
 

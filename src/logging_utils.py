@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import shutil
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -28,6 +29,7 @@ __all__ = [
     "copy_config_into_run",
     "create_run_dir",
     "get_logger",
+    "replace_file",
     "write_csv_table",
     "write_json",
     "write_text",
@@ -138,6 +140,29 @@ def copy_config_into_run(config: Any, run_dir: Path) -> Path:
     return merged_path
 
 
+def replace_file(source: Path, target: Path, *, attempts: int = 20, delay: float = 0.05) -> Path:
+    """Move ``source`` over ``target``, retrying for a moment when the system refuses.
+
+    ``os.replace`` is atomic on both platforms, but on Windows it raises ``PermissionError``
+    while any other process holds the destination open: Windows Defender scanning a checkpoint
+    the run just wrote, the Streamlit browser reading ``history.csv``, an editor with
+    ``results.json`` open, a Drive or OneDrive client syncing the folder. That refusal clears in
+    milliseconds, and without a retry it ends a run that is hours in for a reason that has
+    nothing to do with the run. A refusal that outlasts the retries is raised, with the file
+    named, rather than swallowed.
+    """
+    source, target = Path(source), Path(target)
+    for attempt in range(1, attempts + 1):
+        try:
+            os.replace(source, target)
+            return target
+        except PermissionError:
+            if attempt == attempts:
+                raise
+            time.sleep(delay)
+    return target
+
+
 def write_json(path: Path, payload: Any) -> Path:
     """Write ``payload`` as UTF-8 JSON with a trailing newline."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,7 +188,7 @@ def write_json_atomic(path: Path, payload: Any) -> Path:
         json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n",
         encoding="utf-8",
     )
-    os.replace(part, path)
+    replace_file(part, path)
     return path
 
 
@@ -237,7 +262,7 @@ def write_text_atomic(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(path.suffix + ".part")
     part.write_text(text, encoding="utf-8")
-    os.replace(part, path)
+    replace_file(part, path)
     return path
 
 
