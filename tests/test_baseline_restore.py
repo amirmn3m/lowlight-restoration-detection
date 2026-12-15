@@ -20,7 +20,7 @@ def _chunk(directory: Path) -> None:
 def test_a_stage3_cache_is_found_but_never_restored(tmp_path: Path) -> None:
     drive, cache, said = tmp_path / "drive", tmp_path / "cache", []
     for name in ("yolo26s__last", "yolo11s__last"):
-        _chunk(drive / "lowlight-results" / "20261213-133452_stage2-ae" / "stage3" / name)
+        _chunk(drive / "results" / "20261213-133452_stage2-ae" / "stage3" / name)
     assert restore_baseline_rows(drive, cache, said.append) == "absent"
     assert not cache.exists() or not any(cache.iterdir())
     assert sum("found but not a baseline row" in line for line in said) == 2
@@ -29,8 +29,8 @@ def test_a_stage3_cache_is_found_but_never_restored(tmp_path: Path) -> None:
 def test_the_six_real_rows_are_restored(tmp_path: Path) -> None:
     drive, cache = tmp_path / "drive", tmp_path / "cache"
     for name in BASELINE_ROWS:
-        _chunk(drive / "lowlight-results" / "cache" / BASELINE_FOLDER / name)
-    _chunk(drive / "lowlight-results" / "x" / "stage3" / "yolo26s__last")
+        _chunk(drive / "results" / "cache" / BASELINE_FOLDER / name)
+    _chunk(drive / "results" / "x" / "stage3" / "yolo26s__last")
     said: list[str] = []
     assert restore_baseline_rows(drive, cache, said.append) == "restored"
     assert sorted(p.name for p in cache.iterdir()) == sorted(BASELINE_ROWS)
@@ -80,7 +80,7 @@ def test_the_restore_carries_the_key_the_cache_is_judged_by(tmp_path: Path) -> N
     """
     drive, cache = tmp_path / "drive", tmp_path / "cache"
     for name in BASELINE_ROWS:
-        _row_with_frames(drive / "lowlight-results" / "cache" / BASELINE_FOLDER / name, 2, "{}")
+        _row_with_frames(drive / "results" / "cache" / BASELINE_FOLDER / name, 2, "{}")
     assert restore_baseline_rows(drive, cache, lambda _line: None) == "restored"
     assert all((cache / name / "fingerprint.json").is_file() for name in BASELINE_ROWS)
 

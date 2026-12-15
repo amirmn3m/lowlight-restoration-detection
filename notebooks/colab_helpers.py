@@ -13,6 +13,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -32,10 +33,9 @@ __all__ = [
     "REPO_URL",
     "assert_loaded_from_project",
     "invalidate_project_modules",
-    "CANONICAL_MARKER",
     "classify_runs",
-    "find_results_folder",
-    "mark_results_folder",
+    "MY_DRIVE",
+    "RESULTS_DIR_ENV",
     "mirror_cache_tree",
     "newest_resumable",
     "install_opencv_headless",
@@ -698,70 +698,86 @@ def find_data_cache(root: Path = DRIVE_ROOT, max_depth: int = 3) -> Path | None:
     return candidates[0] if candidates else None
 
 
-#: Written into the results folder the notebook copies to, so the next session can
-#: tell that folder apart from a second one with the same name and from a backup.
-CANONICAL_MARKER = ".lowlight-results-canonical"
+#: The one setting that names the Drive results folder: the folder inside the user's own My
+#: Drive that holds this project's run directories, its figures and its Stage 1 baseline
+#: cache. It is a path relative to My Drive - never a folder id - and it has no default.
+RESULTS_DIR_ENV = "LOWLIGHT_RESULTS_DIR"
+
+#: The shape of a Drive folder id: 33 characters, starting with "1". A path is never one, so a
+#: value that matches is a pasted id rather than a folder name, and is named as that mistake.
+_DRIVE_ID = re.compile(r"^1[A-Za-z0-9_-]{32}$")
+
+#: Where Colab mounts My Drive: the account whose own Drive holds the results.
+MY_DRIVE = Path("/content/drive/MyDrive")
 
 
-def find_results_folder(root: Path = DRIVE_ROOT, max_depth: int = 3) -> Path | None:
-    """The newest Drive folder that holds run directories, whatever it is called.
+def results_folder(
+    drive: Path | str | None = None, name: str | None = None, *, create: bool = False
+) -> Path:
+    """The Drive folder this session reads and writes, from the one setting that names it.
 
-    The results folder is recognised by its contents (``*_stage2-*``, ``*_baseline*``
-    or ``*_stage3*`` run directories) so a renamed or moved copy is still found. A
-    folder called ``lowlight-results`` wins over other candidates of the same age,
-    because that is the name the notebook writes to.
+    The notebook's configuration cell (section 2) puts the folder's path in
+    ``LOWLIGHT_RESULTS_DIR``; a script that is not in a notebook passes ``name``. There is no
+    default and nothing is searched for. A session that guesses which folder holds the results
+    can land in one somebody else owns and shared with the account, and then reuse a baseline
+    cache that was measured on a different split - which is a wrong number in a table, not a
+    missing file. So an unset setting stops the cell that needs it and names the cell to edit.
 
     Args:
-        root: The Drive mount point.
-        max_depth: How many folders below the mount to search.
+        drive: ``My Drive``; defaults to ``/content/drive/MyDrive``.
+        name: The folder's path relative to ``My Drive``. Read from the environment when
+            omitted.
+        create: Make the folder, and any missing parent, when it is not there. Refused when
+            ``My Drive`` itself is not mounted: a plain folder made at that path would take the
+            results and lose them with the session.
 
     Returns:
-        The folder to use, or None when the Drive holds no results yet.
+        The absolute path of the folder. Nothing is created unless ``create`` is true.
+
+    Raises:
+        RuntimeError: the setting is empty, or names an absolute path, a Drive folder id, a
+            path that leaves ``My Drive``, or a path that is an existing file.
     """
-    candidates: list[Path] = []
-    for here, files in _walk_drive(root, max_depth):
-        if here.name == "lowlight-results":
-            candidates.append(here)
-            continue
-        try:
-            children = [path.name for path in here.iterdir() if path.is_dir()]
-        except OSError:
-            continue
-        if any(
-            "_stage2-" in name or "_stage3" in name or name.endswith("_baseline")
-            for name in children
-        ):
-            candidates.append(here)
-    if not candidates:
-        return None
-    # The canonical folder wins on identity, not on age or name: a marked folder is
-    # the one this notebook wrote last, and a second folder with the same name or a
-    # "-backup" copy beside it is not. Without the marker the name and then the mtime
-    # decide, and every duplicate is printed so the disagreement is visible rather
-    # than discovered from two different numbers later.
-    def rank(path: Path) -> tuple[int, int, float]:
-        return (
-            int((path / CANONICAL_MARKER).is_file()),
-            int(path.name == "lowlight-results"),
-            path.stat().st_mtime,
+    drive = Path(drive) if drive is not None else MY_DRIVE
+    chosen = (name if name is not None else os.environ.get(RESULTS_DIR_ENV) or "").strip()
+    if not chosen:
+        raise RuntimeError(
+            "the Drive results folder is not set, and this notebook will not guess one. Set it in "
+            'the configuration cell in section 2 - DRIVE_RESULTS_DIR = "thesis-results", the name '
+            "of a folder in your own My Drive - then run that cell and this one again. It is a "
+            "path relative to My Drive, never a folder id, and there is no default: a guessed "
+            "folder can be one somebody else shared with the account, and its baseline cache may "
+            "have been measured on a different split."
         )
-
-    candidates.sort(key=rank, reverse=True)
-    chosen = candidates[0]
-    for other in candidates[1:]:
-        print(f"not the results folder: {other} (canonical is {chosen})")
-    return chosen
-
-
-def mark_results_folder(folder: Path) -> Path:
-    """Record ``folder`` as the canonical results folder for later sessions."""
-    folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / CANONICAL_MARKER).write_text(
-        "The folder this notebook copies results to. Written by the copy cell; the "
-        "restore and copy cells both prefer the folder carrying this file.\n",
-        encoding="utf-8",
-    )
+    if _DRIVE_ID.match(chosen):
+        raise RuntimeError(
+            f"the Drive results folder is set to a folder id ({chosen[:6]}...), which is not a "
+            "path. Set it to the folder's own name in your own My Drive, for example "
+            '"thesis-results".'
+        )
+    relative = Path(chosen)
+    if relative.is_absolute():
+        raise RuntimeError(
+            f"the Drive results folder is set to {chosen}, which is an absolute path. Give the "
+            'path relative to My Drive, for example "thesis-results".'
+        )
+    if ".." in relative.parts:
+        raise RuntimeError(
+            f"the Drive results folder is set to {chosen}, which leaves My Drive. Give a path "
+            'inside My Drive, for example "thesis-results".'
+        )
+    folder = drive / relative
+    if folder.exists() and not folder.is_dir():
+        raise RuntimeError(
+            f"the Drive results folder is set to {chosen}, and {folder} is a file, not a folder."
+        )
+    if create:
+        if not drive.is_dir():
+            raise RuntimeError(
+                f"{drive} is not mounted, so anything written there would vanish with the session. "
+                "Run the mount cell (section 2) first."
+            )
+        folder.mkdir(parents=True, exist_ok=True)
     return folder
 
 
@@ -802,7 +818,9 @@ def mirror_cache_tree(source: Path, target: Path, log: Callable[[str], None] = p
     return removed
 
 
-def copy_results_to_drive(project: Path | None = None, drive: Path | None = None) -> Path:
+def copy_results_to_drive(
+    project: Path | None = None, drive: Path | None = None, results: str | None = None
+) -> Path:
     """Copy the session's run outputs to the Drive, and say where they went.
 
     Called after every stage, not only at the end: a crash in Stage 3 or Stage 4 used to take
@@ -813,23 +831,19 @@ def copy_results_to_drive(project: Path | None = None, drive: Path | None = None
     Args:
         project: The checkout; defaults to :func:`project_ready`.
         drive: ``My Drive``; defaults to ``/content/drive/MyDrive``.
+        results: The folder's path relative to ``My Drive``. Read from
+            ``LOWLIGHT_RESULTS_DIR`` when omitted, and the cell stops when neither is set.
 
     Returns:
         The results folder the copy went into.
     """
-    from colab_helpers import find_results_folder, mark_results_folder  # noqa: PLC0415
-
     project = Path(project) if project is not None else project_ready()
-    drive = Path(drive) if drive is not None else Path("/content/drive/MyDrive")
     source = project / "outputs" / "runs"
-    if not drive.is_dir():
-        raise RuntimeError(
-            f"{drive} is not mounted, so anything written there would vanish with the session. "
-            "Run the mount cell (section 1) first."
-        )
     if not source.is_dir():
         raise RuntimeError(f"{source} does not exist, so there is nothing to copy")
-    target = mark_results_folder(find_results_folder() or (drive / "lowlight-results"))
+    # Refuses an unset setting and an unmounted Drive itself, so a session that cannot reach the
+    # Drive stops here rather than writing into a plain folder that vanishes with the runtime.
+    target = results_folder(drive, results, create=True)
     shutil.copytree(source, target, dirs_exist_ok=True)
     # The baseline per-image records live in outputs/cache, outside outputs/runs, which is why
     # the first dry run of this notebook found none of them on the Drive. Copy them too.

@@ -1277,7 +1277,7 @@ def test_a_stage2_run_is_restored_from_the_drive_tree_only_when_it_has_a_checkpo
     """A session that dies after training must not retrain from epoch 0."""
     from src.baseline_restore import restore_stage2_runs
 
-    drive = tmp_path / "drive" / "lowlight-results"
+    drive = tmp_path / "drive" / "results"
     trained = drive / "20261214-010000_stage2-ae"
     trained.mkdir(parents=True)
     (trained / "config.yaml").write_text("stage: stage2\n")
@@ -1311,7 +1311,7 @@ def test_a_stage2_run_of_another_recipe_is_not_restored_from_the_drive(tmp_path)
 
     from src.baseline_restore import restore_stage2_runs
 
-    drive = tmp_path / "drive" / "lowlight-results"
+    drive = tmp_path / "drive" / "results"
     approved = drive / "20261214-010000_stage2-ae"
     approved.mkdir(parents=True)
     (approved / "config.yaml").write_text("stage: stage2\n")
@@ -1476,7 +1476,7 @@ def test_the_expected_baseline_rows_follow_the_detectors_being_measured(tmp_path
     with pytest.raises(ValueError, match="no baseline rows are defined"):
         baseline_rows_for(["not-a-detector"])
 
-    drive = tmp_path / "drive" / "lowlight-results" / "cache" / "stage3-baseline"
+    drive = tmp_path / "drive" / "results" / "cache" / "stage3-baseline"
     for name in baseline_rows_for(["yolo26s"]):
         row = drive / name
         row.mkdir(parents=True)
