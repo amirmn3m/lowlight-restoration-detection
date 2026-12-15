@@ -71,6 +71,7 @@ from src.metrics import (  # noqa: E402
     bootstrap_interval,
     confidence_curves,
     confusion_matrix,
+    dataset_map,
     precision_recall_at_best_f1,
     match_predictions,
     score_dataset,
@@ -621,6 +622,22 @@ def _predict_records(
     return records, speed
 
 
+def _row_means(samples: np.ndarray, columns: Sequence[int]) -> np.ndarray:
+    """Mean of each bootstrap row over ``columns``, skipping values that are not finite.
+
+    A resample can draw an image set in which a class has no object at all. That class has
+    no AP in that draw, so it is left out of that row's mean instead of being scored zero.
+    """
+    rows = samples.shape[0]
+    if not columns:
+        return np.full(rows, np.nan)
+    block = samples[:, list(columns)]
+    finite = np.isfinite(block)
+    counts = finite.sum(axis=1)
+    totals = np.where(finite, block, 0.0).sum(axis=1)
+    return np.where(counts > 0, totals / np.maximum(counts, 1), np.nan)
+
+
 def _bootstrap(
     match: MatchResult,
     cfg: Config,
@@ -949,6 +966,11 @@ def score_records(
         brightness_bins=cfg.evaluation.brightness_bins,
     )
     point = score_dataset(match)
+    # The two numbers a table quotes, over the classes with ground truth. A class nobody
+    # annotated has no AP, and averaging its zero in reported a different quantity from the
+    # mAP COCO and Ultralytics report (and from the one the cross-check compares against).
+    map50 = dataset_map(point, match, 0)
+    map50_95 = dataset_map(point, match, 1)
     samples = _bootstrap(match, cfg, logger)
     confidence = float(cfg.evaluation.bootstrap_confidence)
 
@@ -982,10 +1004,14 @@ def score_records(
             )
         )
 
-    # One mAP per resample: the mean over classes inside each iteration, so the
-    # interval describes the headline number itself rather than a class average.
-    mean_ap50 = samples["ap50"].mean(axis=1)
-    mean_ap50_95 = samples["ap50_95"].mean(axis=1)
+    # One mAP per resample: the mean over the classes with ground truth inside each
+    # iteration, so the interval describes the headline number itself rather than a class
+    # average, and a resample that emptied a rare class drops it instead of scoring it zero.
+    present = [
+        position for position, cls in enumerate(match.classes) if match.n_ground_truth[cls] > 0
+    ]
+    mean_ap50 = _row_means(samples["ap50"], present)
+    mean_ap50_95 = _row_means(samples["ap50_95"], present)
     map50_low, map50_high = bootstrap_interval(mean_ap50, confidence)
     map95_low, map95_high = bootstrap_interval(mean_ap50_95, confidence)
 
@@ -1035,10 +1061,10 @@ def score_records(
         "%s on %s: mAP@0.5 %.4f [%.4f, %.4f], mAP@0.5:0.95 %.4f [%.4f, %.4f], %.1f ms/image",
         spec.name,
         label,
-        float(np.mean([entry.ap50 for entry in classes])),
+        map50,
         map50_low,
         map50_high,
-        float(np.mean([entry.ap50_95 for entry in classes])),
+        map50_95,
         map95_low,
         map95_high,
         speed.get("inference", float("nan")),
@@ -1053,8 +1079,8 @@ def score_records(
         gflops=gflops,
         images=len(records),
         instances=gt.instances,
-        map50=float(np.mean([entry.ap50 for entry in classes])),
-        map50_95=float(np.mean([entry.ap50_95 for entry in classes])),
+        map50=map50,
+        map50_95=map50_95,
         map50_low=map50_low,
         map50_high=map50_high,
         map50_95_low=map95_low,
@@ -1135,6 +1161,18 @@ def _plot_per_class(results: Sequence[VariantResult], out_path: Path) -> Path:
     return save_figure(figure, out_path)
 
 
+def _interval_cell(value: float, low: float, high: float) -> str:
+    """One per-class table cell: the value with its interval, or ``n/a`` if unmeasured.
+
+    A class the ground truth does not annotate has no AP. Printing 0.000 for it read as a
+    class the detector scored zero on, which is a claim about the detector that the data
+    does not support.
+    """
+    if not np.isfinite(value):
+        return "n/a (no ground truth)"
+    return f"{value:.3f} [{low:.3f}, {high:.3f}]"
+
+
 def _markdown_summary(
     results: Sequence[VariantResult],
     cfg: Config,
@@ -1148,7 +1186,8 @@ def _markdown_summary(
         "",
         (
             f"Protocol A (frozen detector), ExDark `{cfg.baseline.split}` split, "
-            f"{sum(gt_instances.values())} annotated objects over 12 classes, "
+            f"{sum(gt_instances.values())} annotated objects over "
+            f"{sum(1 for value in gt_instances.values() if value)} classes, "
             f"imgsz {cfg.baseline.imgsz}, conf {cfg.baseline.conf}, NMS IoU {cfg.baseline.iou}."
         ),
         "",
@@ -1185,8 +1224,8 @@ def _markdown_summary(
                 f"| {entry.exdark_class} | {entry.instances} | "
                 f"{entry.precision:.3f} [{entry.precision_low:.3f}, {entry.precision_high:.3f}] | "
                 f"{entry.recall:.3f} [{entry.recall_low:.3f}, {entry.recall_high:.3f}] | "
-                f"{entry.ap50:.3f} [{entry.ap50_low:.3f}, {entry.ap50_high:.3f}] | "
-                f"{entry.ap50_95:.3f} [{entry.ap50_95_low:.3f}, {entry.ap50_95_high:.3f}] |"
+                f"{_interval_cell(entry.ap50, entry.ap50_low, entry.ap50_high)} | "
+                f"{_interval_cell(entry.ap50_95, entry.ap50_95_low, entry.ap50_95_high)} |"
             )
         lines.append("")
 

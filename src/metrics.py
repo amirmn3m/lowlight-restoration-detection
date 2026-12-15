@@ -24,7 +24,7 @@ well does it do on objects like these".
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 
@@ -34,6 +34,7 @@ __all__ = [
     "MatchResult",
     "average_precision",
     "bootstrap_interval",
+    "dataset_map",
     "iou_matrix",
     "match_predictions",
     "precision_recall_at_best_f1",
@@ -121,8 +122,17 @@ def iou_matrix(boxes_a: np.ndarray, boxes_b: np.ndarray) -> np.ndarray:
 
 
 def _ap_from_counts(tp_cum: np.ndarray, fp_cum: np.ndarray, n_ground_truth: float) -> float:
-    """101-point interpolated AP from cumulative true- and false-positive counts."""
-    if n_ground_truth <= 0 or len(tp_cum) == 0:
+    """101-point interpolated AP from cumulative true- and false-positive counts.
+
+    A class with no ground truth has no AP: recall is undefined with no object to recall,
+    and COCO leaves such a category out of its mean instead of scoring it. Returning 0.0
+    here made a class nobody annotated count as a class the detector failed, so a run over a
+    subset of the label space reported its mAP divided by the size of the whole label space,
+    and a bootstrap resample that emptied a rare class pulled that iteration's mAP down.
+    """
+    if n_ground_truth <= 0:
+        return float("nan")
+    if len(tp_cum) == 0:
         return 0.0
     recall = tp_cum / float(n_ground_truth)
     precision = tp_cum / np.maximum(tp_cum + fp_cum, np.finfo(np.float64).eps)
@@ -150,7 +160,10 @@ def average_precision(
         presorted: Set when ``scores`` is already in descending order, which
             :func:`match_predictions` guarantees. Saves the sort in the bootstrap.
     """
-    if n_ground_truth <= 0 or len(scores) == 0:
+    if n_ground_truth <= 0:
+        # No annotated object of this class, so there is no AP to report. See _ap_from_counts.
+        return float("nan")
+    if len(scores) == 0:
         return 0.0
     tp = np.asarray(is_true_positive, dtype=np.float64)
     if not presorted:
@@ -416,6 +429,37 @@ def score_dataset(
             )
         scores[cls] = (float(aps[index_50]), float(aps.mean()))
     return scores
+
+
+def dataset_map(
+    scores: Mapping[int, tuple[float, float]],
+    match: MatchResult,
+    index: int = 0,
+) -> float:
+    """mAP over the classes the ground truth actually annotates.
+
+    COCO and Ultralytics average a mean AP over the categories that have ground truth in
+    the evaluated set; a category nobody annotated is left out rather than scored as zero.
+    This is the one place that decides the class set, so a point estimate, a bootstrap
+    interval and a dataset-level difference cannot disagree about which classes they
+    averaged - which is how a subset run came to report its mAP divided by twelve while the
+    cross-check against Ultralytics, which averages over the classes it scored, reported a
+    number twelve times larger.
+
+    Args:
+        scores: Output of :func:`score_dataset`.
+        match: The match those scores were computed from.
+        index: ``0`` for AP@0.5, ``1`` for AP@0.5:0.95.
+
+    Returns:
+        The mean over the classes with ground truth, or ``nan`` when the ground truth
+        annotates nothing in this label space.
+    """
+    present = [cls for cls in match.classes if match.n_ground_truth[cls] > 0]
+    if not present:
+        return float("nan")
+    finite = [float(scores[cls][index]) for cls in present if np.isfinite(scores[cls][index])]
+    return float(np.mean(finite)) if finite else float("nan")
 
 
 def bootstrap_interval(values: Sequence[float] | np.ndarray, confidence: float = 0.95) -> tuple[float, float]:
