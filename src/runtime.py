@@ -107,8 +107,26 @@ def gpu_metadata() -> dict[str, Any]:
     }
 
 
+#: The distributions that all install a ``cv2`` package. Exactly one of them is present in a
+#: working environment, and which one decides whether ``cv2.quality`` exists, so the record has
+#: to name it rather than guess at one of the four names.
+OPENCV_DISTRIBUTIONS = (
+    "opencv-contrib-python-headless",
+    "opencv-contrib-python",
+    "opencv-python-headless",
+    "opencv-python",
+)
+
+
 def package_versions() -> dict[str, str]:
-    """Return the versions of the packages that can change a number."""
+    """Return the versions of the packages that can change a number.
+
+    OpenCV is recorded under ``opencv`` as ``"<version> (<distribution>)"``. The record used to
+    name ``opencv-python`` only, so every Colab and Kaggle run - which install
+    ``opencv-contrib-python-headless``, the build that carries ``cv2.quality`` - wrote "not
+    installed" into its own metadata while the quality axis was measured with it. A record that
+    is wrong about the environment is worse than no record, because it reads as a fact.
+    """
     from importlib import metadata
 
     wanted = (
@@ -116,7 +134,6 @@ def package_versions() -> dict[str, str]:
         "torchvision",
         "ultralytics",
         "numpy",
-        "opencv-python",
         "pillow",
         "pandas",
         "matplotlib",
@@ -130,6 +147,13 @@ def package_versions() -> dict[str, str]:
             versions[name] = metadata.version(name)
         except metadata.PackageNotFoundError:
             versions[name] = "not installed"
+    versions["opencv"] = "not installed"
+    for name in OPENCV_DISTRIBUTIONS:
+        try:
+            versions["opencv"] = f"{metadata.version(name)} ({name})"
+            break
+        except metadata.PackageNotFoundError:
+            continue
     return versions
 
 
