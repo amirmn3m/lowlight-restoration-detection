@@ -16,6 +16,7 @@ miniature.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -27,6 +28,7 @@ from src.crosscheck import (
     score_with_ultralytics,
     ultralytics_per_class,
 )
+from src.logging_utils import get_logger
 from src.metrics import COCO_IOU_THRESHOLDS, ImageRecord, average_precision, match_predictions, score_dataset
 
 
@@ -313,3 +315,163 @@ def test_a_class_scored_on_one_side_only_is_named_rather_than_compared(monkeypat
     assert check["classes_compared"] == [0]
     assert check["classes_one_sided"] == [1]
     assert check["within_tolerance"] is True
+
+
+# --------------------------------------------------------------------------------------
+# The end-to-end half of the cross-check: the comparison of this run's mAP with a full
+# ``model.val`` over the labels on disk. Nothing reached it before - the tests drove the
+# metric half and stage3's nan refusal - so the two gates that decide whether a baseline
+# row is written at all had no test.
+# --------------------------------------------------------------------------------------
+
+
+def _validator_result(map50: float, map: float):
+    """The shape ``ultralytics_per_class`` reads out of a completed ``model.val``."""
+    return SimpleNamespace(
+        box=SimpleNamespace(
+            map50=map50,
+            map=map,
+            ap_class_index=np.array([0, 1, 2]),
+            ap50=np.array([map50, map50, map50]),
+            ap=np.array([map, map, map]),
+        )
+    )
+
+
+def _cross_check_arguments(monkeypatch, *, own: float, metric: float, evaluator: float, patched: bool = True):
+    """``_cross_check``'s arguments with the two Ultralytics calls stubbed and nothing else."""
+    import contextlib
+
+    from src import evaluate
+
+    def fake_score(records, classes, thresholds):
+        return {
+            "map50": metric,
+            "map50_95": metric,
+            "classes_scored": [0, 1, 2],
+            "per_class": {coco_id: (metric, metric) for coco_id in (0, 1, 2)},
+        }
+
+    @contextlib.contextmanager
+    def fake_nms():
+        yield patched
+
+    monkeypatch.setattr(evaluate, "score_with_ultralytics", fake_score)
+    monkeypatch.setattr(evaluate, "multi_label_nms", fake_nms)
+
+    calls: list[dict] = []
+
+    class Model:
+        def val(self, **kwargs):
+            calls.append(kwargs)
+            return _validator_result(evaluator, evaluator)
+
+    cfg = SimpleNamespace(
+        evaluation=SimpleNamespace(cross_check_tolerance=0.005),
+        baseline=SimpleNamespace(
+            max_det=300, split="test", imgsz=640, conf=0.001, iou=0.6, batch=8
+        ),
+        num_workers=0,
+    )
+    return {
+        "model": Model(),
+        "cfg": cfg,
+        "data_yaml": Path("/tmp/data.yaml"),
+        "device": "cpu",
+        "logger": get_logger("test-crosscheck"),
+        "run_dir": Path("/tmp/run"),
+        "records": [],
+        "own_per_class": {"people": own},
+        "own_map50": own,
+        "own_map50_95": own,
+        "calls": calls,
+    }
+
+
+def test_the_end_to_end_cross_check_records_which_number_is_which(monkeypatch) -> None:
+    """Three mAPs meet here and the row has to keep them apart.
+
+    The metric half compares the run's detections re-scored by Ultralytics' matcher; the
+    end-to-end half compares a full ``model.val`` over the labels on disk. Each difference
+    is recorded under its own key, and a swap between them would leave a row that looks
+    checked and reports the wrong gap.
+    """
+    from src.evaluate import _cross_check
+
+    arguments = _cross_check_arguments(monkeypatch, own=0.5, metric=0.5005, evaluator=0.501)
+    calls = arguments.pop("calls")
+    row = _cross_check(**arguments)
+
+    assert row["own_map50"] == 0.5
+    assert row["ultralytics_map50"] == 0.501, "the end-to-end number is model.val's, not the metric's"
+    assert row["difference"] == 0.001, "difference is the end-to-end gap"
+    assert row["metric_check"]["difference"] == 0.0005, "the metric gap has its own key"
+    assert row["metric_check"]["map50"] == 0.5005
+    assert row["within_tolerance"] is True
+    assert row["metric_check"]["within_tolerance"] is True
+    # The validator was actually asked to run, with this run's settings and single-label NMS.
+    assert calls and calls[0]["split"] == "test"
+    assert calls[0]["conf"] == 0.001 and calls[0]["max_det"] == 300
+    # The per-class block is read from the validator's own arrays, so it names the classes
+    # whose COCO ids the fake validator reported.
+    assert set(row["ultralytics_per_class"]) == {"people", "bicycle", "car"}
+
+
+def test_a_row_that_disagrees_end_to_end_is_refused_naming_both_numbers(monkeypatch) -> None:
+    """The gate that refuses a baseline row, tested where it is decided.
+
+    The metric half agrees here and the full validator disagrees by 0.4, so only the
+    end-to-end gate can refuse it - which is exactly the case a comparison computed from
+    the wrong variable would wave through. The message has to name both numbers and the
+    limit, because it is what the person running this reads.
+    """
+    from src.evaluate import _cross_check
+
+    arguments = _cross_check_arguments(monkeypatch, own=0.5, metric=0.5, evaluator=0.9)
+    arguments.pop("calls")
+
+    with pytest.raises(RuntimeError) as raised:
+        _cross_check(**arguments)
+
+    message = str(raised.value)
+    assert "0.5000" in message and "0.9000" in message, message
+    assert "0.4000" in message, message
+    assert "0.10" in message, message
+    assert "end-to-end limit" in message
+
+
+def test_a_metric_that_disagrees_is_refused_before_the_validator_runs(monkeypatch) -> None:
+    """The other gate, and it has to fire on its own: the two checks are not one check.
+
+    Same detections, so a metric gap is the metric. This one stops before the expensive
+    validator pass, so the second gate cannot be what caught it.
+    """
+    from src.evaluate import _cross_check
+
+    arguments = _cross_check_arguments(monkeypatch, own=0.5, metric=0.6, evaluator=0.5)
+    calls = arguments.pop("calls")
+
+    with pytest.raises(RuntimeError) as raised:
+        _cross_check(**arguments)
+
+    assert "The metric itself is wrong" in str(raised.value)
+    assert calls == [], "the validator should not run once the metric check has failed"
+
+
+def test_an_unpinned_nms_convention_is_recorded_as_unchecked(monkeypatch) -> None:
+    """Without single-label NMS the end-to-end number is not comparable, and says so.
+
+    ``within_tolerance`` is None rather than False in that case: a row that could not be
+    compared must not read as a row that failed, or as one that passed.
+    """
+    from src.evaluate import _cross_check
+
+    arguments = _cross_check_arguments(
+        monkeypatch, own=0.5, metric=0.5, evaluator=0.9, patched=False
+    )
+    arguments.pop("calls")
+
+    row = _cross_check(**arguments)
+
+    assert row["within_tolerance"] is None
+    assert row["metric_check"]["within_tolerance"] is True
