@@ -16,6 +16,7 @@ from PIL import Image
 from src.data.duplicates import (
     DUPLICATE_THRESHOLD,
     VERIFY_SIMILARITY,
+    candidate_pairs,
     DuplicateGroup,
     dhash,
     find_duplicates,
@@ -197,3 +198,20 @@ def test_a_copy_is_confirmed_on_pixels_not_only_on_its_hash(tmp_path):
     assert len(scan.groups) == 1
     assert scan.crossing and scan.crossing[0].splits == ("train", "val")
     assert str(VERIFY_SIMILARITY) in scan.describe()
+
+
+def test_the_candidate_threshold_nominates_copies_that_hash_more_than_two_bits_apart() -> None:
+    """The measured miss, pinned at the level it lives: nomination, not pixels.
+
+    Three pairs in the real dataset are one photograph at two resolutions, 4 and 5 bits
+    apart, and all three cross a split boundary. With a candidate threshold of 2 the scan
+    never looked at them and reported 7 crossing pairs where the pixels find 10. A
+    synthetic fixture cannot reproduce that gap reliably (this module's own test scene
+    hashes identically through rescaling and re-encoding), so the rule is pinned directly:
+    a pair four bits apart is a candidate.
+    """
+    names = ["2015_00001.png", "2015_00002.png", "2015_00003.png"]
+    values = np.array([0, 0b1111, 0b1111_1111], dtype=np.uint64)
+    pairs = candidate_pairs(names, values, DUPLICATE_THRESHOLD)
+    assert (0, 1) in pairs, "a pair four bits apart is no longer nominated"
+    assert DUPLICATE_THRESHOLD >= 5, "the widest gap between two confirmed copies is five bits"
