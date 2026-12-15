@@ -1747,6 +1747,108 @@ def test_the_frame_hash_changes_when_a_frame_is_rewritten(tmp_path: Path) -> Non
     assert stage3.frames_sha256(gt, cfg, None) != original
 
 
+def test_the_frame_hash_reaches_the_cache_and_a_changed_frame_discards_it(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """The frame hash closed the worst attack of the day; this pins that it is wired in.
+
+    Inverting every test frame while leaving the labels byte-identical was served from the
+    cache until ``frames_sha256`` entered the fingerprint. The test above pins the hash
+    itself, and a hash nobody hands to the fingerprint is worth nothing: this pins that the
+    fingerprint a row builds carries it, and that a frame that changed really does discard
+    the cached chunks instead of merely changing a value in a dictionary.
+    """
+    from PIL import Image
+
+    import src.stage3 as stage3
+
+    _stub_brisque(monkeypatch)
+    recorded: dict[str, dict] = {}
+    real = stage3.cache_fingerprint
+
+    def recording(*args, **kwargs):
+        recorded["row"] = dict(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(stage3, "cache_fingerprint", recording)
+
+    cache = tmp_path / "cache"
+
+    def run(detector) -> None:
+        stage3.measure_row(
+            cfg=stage3_config,
+            gt=ground_truth,
+            detector=detector,
+            detector_spec=stage3_config.baseline.models[0],
+            restoration=_info(),
+            model=_HalvingRestorer(),
+            device="cpu",
+            logger=get_logger("test-stage3"),
+            row_dir=tmp_path / "row",
+            amp=False,
+            cross_check=False,
+            cache_dir=cache,
+            chunk_images=2,
+        )
+
+    first = _PerImageDetector(ground_truth)
+    run(first)
+    expected = stage3.frames_sha256(ground_truth, stage3_config, None)
+    assert expected
+    assert recorded["row"].get("frames") == expected, (
+        "the row's fingerprint is not handed the frame hash, so a re-conversion that keeps the "
+        "labels identical would be served detections made on the old pictures"
+    )
+    assert first.calls > 0
+
+    unchanged = _PerImageDetector(ground_truth)
+    run(unchanged)
+    assert unchanged.calls == 0, "an unchanged tree should come off the cache"
+
+    frame = Path(ground_truth.image_paths[0])
+    Image.fromarray(np.full((48, 64, 3), 200, dtype=np.uint8)).save(frame)
+
+    changed = _PerImageDetector(ground_truth)
+    run(changed)
+    assert changed.calls > 0, (
+        "the cached chunks were served on frames that changed: the frame hash is not reaching "
+        "the cache decision"
+    )
+
+
+def test_the_baseline_fingerprint_is_handed_the_frame_hash(
+    stage3_config: Config, ground_truth, monkeypatch
+) -> None:
+    """The baseline rows have their own fingerprint, and it is the other half of the same fix."""
+    import src.stage3 as stage3
+
+    recorded: dict[str, dict] = {}
+    real = stage3.baseline_fingerprint
+
+    def recording(*args, **kwargs):
+        recorded["baseline"] = dict(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(stage3, "baseline_fingerprint", recording)
+
+    stage3.collect_baseline_records(
+        _PerImageDetector(ground_truth),
+        stage3_config,
+        ground_truth,
+        stage3_config.baseline.models[0],
+        stage3_config.evaluation.preprocessing[0],
+        "cpu",
+        get_logger("test-stage3"),
+        chunk_images=2,
+    )
+    expected = stage3.frames_sha256(ground_truth, stage3_config, None)
+    assert expected
+    assert recorded["baseline"].get("frames") == expected, (
+        "the baseline fingerprint is not handed the frame hash, so a baseline row could be "
+        "reused on frames it never scored"
+    )
+
+
 def test_a_per_image_index_that_will_not_parse_names_the_file_and_the_fix(
     tmp_path: Path,
 ) -> None:
