@@ -120,8 +120,18 @@ def test_the_vae_records_its_kl_per_epoch(stage2_config, tmp_path: Path) -> None
     assert result["kl"]["beta"] == pytest.approx(1e-3)
     assert result["kl"]["epochs_recorded"] == 2
     assert result["kl"]["final"] > 0
+    # The share of the loss the KL is worth, and how much of the posterior sits on
+    # the clamp, travel with the run: they are what says whether this family is a
+    # VAE at all, rather than a question to be answered by reading the loss code.
+    history = json.loads((run_dir / "history.json").read_text(encoding="utf-8"))
+    for row in history:
+        assert 0.0 <= row["train_kl_share"] < 1.0, row["train_kl_share"]
+        assert 0.0 <= row["train_kl_saturated"] <= 1.0, row["train_kl_saturated"]
+    assert result["kl"]["share_final"] is not None
+    assert result["kl"]["saturated_max"] is not None
     summary = (run_dir / "summary.md").read_text(encoding="utf-8")
     assert "KL: beta" in summary
+    assert "of the loss at the last epoch" in summary
 
 
 def test_resuming_continues_instead_of_starting_over(stage2_config, tmp_path: Path) -> None:
@@ -498,3 +508,64 @@ def test_a_capped_validation_says_so_and_an_uncapped_one_reports_the_full_split(
     uncapped_text = "\n".join(uncapped)
     assert "validation covers the whole split: 3 batch(es), 6 frame(s)" in uncapped_text, uncapped_text
     assert "CAPPED" not in uncapped_text, uncapped_text
+
+
+def test_a_non_finite_discriminator_gradient_increments_its_own_counter(
+    stage2_config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A critic whose steps are being thrown away must not be invisible.
+
+    The generator can be training while the discriminator is not, and a GAN with a
+    dead critic is a different result from a GAN with a working one. The two
+    counters are independent on purpose, so this poisons only the discriminator's
+    step and asserts that the generator's counter stays at zero.
+    """
+    from src import train as train_module
+
+    trainer = _Trainer(
+        "gan", 0, stage2_config, get_logger("test"), tmp_path / "skips", epochs=1, limit_batches=1
+    )
+    real_grad_step = train_module._grad_step
+
+    def fake_grad_step(total, optimizer, scaler, module, clip):
+        if module is trainer.discriminator:
+            optimizer.zero_grad(set_to_none=True)
+            return float("inf"), False
+        return real_grad_step(total, optimizer, scaler, module, clip)
+
+    monkeypatch.setattr(train_module, "_grad_step", fake_grad_step)
+    averages = trainer._train_epoch()
+
+    assert averages["discriminator_skipped"] == 1.0
+    assert averages["skipped"] == 0.0
+    assert trainer.discriminator_skipped_steps == 1
+    assert trainer.skipped_steps == 0
+
+
+def test_every_family_trains_on_the_same_crops_and_a_new_view_each_epoch(
+    stage2_config, tmp_path: Path
+) -> None:
+    """The guarantee the comparison rests on, checked through the real loaders.
+
+    All three families must see the same crop of the same frame in the same epoch,
+    or the families are being compared on different data. And the crop must change
+    between epochs, or a 100-epoch run is 100 passes over one fixed augmented set.
+    """
+    trainers = {
+        family: _Trainer(family, 0, stage2_config, get_logger("test"), tmp_path / family)
+        for family in ("ae", "vae", "gan")
+    }
+
+    def first_batch(trainer, epoch: int) -> torch.Tensor:
+        trainer.train_loader.dataset.set_epoch(epoch)
+        return next(iter(trainer.train_loader))["low"]
+
+    epoch_one = {family: first_batch(trainer, 1) for family, trainer in trainers.items()}
+    assert torch.equal(epoch_one["ae"], epoch_one["vae"])
+    assert torch.equal(epoch_one["ae"], epoch_one["gan"])
+
+    epoch_two = {family: first_batch(trainer, 2) for family, trainer in trainers.items()}
+    assert torch.equal(epoch_two["ae"], epoch_two["vae"])
+    assert not torch.equal(epoch_one["ae"], epoch_two["ae"]), (
+        "the second epoch handed the network the same crop as the first"
+    )

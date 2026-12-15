@@ -7,8 +7,9 @@ Design, from the proposal (section 5.3):
 * a spatial attention block after each stage (six in total: three in the encoder,
   three in the decoder);
 * the families differ only in the latent head and therefore in the training
-  objective, so their parameter counts stay within a fraction of a percent of one
-  another and the comparison is about the objective, not about capacity.
+  objective, so their parameter counts stay within about one percent of one another
+  (1.06 percent at the default 32-64-128 widths) and the comparison is about the
+  objective, not about capacity.
 
 What the three families share: everything except the 1x1 convolution that turns
 the bottleneck features into the latent code.
@@ -41,13 +42,28 @@ from torch import nn
 
 from src.models.blocks import ConvBlock, DownBlock, SpatialAttention, UpBlock
 
-__all__ = ["FAMILIES", "RestorerOutput", "UNetRestorer", "count_parameters"]
+__all__ = [
+    "FAMILIES",
+    "LOGVAR_MAX",
+    "LOGVAR_MIN",
+    "RestorerOutput",
+    "UNetRestorer",
+    "count_parameters",
+]
 
 #: The three families compared in the thesis.
 FAMILIES: tuple[str, ...] = ("ae", "vae", "gan")
 
 #: Encoder widths, from the proposal.
 DEFAULT_CHANNELS: tuple[int, ...] = (32, 64, 128)
+
+#: The clamp on the VAE's log-variance. A posterior that has collapsed toward the
+#: lower bound is held there, and the KL term can no longer lower it: the clamp's
+#: gradient is zero below the bound. The bound is named because the training
+#: history reports the share of latent elements sitting on it, which is the number
+#: that says whether the VAE's regulariser is doing anything at all.
+LOGVAR_MIN: float = -30.0
+LOGVAR_MAX: float = 20.0
 
 
 @dataclass
@@ -127,7 +143,15 @@ class UNetRestorer(nn.Module):
         # The only per-family parameter difference: a VAE needs a mean and a
         # log-variance, so its 1x1 head has twice the output channels.
         latent_out = c3 * 2 if family == "vae" else c3
-        self.latent = nn.Conv2d(c3, latent_out, kernel_size=1)
+        # Built inside a forked RNG so that it cannot shift the initialisation of
+        # everything after it. A 1x1 convolution with twice the output channels
+        # consumes twice as many random numbers, so without the fork the VAE's
+        # decoder started from a different draw than the autoencoder's and the
+        # GAN's - a difference between families that has nothing to do with the
+        # objective they are supposed to differ in. With it, every tensor the three
+        # share is initialised identically at the same seed.
+        with torch.random.fork_rng(devices=[]):
+            self.latent = nn.Conv2d(c3, latent_out, kernel_size=1)
 
         # --- decoder: three up stages ---------------------------------------
         self.up3 = UpBlock(c3, c3, c3)
@@ -178,7 +202,7 @@ class UNetRestorer(nn.Module):
 
         statistics = self.latent(features)
         mu, logvar = statistics.chunk(2, dim=1)
-        logvar = torch.clamp(logvar, min=-30.0, max=20.0)
+        logvar = torch.clamp(logvar, min=LOGVAR_MIN, max=LOGVAR_MAX)
         if self.training:
             std = torch.exp(0.5 * logvar)
             z = mu + std * torch.randn_like(std)

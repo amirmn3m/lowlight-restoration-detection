@@ -5,9 +5,19 @@ The families share the backbone and differ only here:
 ======================  =====================================================
 ``ae``                  ``l1 * L1 + ssim * (1 - SSIM)``
 ``vae``                 the same reconstruction, plus ``beta_kl * KL``
-``gan``                 ``l1 * L1 + perceptual * LPIPS-style VGG distance
-                        + adversarial * BCE(D(low, restored), real)``
+``gan``                 the same reconstruction, plus ``perceptual * VGG16``
+                        ``feature distance``, plus
+                        ``adversarial * BCE(D(low, restored), real)``
 ======================  =====================================================
+
+The reconstruction term is the same for all three families, and the GAN's
+objective is **nested inside the autoencoder's**: every family trains with
+``l1 * L1 + ssim * (1 - SSIM)``, and the family then adds its own terms on top.
+That is deliberate - the comparison asks what adding a critic and a perceptual
+term does to the same reconstruction problem - but it has to be said out loud,
+because it means the ``gan`` row is the ``ae`` row plus two terms and not a
+different reconstruction objective. A reader who assumes a pix2pix-style
+``L1 + adversarial`` GAN is reading a different experiment.
 
 Every weight is in ``configs/stage2.yaml`` under ``stage2.restoration.loss``, so
 the recipe is part of the record rather than a constant inside a function.
@@ -37,7 +47,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from src.image_metrics import ssim
-from src.models.unet import FAMILIES, RestorerOutput
+from src.models.unet import FAMILIES, LOGVAR_MIN, RestorerOutput
 
 __all__ = [
     "LossBreakdown",
@@ -303,6 +313,11 @@ class RestorationObjective(nn.Module):
             kl_value = kl_divergence(output.mu, output.logvar)
             total = total + self.weights["kl"] * kl_value
             terms["kl"] = float(kl_value.detach())
+            # The share of latent elements held at the lower clamp. A posterior that
+            # has collapsed onto the bound is a point mass: the KL stops responding
+            # (the clamp's gradient is zero below it) and the family is an
+            # autoencoder with noise, whatever the objective is called.
+            terms["kl_saturated"] = float((output.logvar <= LOGVAR_MIN).float().mean())
 
         if self.family == "gan":
             if self.perceptual is not None:
@@ -316,6 +331,16 @@ class RestorationObjective(nn.Module):
             adversarial_value = adversarial_loss(fake_score, real=True)
             total = total + self.weights["adversarial"] * adversarial_value
             terms["adversarial"] = float(adversarial_value.detach())
+
+        if self.family == "vae":
+            # The share is the number that decides whether this family is a VAE at
+            # all. A weighted KL that is a fraction of a percent of the total means
+            # the regulariser is not training anything, and the run should say so
+            # rather than leave it to be discovered from the loss curve.
+            total_value = float(total.detach())
+            weighted = float(self.weights["kl"] * kl_value.detach())
+            terms["kl_weighted"] = weighted
+            terms["kl_share"] = weighted / total_value if total_value else 0.0
 
         # The total is recorded first: it is the curve the figure draws, and the
         # individual terms explain it.

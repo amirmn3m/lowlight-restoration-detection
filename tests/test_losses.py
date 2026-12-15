@@ -150,3 +150,54 @@ def test_an_unknown_perceptual_layer_is_refused() -> None:
         PerceptualLoss(pretrained=False, layers=("relu9_9",))
     with pytest.raises(ValueError):
         PerceptualLoss(backbone="resnet", pretrained=False)
+
+
+def test_the_gan_objective_keeps_the_reconstruction_term() -> None:
+    """The GAN's objective is the autoencoder's plus two terms, not a replacement.
+
+    This is the composition the module docstring used to get wrong, and it is the
+    one a reader of the paper has to be told about: a ``gan`` row is comparable with
+    an ``ae`` row only because both train on L1 and SSIM, and the GAN adds a critic
+    and a perceptual term on top.
+    """
+    output = _output("gan")
+    objective = RestorationObjective("gan", l1=1.0, ssim=1.0, perceptual=0.0, adversarial=0.1)
+    target = torch.zeros(2, 3, 32, 32)
+    breakdown = objective(output, target, fake_score=torch.zeros(2, 1, 8, 8))
+
+    assert {"l1", "ssim", "adversarial"} <= set(breakdown.terms)
+    expected = (
+        l1_loss(output.restored, target)
+        + ssim_loss(output.restored, target)
+        + 0.1 * breakdown.terms["adversarial"]
+    )
+    assert breakdown.total.item() == pytest.approx(expected.item(), rel=1e-5)
+
+
+def test_the_vae_records_the_kl_share_and_whether_the_posterior_is_clamped() -> None:
+    """The two numbers that say whether the VAE's regulariser is doing anything.
+
+    A weighted KL that is a fraction of a percent of the loss is not training the
+    latent distribution, and a posterior pinned at the lower clamp cannot be pulled
+    back by it. Both are recorded per epoch so the run answers the question itself.
+    """
+    from src.models.unet import LOGVAR_MIN
+
+    objective = RestorationObjective("vae", l1=1.0, ssim=1.0, beta_kl=1e-3)
+    target = torch.zeros(2, 3, 32, 32)
+    output = _output("vae")
+    breakdown = objective(output, target)
+
+    assert breakdown.terms["kl_saturated"] == 0.0
+    assert 0.0 < breakdown.terms["kl_share"] < 0.01
+    assert breakdown.terms["kl_weighted"] == pytest.approx(1e-3 * breakdown.terms["kl"])
+    assert breakdown.terms["kl_share"] == pytest.approx(
+        breakdown.terms["kl_weighted"] / breakdown.terms["loss"]
+    )
+
+    clamped = RestorerOutput(
+        restored=output.restored,
+        mu=output.mu,
+        logvar=torch.full_like(output.logvar, LOGVAR_MIN),
+    )
+    assert objective(clamped, target).terms["kl_saturated"] == 1.0

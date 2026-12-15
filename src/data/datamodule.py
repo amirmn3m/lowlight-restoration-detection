@@ -343,6 +343,11 @@ class LOLPairDataset(Dataset):
         )
         self.seed = seed
         self.requested_stems = None if stems is None else tuple(stems)
+        #: Which epoch's augmentation this dataset hands out. The per-sample RNG is
+        #: keyed on the seed, the sample index and this counter, so the same frame is
+        #: a different crop in every epoch, and every family training the same epoch
+        #: sees the same crop. The trainer sets it at the start of each epoch.
+        self.epoch = 0
 
         low_files = {path.stem: path for path in _list_images(self.low_dir)}
         high_files = {path.stem: path for path in _list_images(self.high_dir)}
@@ -374,13 +379,37 @@ class LOLPairDataset(Dataset):
     def __len__(self) -> int:
         return len(self.stems)
 
+    def set_epoch(self, epoch: int) -> None:
+        """Choose which epoch's augmentation this dataset hands out.
+
+        Args:
+            epoch: The epoch about to be trained, as the trainer counts it.
+
+        The draws are a function of ``(seed, sample index, epoch)``, so changing the
+        epoch changes the crop, the rotation, the scale, the flip and the photometric
+        parameters of every sample, while two runs given the same epoch and seed get
+        identical batches. Without this the augmentation was a constant per sample:
+        epoch 100 trained on the same 440 augmented views as epoch 1.
+        """
+        self.epoch = int(epoch)
+
+    def _rng(self, index: int) -> np.random.Generator:
+        """The per-sample generator, distinct per sample and per epoch.
+
+        The three strides are distinct primes so that no (index, epoch) pair can
+        collide with another one, which an additive mix without them can do.
+        """
+        return np.random.default_rng(
+            self.seed * 1_000_003 + index * 7_919 + self.epoch * 104_729
+        )
+
     def __getitem__(self, index: int) -> dict[str, Any]:
         stem = self.stems[index]
         with Image.open(self._low_files[stem]) as low_image, Image.open(self._high_files[stem]) as high_image:
             low = low_image.convert("RGB")
             high = high_image.convert("RGB")
             if self.crop_size is not None or self.augment:
-                rng = np.random.default_rng(self.seed * 1_000_003 + index)
+                rng = self._rng(index)
                 if self.augment:
                     low, high = _augment_paired(
                         low, high, rng, self.augment_params, crop_size=self.crop_size
@@ -420,16 +449,25 @@ class ExDarkImageDataset(Dataset):
         self.flip_probability = flip_probability
         self.brightness_range = brightness_range
         self.seed = seed
+        #: The same epoch counter as :class:`LOLPairDataset`, so an unpaired run is
+        #: not stuck on one fixed augmentation either.
+        self.epoch = 0
 
     def __len__(self) -> int:
         return len(self.files)
+
+    def set_epoch(self, epoch: int) -> None:
+        """Choose which epoch's augmentation this dataset hands out."""
+        self.epoch = int(epoch)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         path = self.files[index]
         with Image.open(path) as image:
             picture = image.convert("RGB")
             if self.augment:
-                rng = np.random.default_rng(self.seed * 1_000_003 + index)
+                rng = np.random.default_rng(
+                    self.seed * 1_000_003 + index * 7_919 + self.epoch * 104_729
+                )
                 picture, _ = _augment(
                     picture, None, rng, self.flip_probability, self.brightness_range
                 )

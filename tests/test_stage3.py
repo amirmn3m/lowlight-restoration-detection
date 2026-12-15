@@ -240,6 +240,30 @@ def _shared_backbone():
     return model
 
 
+def _wide_context_restorer(radius: int = 16):
+    """A stand-in restorer whose output depends on pixels ``radius`` away.
+
+    The shared U-Net's own receptive field is wide, which is why the real 128 px
+    margin covers it, but on a low-contrast frame an untrained one barely moves its
+    output with context, so a test that needs a *visible* seam cannot use it. This
+    one averages a ``2 * radius + 1`` window: a margin smaller than ``radius`` is
+    provably too small, and the difference does not depend on a random draw.
+    """
+    import torch.nn.functional as F
+    from types import SimpleNamespace
+
+    class _WideContext:
+        def eval(self):
+            return self
+
+        def __call__(self, x):
+            size = 2 * radius + 1
+            window = F.pad(x, (radius, radius, radius, radius), mode="replicate")
+            return SimpleNamespace(restored=F.avg_pool2d(window, size, stride=1))
+
+    return _WideContext()
+
+
 def test_tiled_restoration_equals_a_single_pass_for_a_real_network(monkeypatch) -> None:
     """The real margin, on a frame several times its width: tiling must not change a pixel.
 
@@ -263,14 +287,20 @@ def test_a_margin_too_small_for_the_receptive_field_changes_the_frame(monkeypatc
     """The equality above can fail, and this is the proof: shrink the margin and it does.
 
     Without this the equality test could be passing for a reason that has nothing to do with the
-    margin. At 8 px of context the seams of a 64 px tiling are visible to a network that
-    downsamples three times, so the two images must differ.
+    margin. The restorer here has a 33 px receptive field by construction, so 8 px of context is
+    provably not enough and the two frames must differ.
+
+    It used to use the untrained U-Net, which made the test a lottery: on a low-contrast frame an
+    untrained network's output moved by a single grey level across a seam, so the assertion held or
+    failed on which random draw the network started from - it went red when the shared backbone's
+    initialisation was made identical across the three families, for a reason that had nothing to
+    do with tiling. A stand-in with a known receptive field proves the same thing and cannot drift.
     """
     import src.stage3 as stage3
 
     monkeypatch.setattr(stage3, "TILE_CORE", 64)
     monkeypatch.setattr(stage3, "TILE_MARGIN", 8)
-    model = _shared_backbone()
+    model = _wide_context_restorer(radius=16)
     image = np.random.default_rng(3).integers(0, 90, size=(200, 260, 3), dtype=np.uint8)
     single = RestorerTransform(model, "cpu", amp=False, max_pixels=0)(image)
     tiled = RestorerTransform(model, "cpu", amp=False, max_pixels=1)(image)
@@ -278,6 +308,8 @@ def test_a_margin_too_small_for_the_receptive_field_changes_the_frame(monkeypatc
         "an 8 px margin left no visible seam, so the equality test cannot be detecting a margin "
         "that is too small for the receptive field"
     )
+    # And the difference has to be a seam, not one rounded pixel.
+    assert np.abs(single.astype(int) - tiled.astype(int)).max() >= 2
 
 
 def test_every_row_must_be_scored_on_the_same_frames() -> None:

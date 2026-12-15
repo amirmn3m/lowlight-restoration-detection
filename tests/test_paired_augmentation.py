@@ -19,6 +19,7 @@ from PIL import Image
 
 from src.config import load_config
 from src.data.datamodule import LOLPairDataset, PairedAugment, _augment_paired
+from src.data.synthetic import build_synthetic_lol
 
 ROOT = Path(__file__).resolve().parents[1]
 STRONG = ROOT / "configs" / "stage2_strong.yaml"
@@ -250,3 +251,60 @@ def test_the_strong_recipe_trains_a_step(family: str, tmp_path: Path) -> None:
     assert (tmp_path / family / "last.pt").is_file()
     assert result["augmentation"]["rotate_deg"] > 0
     assert result["dropout"] > 0
+
+
+def test_a_new_epoch_gives_the_same_frame_a_different_view(tmp_path: Path) -> None:
+    """The augmentation is a function of the epoch, not a constant per sample.
+
+    Before this, the per-sample RNG was keyed on the sample index alone, so epoch
+    100 trained on exactly the 440 augmented views epoch 1 had: the "more variety
+    per epoch" the strong recipe was written for did not happen. The three numbers
+    checked here are the whole contract - different epochs differ, the same epoch
+    repeats exactly, and the seed is still what picks the stream.
+    """
+    root = tmp_path / "data" / "raw" / "lol" / "lol_dataset"
+    build_synthetic_lol(root, train_pairs=4, val_pairs=2, size=(96, 64))
+    dataset = LOLPairDataset(
+        root,
+        "our485",
+        image_size=None,
+        augment=True,
+        seed=0,
+        crop_size=64,
+        augment_params=EVERYTHING,
+    )
+
+    def view(epoch: int) -> list[torch.Tensor]:
+        dataset.set_epoch(epoch)
+        return [dataset[index]["low"] for index in range(len(dataset))]
+
+    first = view(1)
+    second = view(2)
+    assert any(not torch.equal(left, right) for left, right in zip(first, second)), (
+        "every sample came back identical in two different epochs: the augmentation "
+        "is still frozen per sample"
+    )
+    again = view(1)
+    assert all(torch.equal(left, right) for left, right in zip(first, again)), (
+        "the same epoch did not reproduce itself"
+    )
+
+
+def test_every_epoch_is_a_fresh_view_not_a_repeat_of_the_first(tmp_path: Path) -> None:
+    """Ten epochs must not be ten copies of one augmented dataset."""
+    root = tmp_path / "data" / "raw" / "lol" / "lol_dataset"
+    build_synthetic_lol(root, train_pairs=3, val_pairs=2, size=(96, 64))
+    dataset = LOLPairDataset(
+        root,
+        "our485",
+        image_size=None,
+        augment=True,
+        seed=0,
+        crop_size=64,
+        augment_params=EVERYTHING,
+    )
+    seen = set()
+    for epoch in range(1, 11):
+        dataset.set_epoch(epoch)
+        seen.add(hash(dataset[0]["low"].numpy().tobytes()))
+    assert len(seen) == 10, f"10 epochs produced {len(seen)} distinct views"

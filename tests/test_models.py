@@ -131,3 +131,36 @@ def test_an_unknown_family_is_refused() -> None:
         build_restorer("diffusion")
     with pytest.raises(ValueError):
         build_restorer("ae", channels=(32, 64))
+
+
+def test_the_three_families_start_from_the_same_shared_weights() -> None:
+    """At one seed, every tensor the three families share must be identical.
+
+    The VAE's latent head has twice the output channels and therefore draws twice
+    as many random numbers. While that head was built on the global RNG, the draw
+    shifted everything constructed after it, so the VAE's decoder started from
+    different weights than the autoencoder's and the GAN's - a difference between
+    families that has nothing to do with the objective they are meant to differ in.
+    The sequence below is the trainer's: seed, build the three models for the
+    parameter table, then build the one that trains.
+    """
+    from src.runtime import seed_everything
+
+    states = {}
+    for family in ("ae", "vae", "gan"):
+        seed_everything(0)
+        parameter_table(("ae", "vae", "gan"))
+        states[family] = build_restorer(family).state_dict()
+
+    for first, second in (("ae", "vae"), ("ae", "gan"), ("vae", "gan")):
+        compared = 0
+        for name, tensor in states[first].items():
+            other = states[second].get(name)
+            if other is None or other.shape != tensor.shape:
+                continue
+            compared += 1
+            assert torch.equal(tensor, other), f"{first} and {second} disagree at {name}"
+        assert compared > 100, f"only {compared} tensors compared between {first} and {second}"
+
+    # The one thing that must still differ: the head that defines the family.
+    assert states["ae"]["latent.weight"].shape != states["vae"]["latent.weight"].shape
