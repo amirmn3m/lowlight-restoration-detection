@@ -370,3 +370,45 @@ def test_the_brightness_table_renders_the_bins_it_computed(tmp_path: Path) -> No
 
     assert "## By image brightness - yolo26s" in text
     assert "| 0.00-0.10 | 2 | 0.1987 |" in text
+
+
+def test_the_printed_decimals_round_half_up_like_a_reader_rounds() -> None:
+    """0.6715 prints as 0.672, not 0.671.
+
+    Python's ``f"{0.6715:.3f}"`` gives 0.671 because the float nearest 0.6715 sits a hair below
+    the decimal half-way point. A reader of the stored value rounds it to 0.672, and so did the
+    archived 12 December summary - so a report formatted the Python way cannot be reproduced
+    from its own records at that cell.
+    """
+    from src.evaluate import _fixed
+
+    assert _fixed(0.6715) == "0.672"
+    assert _fixed(0.6714) == "0.671"
+    assert _fixed(0.650888, 4) == "0.6509"
+    assert _fixed(0.5) == "0.500"
+
+
+def test_the_archived_summary_cell_is_reproducible_from_its_own_record() -> None:
+    """The one cell the archive re-derivation could not reproduce, pinned end to end.
+
+    yolo11s on none, class ``people``, recall low: the record stores 0.6715 and the archived
+    summary prints 0.672. The report's own formatter has to produce that string from that
+    number, or the archive is not checkable against the code that made it.
+    """
+    import pandas as pd
+
+    from src.evaluate import _interval_cell
+
+    root = Path(__file__).resolve().parents[1]
+    archive = root / "archive" / "stage1-2026-12-12" / "20261212-113742_baseline"
+    frame = pd.read_csv(archive / "results.csv")
+    row = frame[
+        (frame["level"] == "class")
+        & (frame["class"] == "people")
+        & (frame["model"] == "yolo11s")
+        & (frame["preprocessing"] == "none")
+    ].iloc[0]
+    assert float(row["recall_low"]) == pytest.approx(0.6715)
+    cell = _interval_cell(row["recall"], row["recall_low"], row["recall_high"])
+    summary = (archive / "summary.md").read_text(encoding="utf-8")
+    assert cell in summary, f"the report renders {cell!r}, which the archived summary does not print"

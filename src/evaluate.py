@@ -35,6 +35,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -1378,6 +1379,20 @@ def _plot_per_class(results: Sequence[VariantResult], out_path: Path) -> Path:
     return save_figure(figure, out_path)
 
 
+def _fixed(value: float, places: int = 3) -> str:
+    """A number as the report prints it, rounded the way a reader of the stored value rounds.
+
+    ``f"{0.6715:.3f}"`` gives ``0.671``, because the float nearest 0.6715 sits a hair below the
+    decimal half-way point and Python's format rounds half-to-even on that binary value. A reader
+    of the stored ``0.6715`` rounds it to ``0.672``, and the archived 12 December summary printed
+    ``0.672`` for exactly that cell (yolo11s on none, ``people``, recall low). A report whose
+    printed digits cannot be reproduced from its own records is not checkable, so every decimal
+    this module prints goes through here and rounds half-up on the decimal value.
+    """
+    quantum = Decimal(1).scaleb(-places)
+    return str(Decimal(repr(float(value))).quantize(quantum, rounding=ROUND_HALF_UP))
+
+
 def _interval_cell(
     value: float, low: float, high: float, *, unmeasured: str = "n/a (no ground truth)"
 ) -> str:
@@ -1390,7 +1405,7 @@ def _interval_cell(
     """
     if not np.isfinite(value):
         return unmeasured
-    return f"{value:.3f} [{low:.3f}, {high:.3f}]"
+    return f"{_fixed(value)} [{_fixed(low)}, {_fixed(high)}]"
 
 
 def _count_cell(value: float, low: float, high: float, *, instances: int) -> str:
@@ -1440,13 +1455,14 @@ def _markdown_summary(
         ),
     ]
     for result in results:
-        params = f"{result.parameters / 1e6:.2f} M" if result.parameters else "n/a"
-        gflops = f"{result.gflops:.1f}" if result.gflops else "n/a"
+        params = f"{_fixed(result.parameters / 1e6, 2)} M" if result.parameters else "n/a"
+        gflops = _fixed(result.gflops, 1) if result.gflops else "n/a"
         lines.append(
             f"| {result.model} | {result.preprocessing} | "
-            f"{result.map50:.4f} [{result.map50_low:.4f}, {result.map50_high:.4f}] | "
-            f"{result.map50_95:.4f} [{result.map50_95_low:.4f}, {result.map50_95_high:.4f}] | "
-            f"{params} | {gflops} | {result.speed.get('inference', float('nan')):.1f} |"
+            f"{_fixed(result.map50, 4)} [{_fixed(result.map50_low, 4)}, {_fixed(result.map50_high, 4)}] | "
+            f"{_fixed(result.map50_95, 4)} [{_fixed(result.map50_95_low, 4)}, "
+            f"{_fixed(result.map50_95_high, 4)}] | "
+            f"{params} | {gflops} | {_fixed(result.speed.get('inference', float('nan')), 1)} |"
         )
 
     lines += ["", "## Per class", ""]
