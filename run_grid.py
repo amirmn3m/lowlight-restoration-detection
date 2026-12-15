@@ -195,6 +195,11 @@ def overrides(args: argparse.Namespace) -> list[str]:
             "stage2.restoration.loss.perceptual_pretrained=false",
             "stage2.restoration.eval_lpips=false",
             "stage3.chunk_images=1",
+            # The committed exclusion list names ten frames of the real ExDark download. A
+            # synthetic tree holds none of them, and src/data/exclusions.py refuses a list
+            # whose frames are not in the split rather than applying the half it recognises,
+            # so the smoke run names no list at all: its four frames have no duplicates.
+            'data.exdark.exclusions_file=""',
         ]
     return items
 
