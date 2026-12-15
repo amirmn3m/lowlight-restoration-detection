@@ -191,3 +191,20 @@ def test_an_exclusion_added_without_reconverting_fails_loudly(
 
     with pytest.raises(RuntimeError, match="not the split's membership"):
         build_ground_truth(config, LOGGER)
+
+
+def test_classlist_parsing_rejects_a_file_listed_twice(tmp_path: Path) -> None:
+    """A stem in two splits is the leak the whole membership chain exists to prevent.
+
+    The membership is a dict keyed by file name, so a second line would silently overwrite
+    the first and move the frame to whichever split was written last. It raises instead, and
+    nothing tested that branch.
+    """
+    path = tmp_path / "imageclasslist.txt"
+    path.write_text(
+        "Name | Class | Light | In/Out | Train/Val/Test\n"
+        "2015_00001.jpg 1 2 2 1\n"
+        "2015_00001.jpg 1 2 2 3\n"
+    )
+    with pytest.raises(ConversionError, match="listed twice"):
+        load_classlist(path, {1: "train", 2: "val", 3: "test"})
