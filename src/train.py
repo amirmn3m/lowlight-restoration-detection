@@ -70,7 +70,14 @@ from src.data.datamodule import PairedAugment, _list_images, build_lol_loader, s
 from src.data.lol_split import LolSplit, describe_split, resolve_split
 from src.diagnostics import diagnose_training
 from src.ema import ModelEMA
-from src.image_metrics import LPIPSMetric, LPIPSUnavailable, ScoreAccumulator, psnr, ssim
+from src.image_metrics import (
+    LPIPSMetric,
+    LPIPSUnavailable,
+    ScoreAccumulator,
+    lpips_version,
+    psnr,
+    ssim,
+)
 from src.logging_utils import (
     copy_config_into_run,
     write_json,
@@ -619,6 +626,10 @@ class _Trainer:
                 "grad_clip_norm": self.restoration.optimizer.grad_clip_norm,
             },
             "lpips": self.restoration.lpips_net if self.lpips is not None else None,
+            # The backbone is not the whole definition: the number comes from the
+            # lpips package's own linear weights, so the version that produced it is
+            # recorded beside it. None when LPIPS was off, where there is no metric.
+            "lpips_version": lpips_version() if self.lpips is not None else None,
             "reported_weights": "ema" if self.ema is not None else "raw",
             "split": describe_split(self.split, self.split_source),
             "test_split": self.restoration.data.test_split,

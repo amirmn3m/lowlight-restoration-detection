@@ -295,3 +295,23 @@ def test_psnr_matches_the_skimage_reference() -> None:
         data_range=1.0,
     )
     assert ours == pytest.approx(reference, abs=1e-4)
+
+
+def test_the_lpips_version_is_readable_beside_the_backbone() -> None:
+    """The number the thesis reports is the package's network with its own weights.
+
+    Recording ``lpips_net: alex`` names the backbone and not the metric: the linear
+    weights that turn a feature distance into LPIPS are the package's, and a different
+    release is a different number under the same name. ``requirements.txt`` pins the
+    version, and a run now records it beside the backbone so a table can say which
+    definition produced it.
+    """
+    from src.image_metrics import lpips_version
+
+    version = lpips_version()
+    pytest.importorskip("lpips", reason="lpips is optional; without it there is no version")
+    assert version is not None and version.strip(), (
+        "lpips imports but its distribution version could not be read, so a run cannot "
+        "record which definition of LPIPS it reported"
+    )
+    assert version == pytest.importorskip("importlib.metadata").version("lpips")

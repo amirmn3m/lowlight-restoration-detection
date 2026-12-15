@@ -614,3 +614,19 @@ def test_resuming_refuses_a_checkpoint_from_another_split(stage2_config, tmp_pat
             tmp_path / "second",
             resume=first / "last.pt",
         )
+
+
+def test_the_run_summary_records_the_lpips_version_not_only_the_backbone(
+    stage2_config, tmp_path: Path
+) -> None:
+    """With LPIPS off the column is null, and it exists: the key is part of the record.
+
+    A summary that records the backbone and omits the package version cannot say which
+    definition of LPIPS a table quoted. The value is ``None`` here because this run has
+    LPIPS disabled; the test is that the field is there to be filled.
+    """
+    trainer = _Trainer("ae", 0, stage2_config, get_logger("test"), tmp_path / "run", epochs=1, limit_batches=1)
+    described = trainer.describe()
+    assert "lpips_version" in described
+    assert described["lpips"] is None
+    assert described["lpips_version"] is None
