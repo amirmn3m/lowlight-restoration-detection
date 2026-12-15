@@ -526,6 +526,36 @@ def test_the_report_prints_the_holm_coverage_and_names_the_estimand(tmp_path) ->
     assert "effective n" in report
 
 
+def test_every_recorded_geometry_number_is_printed(tmp_path: Path) -> None:
+    """A geometry number in stats.json that the report never prints is one a reader cannot check.
+
+    largest_source_area_px was recorded on every row and in the payload, and the paragraph only
+    printed it when something had been downscaled - so on a run where nothing was, the one
+    geometry number a reader might want to confirm (how big the biggest source frame was) was in
+    the JSON and nowhere in the report.
+    """
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "run_stats.py"
+    spec = importlib.util.spec_from_file_location("_run_stats_geometry", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    geometry = {
+        "working_size": 640,
+        "frames_downscaled": 0,
+        "frames_kept_at_size": 2,
+        "largest_source_area_px": 6144,
+        "network_input_imgsz": 640,
+        "frames": 2,
+        "subset": False,
+    }
+    report = module.markdown_report(tmp_path, {}, [], [], [], 1000, 0.95, geometry=geometry)
+    assert "6,144 px" in report, "the largest source frame's area is not printed"
+    assert "640 px" in report
+    assert "network_input_imgsz" not in report  # the key is named, the value is printed
+
+
 def test_the_seed_rule_compares_against_the_standard_deviation_not_the_variance() -> None:
     """A difference and a variance are not in the same units.
 
