@@ -276,11 +276,17 @@ def match_predictions(
                     columns = np.fromiter(assignment.values(), dtype=np.int64, count=len(assignment))
                     tp[rows, column] = True
                     matched_all[rows, column] = columns
-            matched = matched_all[:, 0].copy()
-            if 0.5 not in thresholds_array:
-                # The stratified tables are always read at IoU 0.5, so that match
-                # is recorded even when the caller asked for other thresholds.
+            # ``matched_gt`` is the IoU-0.5 match whatever thresholds were asked for, so it
+            # is read from the 0.5 column when that threshold is present and computed
+            # separately when it is not. Reading column 0 instead would silently be the
+            # lowest requested threshold: a caller asking for (0.75, 0.9) would get the
+            # 0.75 match under a field documented as 0.5.
+            column_50 = int(np.argmin(np.abs(thresholds_array - 0.5)))
+            if abs(float(thresholds_array[column_50]) - 0.5) < 1e-9:
+                matched = matched_all[:, column_50].copy()
+            else:
                 assignment = _match_one_threshold(iou, 0.5)
+                matched = np.full(len(pred_scores), -1, dtype=np.int64)
                 for row, gt_index in assignment.items():
                     matched[row] = gt_index
 
