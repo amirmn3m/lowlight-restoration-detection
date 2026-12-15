@@ -1161,16 +1161,34 @@ def _plot_per_class(results: Sequence[VariantResult], out_path: Path) -> Path:
     return save_figure(figure, out_path)
 
 
-def _interval_cell(value: float, low: float, high: float) -> str:
-    """One per-class table cell: the value with its interval, or ``n/a`` if unmeasured.
+def _interval_cell(
+    value: float, low: float, high: float, *, unmeasured: str = "n/a (no ground truth)"
+) -> str:
+    """One per-class table cell: the value with its interval, or why there is no value.
 
-    A class the ground truth does not annotate has no AP. Printing 0.000 for it read as a
-    class the detector scored zero on, which is a claim about the detector that the data
-    does not support.
+    A class the ground truth does not annotate has no AP, and no precision or recall either.
+    Printing 0.000 for it read as a class the detector scored zero on, which is a claim about
+    the detector that the data does not support; printing ``nan`` for the precision and recall
+    columns read as nothing at all, which is why every unmeasured cell says why it is empty.
     """
     if not np.isfinite(value):
-        return "n/a (no ground truth)"
+        return unmeasured
     return f"{value:.3f} [{low:.3f}, {high:.3f}]"
+
+
+def _count_cell(value: float, low: float, high: float, *, instances: int) -> str:
+    """One precision or recall cell: the value with its interval, or why there is none.
+
+    A class the ground truth does not annotate has no precision and no recall, and unlike AP
+    the evaluator returns a number for them rather than a NaN: recall divides by
+    ``max(n_gt, 1)`` and precision by ``max(tp + fp, eps)``, so both come back ``0.0``. Printed
+    as ``0.000 [0.000, 0.000]`` that reads as a class the detector missed every object in,
+    which is a claim about the detector that the data does not support. The ground-truth count
+    is the authority here, not the number.
+    """
+    if not instances:
+        return "n/a (no ground truth)"
+    return _interval_cell(value, low, high, unmeasured="n/a (no detections)")
 
 
 def _markdown_summary(
@@ -1225,8 +1243,8 @@ def _markdown_summary(
         for entry in result.classes:
             lines.append(
                 f"| {entry.exdark_class} | {entry.instances} | "
-                f"{entry.precision:.3f} [{entry.precision_low:.3f}, {entry.precision_high:.3f}] | "
-                f"{entry.recall:.3f} [{entry.recall_low:.3f}, {entry.recall_high:.3f}] | "
+                f"{_count_cell(entry.precision, entry.precision_low, entry.precision_high, instances=entry.instances)} | "
+                f"{_count_cell(entry.recall, entry.recall_low, entry.recall_high, instances=entry.instances)} | "
                 f"{_interval_cell(entry.ap50, entry.ap50_low, entry.ap50_high)} | "
                 f"{_interval_cell(entry.ap50_95, entry.ap50_95_low, entry.ap50_95_high)} |"
             )
