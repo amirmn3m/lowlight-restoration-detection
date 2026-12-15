@@ -50,7 +50,6 @@ Examples:
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import sys
 from pathlib import Path
@@ -66,6 +65,7 @@ from src.cli import add_config_arguments, finish_run, read_config, start_run  # 
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
 from src.logging_utils import write_csv_table, write_json, write_text  # noqa: E402
 from src.stage3 import (  # noqa: E402
+    load_per_image_index,
     newest_stage3_run,
     read_cached_records,
     recorded_cache,
@@ -308,7 +308,7 @@ def arm_differences(
     The records are read once and scored once per metric: a second pass over the same
     chunks would cost the same as the first and could only disagree with it.
     """
-    index = json.loads((Path(run_dir) / "per_image.json").read_text(encoding="utf-8"))
+    index = load_per_image_index(Path(run_dir))
     entries = [entry for entry in index.get("rows") or [] if str(entry.get("detector")) == detector]
     reference = [
         entry
@@ -684,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
             finish_run(context, {"error": "no per-image records"}, ok=False)
             return 2
         run_dir = Path(run_dir)
-        index = json.loads((run_dir / "per_image.json").read_text(encoding="utf-8"))
+        index = load_per_image_index(run_dir)
         detectors = sorted({str(entry.get("detector")) for entry in index.get("rows") or []})
         if args.detector:
             detectors = [name for name in detectors if name in set(args.detector)]

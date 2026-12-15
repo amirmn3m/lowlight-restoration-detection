@@ -1745,3 +1745,26 @@ def test_the_frame_hash_changes_when_a_frame_is_rewritten(tmp_path: Path) -> Non
 
     first.write_bytes(b"frame a, re-encoded")
     assert stage3.frames_sha256(gt, cfg, None) != original
+
+
+def test_a_per_image_index_that_will_not_parse_names_the_file_and_the_fix(
+    tmp_path: Path,
+) -> None:
+    """Four scripts read per_image.json and each let JSONDecodeError out unnamed.
+
+    run_stats, make_mde (twice) and find_failure_cases all called json.loads on the file
+    directly, so a truncated or half-written copy failed with "Expecting value: line 1
+    column 1 (char 0)" and nothing saying which file, which run, or what to do - from the
+    scripts whose job is to explain a run that has already finished.
+    """
+    from src.stage3 import load_per_image_index
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "per_image.json").write_text('{"rows": [', encoding="utf-8")
+    with pytest.raises(ValueError) as raised:
+        load_per_image_index(run_dir)
+    message = str(raised.value)
+    assert str(run_dir / "per_image.json") in message
+    assert "run_stage3.py" in message
+    assert "partial write" in message

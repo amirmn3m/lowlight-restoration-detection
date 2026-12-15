@@ -34,7 +34,6 @@ Examples:
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 from typing import Any, Sequence
@@ -50,6 +49,7 @@ from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
 from src.logging_utils import write_csv_table, write_json, write_text  # noqa: E402
 from src.metrics import match_predictions  # noqa: E402
 from src.stage3 import (  # noqa: E402
+    load_per_image_index,
     newest_stage3_run,
     read_cached_records,
     recorded_cache,
@@ -353,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         finish_run(context, {"error": "no Stage 3 run"}, ok=False)
         return 2
     run_dir = Path(run_dir)
-    index = json.loads((run_dir / "per_image.json").read_text(encoding="utf-8"))
+    index = load_per_image_index(run_dir)
     entries = list(index.get("rows") or [])
     detectors = sorted({str(entry.get("detector")) for entry in entries})
     if args.detector:
