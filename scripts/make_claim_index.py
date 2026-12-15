@@ -40,6 +40,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
+from src.evaluate import round_half_up  # noqa: E402
 from src.logging_utils import read_json_or_none, write_frame_csv, write_json  # noqa: E402
 
 #: A number as a report prints it: an optional sign, digits, an optional fraction.
@@ -134,13 +135,18 @@ def flatten(value: Any, prefix: str = "") -> Iterator[tuple[str, float]]:
 
 
 def token_matches(token: str, value: float) -> bool:
-    """Whether a field, printed at the token's precision, is that token."""
+    """Whether a field, printed at the token's precision, is that token.
+
+    Rounded the way the report rounds (half-up on the decimal value, ``src.evaluate._fixed``), not
+    with Python's ``round``: at a half-way value the two disagree in the last printed digit, and
+    the report's digit is the one the reader sees.
+    """
     decimals = len(token.split(".")[1]) if "." in token else 0
     try:
         wanted = float(token)
     except ValueError:  # pragma: no cover - the regex only yields numbers
         return False
-    return abs(round(value, decimals) - wanted) < 10 ** (-decimals) / 2 + 1e-12
+    return abs(round_half_up(value, decimals) - wanted) < 10 ** (-decimals) / 2 + 1e-12
 
 
 def source_row_key(columns: list[str], cells: list[str]) -> str:

@@ -289,11 +289,14 @@ def test_every_number_in_the_stage1_report_resolves_to_a_field(tmp_path: Path) -
     sections = {claim["section"] for claim in claims}
     assert {"Overall", "yolo26s on none", "By image brightness - yolo26s"} <= sections
 
-    # The per-class AP came from the class row, and the stratum number from the bin row.
+    # The per-class AP came from the class row, and the stratum number from the bin row. The
+    # fixture's ap50 is 0.2345, which the report rounds half-up to 0.235 - the digit a reader of
+    # the stored value would round to, and the one the archived summary prints for its own
+    # boundary cell.
     per_class = [
         claim
         for claim in claims
-        if claim["column"] == "AP@0.5" and claim["token"] == "0.234"
+        if claim["column"] == "AP@0.5" and claim["token"] == "0.235"
     ]
     assert per_class and per_class[0]["key_paths"] == "ap50"
     stratum = [claim for claim in claims if claim["column"] == "none mAP@0.5"]

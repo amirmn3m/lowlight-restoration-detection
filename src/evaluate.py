@@ -1393,6 +1393,18 @@ def _fixed(value: float, places: int = 3) -> str:
     return str(Decimal(repr(float(value))).quantize(quantum, rounding=ROUND_HALF_UP))
 
 
+def round_half_up(value: float, places: int = 3) -> float:
+    """``value`` rounded half-up on its decimal representation, as a float.
+
+    The numeric twin of :func:`_fixed`, for the code that has to agree with what a report prints
+    rather than print it: ``scripts/make_claim_index.py`` resolves a printed token against a field
+    by rounding the field to the token's precision, and it has to round the same way the report
+    did or a boundary value reads as a number the artifacts do not contain.
+    """
+    quantum = Decimal(1).scaleb(-places)
+    return float(Decimal(repr(float(value))).quantize(quantum, rounding=ROUND_HALF_UP))
+
+
 def _interval_cell(
     value: float, low: float, high: float, *, unmeasured: str = "n/a (no ground truth)"
 ) -> str:
