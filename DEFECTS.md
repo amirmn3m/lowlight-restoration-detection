@@ -1742,3 +1742,102 @@ presence of that paragraph and the absence of the two old claims.
 * `aggregate_table` averaged over the seeds whose metric computed while printing every seed in
   the row. The table now prints the seeds the mean used, names the ones it dropped, and carries
   `seeds_used` beside `seeds`.
+
+### D43. The cross-check was described as if it validated the labels
+
+**Symptom.** The verification story read as though the cross-check against Ultralytics'
+evaluator had checked the ground truth, so a methods section written from it would have said the
+labels were validated by an independent evaluator.
+
+**Root cause.** `src.crosscheck.score_with_ultralytics` re-scores this project's own
+`ImageRecord` objects, ground truth included: `record.gt_boxes` and `record.gt_classes` are the
+same arrays `src.metrics` scores. The two scorers therefore agree by construction. The only
+cross-source check in the repo, `compare_sources`, compares box counts per image and says in its
+own docstring that it does not compare coordinates.
+
+**Class.** Reporting, and a gap in coverage behind the claim.
+
+**Cost.** No wrong number: the box convention was checked from outside the code and is right
+(the parsed boxes equal the mirror's `[x, y, w, h]` on 7,362 of 7,363 images). What was wrong was
+the claim. Measured on a deliberately corrupted ground truth, the two scorers differ by exactly
+0.0 while mAP@0.5 moves from 1.0 to 0.0 (boxes halved) and from 1.0 to 0.9167 (one class
+remapped), so the 0.005 gate cannot see either.
+
+**Fix.** The module docstring of `src/crosscheck.py`, `src/evaluate.py::_cross_check`, two places
+in the README and a paragraph in `docs/PAPER_NOTES.md` now say what each half checks, state that
+both halves share the ground truth, and name what validates the labels:
+`verify_labels_against_official`, which re-derives every box from the authors' files, and the
+comparison of the parsed boxes against another copy of the same annotations.
+
+**Gate.** Documentation, with the measured numbers in it so the claim can be re-checked. The
+per-box re-derivation is `tests/test_exdark_to_yolo.py` and the `yolo.official_boxes` check in
+`verify_data.py`.
+
+### D44. The ExDark-to-COCO map existed twice with nothing comparing the values
+
+**Symptom.** Editing `data.coco_class_map` in a stage file changed what the data verification
+accepted as an ExDark category while the scoring, which reads
+`src.constants.EXDARK_TO_COCO_ID`, stayed on the other mapping. Nothing failed.
+
+**Root cause.** `load_config` checked that `data.classes` and the keys of `data.coco_class_map`
+agreed and never compared the values with the constants.
+
+**Class.** Configuration validation.
+
+**Cost.** None yet: the two copies are identical today. It is a silent-drift path, and the drift
+would show up as a verification that passes or fails for the wrong reason.
+
+**Fix.** `load_config` now raises `ConfigError` naming each class whose configured COCO name
+differs from `EXDARK_TO_COCO`.
+
+**Gate.** `tests/test_config.py::test_a_coco_class_map_that_disagrees_with_the_constants_is_rejected`.
+
+### D45. A plain restored row recorded zero changed frames
+
+**Symptom.** A checkpoint that had collapsed to identity produced a row with the baseline's mAP
+and nothing in the row saying so. The effective-n field, `blend_changed_frames`, was only
+counted by `BlendTransform`, so every plain `alpha == 1.0` row carried 0 whether or not the
+restorer had done anything.
+
+**Root cause.** The count lived in the wrong object. `RestorerTransform` did not compare its
+output with its input, so the one number that says "the detector is looking at a different
+picture" existed only on the blended path.
+
+**Class.** Observability, and a measurement that could be mistaken for another.
+
+**Cost.** A restored row could have been reported as a restoration result when it was the
+baseline under another name, which is the one path where a restored frame and a raw frame are
+indistinguishable downstream.
+
+**Fix.** `RestorerTransform` counts the frames it changed; `collect_records` keeps that count in
+the chunk sidecar so a resumed row reports it too, and `cache_fingerprint` carries a marker that
+invalidates chunks written before the count existed. `measure_row` refuses a row whose restorer
+changed no frame (`RuntimeError`, nothing written), `allow_unchanged=True` exists for a
+deliberate identity control and writes `status: no_change`, and the table prints the count for
+every restored row plus a loud note for a row that changed nothing or only part of the split.
+
+**Gate.** `tests/test_stage3.py::test_a_restorer_that_changes_no_frame_is_refused`,
+`::test_a_plain_row_records_the_frames_it_changed` and
+`::test_the_transform_counts_the_frames_it_actually_changed`.
+
+### D46. Training trusted a committed LOL split file
+
+**Symptom.** A hand-edited `configs/lol_split_440_45.json` that moved a pair from train to
+validation would have trained silently, because the union of stems was unchanged.
+
+**Root cause.** `resolve_split` compared only `set(train) | set(val)` with the stems on disk.
+`check_split_document`, which recomputes the validation half from the file's own seed and
+re-derives the fingerprint from the recorded lists, ran in preflight and in
+`scripts/make_lol_split.py`, not where training starts.
+
+**Class.** Selection.
+
+**Cost.** None yet: the committed file is the split its seed produces (recomputed from the real
+485 stems, fingerprint `d06923c4...`, and it matches). The check was simply not on the path that
+matters.
+
+**Fix.** `resolve_split` now runs `check_split_document` on any file whose union matches the disk
+and raises, naming the problems and `scripts/make_lol_split.py`, instead of returning it. Every
+caller gets the check, the trainer included.
+
+**Gate.** `tests/test_lol_split.py::test_a_file_edited_without_changing_its_union_is_refused`.

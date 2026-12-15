@@ -184,21 +184,50 @@ def resolve_split(
 ) -> tuple[LolSplit, str]:
     """The split for the data on disk, preferring the committed file when it fits.
 
+    A committed file is trusted only after it is checked, not because its union of
+    stems happens to match the disk: a pair moved from train to validation leaves the
+    union unchanged, so the union is not a check. :func:`check_split_document`
+    recomputes the validation half from the file's own seed and re-derives the
+    fingerprint from the recorded lists, and a file that fails it raises rather than
+    being trained on. The check lives here so every caller gets it, the trainer
+    included; preflight runs it too, earlier and with a friendlier message.
+
     Args:
         stems: Every stem available in the training split on disk.
         split_file: The committed file, or ``None`` to generate.
-        val_count: Used when the split has to be generated.
-        seed: Used when the split has to be generated.
+        val_count: Used when the split has to be generated, and when the file records
+            no count of its own.
+        seed: Used when the split has to be generated, and when the file records no
+            seed of its own.
 
     Returns:
         ``(split, source)`` where ``source`` says which of the two paths was
         taken: ``"file"`` or ``"generated"``.
+
+    Raises:
+        ValueError: when the committed file describes this data but is not the split
+            its own seed produces, or its fingerprint is not the fingerprint of its
+            own lists. Regenerate it with ``scripts/make_lol_split.py``.
     """
     available = set(stems)
     if split_file is not None and Path(split_file).is_file():
         document = load_split_file(Path(split_file))
         recorded = set(document["train"]) | set(document["val"])
         if recorded == available:
+            problems = check_split_document(
+                document,
+                sorted(available),
+                val_count=int((document.get("counts") or {}).get("val", val_count)),
+                seed=int(document.get("seed", seed)),
+            )
+            if problems:
+                raise ValueError(
+                    f"{split_file} describes this data but is not a split of it: "
+                    + "; ".join(problems)
+                    + ". Regenerate it with scripts/make_lol_split.py before training: a "
+                    "file edited by hand keeps the union of stems while moving pairs "
+                    "between train and validation, which no other check would notice."
+                )
             return (
                 LolSplit(
                     train=tuple(sorted(document["train"])),

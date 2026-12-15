@@ -62,6 +62,13 @@ class _IdentityRestorer(torch.nn.Module):
         return RestorerOutput(restored=x)
 
 
+class _HalvingRestorer(torch.nn.Module):
+    """A stand-in for a trained restorer that changes every frame it is given."""
+
+    def forward(self, x: torch.Tensor) -> RestorerOutput:  # noqa: D102 - a stub
+        return RestorerOutput(restored=x * 0.5)
+
+
 class _Boxes:
     """The slice of an Ultralytics ``Boxes`` object that the evaluation reads."""
 
@@ -177,6 +184,23 @@ def test_identity_restorer_returns_the_frame_unchanged() -> None:
     assert np.array_equal(restored, image)
     assert transform.images == 1
     assert transform.tiled == 0
+    # Nothing changed, and the transform says so. This is the count a plain row reports as
+    # its effective n, and the one that must not read as "zero frames" for a working
+    # restorer.
+    assert transform.changed == 0
+
+
+def test_the_transform_counts_the_frames_it_actually_changed() -> None:
+    rng = np.random.default_rng(1)
+    image = rng.integers(0, 256, size=(24, 32, 3), dtype=np.uint8)
+    transform = RestorerTransform(_HalvingRestorer(), "cpu", amp=False)
+    restored = transform(image)
+    assert not np.array_equal(restored, image)
+    assert (transform.images, transform.changed) == (1, 1)
+    # A frame the restorer leaves alone is counted as restored but not as changed.
+    transform = RestorerTransform(_IdentityRestorer(), "cpu", amp=False)
+    transform(image)
+    assert (transform.images, transform.changed) == (1, 0)
 
 
 def test_a_frame_above_the_pixel_limit_is_restored_in_tiles_without_resampling(monkeypatch) -> None:
@@ -814,6 +838,9 @@ def _stub_brisque(monkeypatch):
 def _measure(stage3_config: Config, ground_truth, row_dir: Path, **kwargs):
     from src.stage3 import measure_row
 
+    # The fixture restorer is an identity, which is exactly the case the row refuses by
+    # default. These tests are about the plumbing around the row, so they opt in.
+    kwargs.setdefault("allow_unchanged", True)
     return measure_row(
         cfg=stage3_config,
         gt=ground_truth,
@@ -828,6 +855,55 @@ def _measure(stage3_config: Config, ground_truth, row_dir: Path, **kwargs):
         cross_check=False,
         **kwargs,
     )
+
+
+def test_a_restorer_that_changes_no_frame_is_refused(
+    stage3_config: Config, ground_truth, tmp_path: Path
+) -> None:
+    """An identity restorer would write the baseline row under the restorer's name."""
+    from src.stage3 import measure_row
+
+    with pytest.raises(RuntimeError, match="changed none of"):
+        measure_row(
+            cfg=stage3_config,
+            gt=ground_truth,
+            detector=_PerImageDetector(ground_truth),
+            detector_spec=stage3_config.baseline.models[0],
+            restoration=_info(),
+            model=_IdentityRestorer(),
+            device="cpu",
+            logger=get_logger("test-stage3"),
+            row_dir=tmp_path,
+            amp=False,
+            cross_check=False,
+        )
+    assert not (tmp_path / "row.json").exists()
+
+
+def test_a_plain_row_records_the_frames_it_changed(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """The effective n is recorded for a plain alpha=1.0 row, not only for a blended one."""
+    from src.stage3 import measure_row
+
+    _stub_brisque(monkeypatch)
+    _, row = measure_row(
+        cfg=stage3_config,
+        gt=ground_truth,
+        detector=_PerImageDetector(ground_truth),
+        detector_spec=stage3_config.baseline.models[0],
+        restoration=_info(),
+        model=_HalvingRestorer(),
+        device="cpu",
+        logger=get_logger("test-stage3"),
+        row_dir=tmp_path,
+        amp=False,
+        cross_check=False,
+    )
+    assert row["status"] == "ok"
+    assert row["blend_alpha"] == 1.0
+    assert row["blend_changed_frames"] == len(ground_truth.image_paths)
+    assert row["frames_changed"] == len(ground_truth.image_paths)
 
 
 def test_the_quality_file_is_keyed_by_the_same_id_the_record_has(

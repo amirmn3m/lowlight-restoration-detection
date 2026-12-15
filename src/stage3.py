@@ -339,6 +339,11 @@ class RestorerTransform:
         seconds: Total wall time spent restoring, so the row can report the cost.
         images: Frames restored, so the row can report the cost per frame.
         tiled: Frames restored in tiles because they exceeded ``max_pixels``.
+        changed: Frames whose restored pixels differ from the raw frame at all. This is
+            the effective n of a restored row: a restorer that returns its input leaves
+            the detector looking at the baseline, so a row that changed nothing is not a
+            measurement of anything. Counted here rather than only in
+            :class:`BlendTransform` so a plain ``alpha == 1.0`` row records it too.
     """
 
     def __init__(
@@ -356,6 +361,7 @@ class RestorerTransform:
         self.seconds = 0.0
         self.images = 0
         self.tiled = 0
+        self.changed = 0
 
     def _restore_region(self, bgr: np.ndarray) -> np.ndarray:
         """One forward pass over a BGR region; returns RGB ``float32`` in ``[0, 1]``."""
@@ -428,6 +434,8 @@ class RestorerTransform:
         else:
             array = self._restore_region(image)
         restored_bgr = np.ascontiguousarray(np.rint(array * 255.0).astype(np.uint8)[:, :, ::-1])
+        if not np.array_equal(restored_bgr, image):
+            self.changed += 1
 
         self.seconds += time.perf_counter() - started
         self.images += 1
@@ -823,6 +831,11 @@ def cache_fingerprint(
         # needed to score them, and a cache hit skips them. Invalidating here costs a
         # re-detection of rows that predate the axis, and there are none in the wild yet.
         "quality_axis": str(quality or "none"),
+        # Bumped by one when the row started recording how many frames the restorer
+        # changed. A chunk cached before that carries no count in its timings sidecar, and
+        # reusing it would report a row that changed nothing, so the old chunks are stale
+        # by construction rather than by a guess about their age.
+        "changed_frames_tracked": True,
     }
 
 
@@ -991,6 +1004,10 @@ def collect_records(
     if mean_timings and transform is not None:
         mean_timings["restore_seconds"] = float(transform.seconds)
         mean_timings["restore_images"] = float(transform.images)
+        # How many frames the restorer actually changed, so a row served from the cache
+        # reports it as well. A resumed row never calls the transform, so a count that
+        # only lived in this object would read as zero and mean "no frame changed".
+        mean_timings["restore_changed"] = float(getattr(transform, "changed", 0))
         if sidecar is not None:
             write_json_atomic(sidecar, {"speed": mean_timings})
     elif sidecar is not None and sidecar.is_file():
@@ -1084,6 +1101,7 @@ def measure_row(
     max_pixels: int = 0,
     alpha: float = 1.0,
     measure_quality: bool = True,
+    allow_unchanged: bool = False,
 ) -> tuple[VariantResult, dict[str, Any]]:
     """Measure one restoration checkpoint with one detector: exactly one row.
 
@@ -1111,9 +1129,18 @@ def measure_row(
         measure_quality: Compute BRISQUE on the raw and the restored frame per image, and
             write ``quality.json`` beside the row's chunks. It is the x-axis of the transfer
             coefficient; a row without it cannot enter that regression.
+        allow_unchanged: Write the row even when the restorer changed no frame at all.
+            Off by default: a restorer that returns its input leaves the detector looking at
+            the baseline, so the row would be the baseline wearing the restorer's name, and
+            it is refused instead. Turn it on only for a deliberate identity control or a
+            test double, where the point is to show the row equals the baseline; such a row
+            is written with ``status`` ``"no_change"`` and the table says it is not a result.
 
     Returns:
         The scored row and the dictionary that is written to ``row.json``.
+
+    Raises:
+        RuntimeError: when the restorer changed no frame and ``allow_unchanged`` is false.
     """
     quality = (
         QualityObserver(lpips_net=str(getattr(cfg.evaluation, "lpips_net", "alex")))
@@ -1157,6 +1184,23 @@ def measure_row(
     restore_ms = (
         round(restore_seconds / restored_frames * 1000.0, 3) if restored_frames else None
     )
+    # Frames the restorer actually changed. Read from the chunk sidecar when the frames came
+    # from the cache, because a resumed row never calls the transform and its own counter
+    # would then read zero, which is the one value that has to mean "nothing changed".
+    stored_changed = speed.get("restore_changed")
+    changed_frames = int(
+        stored_changed if stored_changed is not None else getattr(transform, "changed", 0)
+    )
+    changed_known = stored_changed is not None or transform.images > 0
+    if changed_known and changed_frames == 0 and not allow_unchanged:
+        raise RuntimeError(
+            f"the {restoration.family} checkpoint at {restoration.run_dir} changed none of "
+            f"the {len(records)} frame(s) it was given: every frame it returned is "
+            "byte-identical to the raw frame, so this row would be the baseline row wearing "
+            "the restorer's name. Nothing is written for it. Check the checkpoint (an "
+            "untrained or collapsed generator, or the wrong weights) before measuring it "
+            "again, or pass allow_unchanged for a deliberate identity control."
+        )
     detector_speed = {
         key: value for key, value in speed.items() if not key.startswith("restore_")
     }
@@ -1178,7 +1222,7 @@ def measure_row(
     check = _metric_cross_check(records, result, cfg, logger) if cross_check else None
     row: dict[str, Any] = {
         "stage": "stage3",
-        "status": "ok",
+        "status": "no_change" if changed_known and changed_frames == 0 else "ok",
         "model": detector_spec.name,
         "role": detector_spec.role,
         "detector_weights": detector_spec.weights,
@@ -1231,8 +1275,12 @@ def measure_row(
         "quality_change_images": 0 if quality is None else len(quality.change),
         "quality_change_failures": 0 if quality is None else len(quality.change_failures),
         "blend_alpha": float(alpha),
-        # The effective n of a blended row: frames the detector saw changed at all.
-        "blend_changed_frames": int(getattr(transform, "changed", 0)),
+        # The effective n of the row: frames whose pixels the restorer changed at all. For a
+        # blended row this is the frames where the blend differs from the raw frame; for a
+        # plain restored row, the frames the restorer changed. ``None`` only when nothing
+        # recorded it, which a row measured before this field existed cannot say.
+        "blend_changed_frames": changed_frames if changed_known else None,
+        "frames_changed": changed_frames if changed_known else None,
         "max_restore_pixels": int(max_pixels),
         "amp": transform.amp,
         "chunk_images": int(chunk_images),
@@ -1522,7 +1570,8 @@ def aggregate_table(
                 "images": int(group[0]["images"]),
                 # The effective n of a blended row: frames the detector saw changed at
                 # all. A row that reports mAP without it is hiding its own sample size.
-                "changed_frames": int(group[0].get("blend_changed_frames") or 0),
+                "changed_frames": None if group[0].get("blend_changed_frames") is None
+                else int(group[0]["blend_changed_frames"]),
                 "tiled_frames": sum(int(item.get("restore_tiled_frames") or 0) for item in group),
                 "subset": any(bool(item.get("subset")) for item in group),
             }
@@ -1626,18 +1675,23 @@ def table_markdown(table: dict[str, Any]) -> str:
         "",
         "## Per seed",
         "",
-        "| detector | frame | seed | epoch | weights | mAP@0.5 | mAP@0.5:0.95 | restore ms/frame |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        (
+            "| detector | frame | seed | epoch | weights | mAP@0.5 | mAP@0.5:0.95 | "
+            "restore ms/frame | frames changed |"
+        ),
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in sorted(
         (item for item in table["rows"] if float(item.get("blend_alpha", 1.0) or 1.0) == 1.0),
         key=lambda item: (item["model"], item["family"], item["seed"]),
     ):
         restore = row.get("restore_ms")
+        changed = row.get("blend_changed_frames")
+        changed_cell = "-" if changed is None else f"{int(changed)} of {int(row['images'])}"
         lines.append(
             f"| {row['model']} | {row['family']} | {row['seed']} | {row['checkpoint_epoch']} | "
             f"{row['reported_weights']} | {_cell(row['map50'])} | {_cell(row['map50_95'])} | "
-            f"{'-' if restore is None else f'{restore:.1f}'} |"
+            f"{'-' if restore is None else f'{restore:.1f}'} | {changed_cell} |"
         )
 
     blended = [
@@ -1672,17 +1726,36 @@ def table_markdown(table: dict[str, Any]) -> str:
             lines.append(
                 f"| {entry['model']} | {entry['family']} | {entry['alpha']:g} | {seeds} | "
                 f"{_spread(entry['map50'])} | {_spread(entry['map50_95'])} | "
-                f"{entry['changed_frames']} of {entry['images']} |"
+                f"{'-' if entry['changed_frames'] is None else entry['changed_frames']} "
+                f"of {entry['images']} |"
             )
 
     lines += ["", "## Notes", ""]
-    for entry in blended:
-        if entry["changed_frames"] < entry["images"]:
+    # Every restored row, blended or not. A plain row that changed no frame is refused before
+    # it reaches the table, but a row loaded from an older run can still say so, and a row that
+    # changed a few frames out of thousands is measured on those few.
+    for entry in table["families"]:
+        changed = entry.get("changed_frames")
+        if changed is None:
             lines.append(
-                f"- {entry['family']} at alpha {entry['alpha']:g}: the restorer left "
-                f"{entry['images'] - entry['changed_frames']} of {entry['images']} frames "
-                "byte-identical to the raw frame, so this row is measured on the other "
-                f"{entry['changed_frames']}."
+                f"- {entry['family']}: this row does not record how many frames it changed "
+                "(it was measured before the count existed), so its effective n is unknown."
+            )
+        elif changed == 0:
+            lines.append(
+                f"- **{entry['family']}"
+                + (f" at alpha {entry['alpha']:g}" if float(entry.get("alpha", 1.0)) != 1.0 else "")
+                + ": the restorer changed no frame at all, so this row is the baseline row "
+                "under another name and is not a result.** It is written only for a "
+                "deliberate identity control; do not read it as a restoration row."
+            )
+        elif changed < entry["images"]:
+            lines.append(
+                f"- {entry['family']}"
+                + (f" at alpha {entry['alpha']:g}" if float(entry.get("alpha", 1.0)) != 1.0 else "")
+                + f": the restorer left {entry['images'] - changed} of {entry['images']} "
+                "frames byte-identical to the raw frame, so this row is measured on the "
+                f"other {changed}."
             )
     tiled = sum(int(entry.get("tiled_frames") or 0) for entry in table["families"])
     if tiled:

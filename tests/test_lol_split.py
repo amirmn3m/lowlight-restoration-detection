@@ -103,6 +103,21 @@ def test_a_split_file_for_other_data_is_regenerated_not_trusted(tmp_path: Path) 
     assert resolved.counts == {"train": 3, "val": 1}
 
 
+def test_a_file_edited_without_changing_its_union_is_refused(tmp_path: Path) -> None:
+    """A pair moved between train and val keeps the union, which is why the union is not the check.
+
+    ``resolve_split`` is where training starts, so the check has to be there and not only in
+    preflight: a file that describes this data but is not the split its own seed produces is
+    refused rather than trained on.
+    """
+    path = write_split_file(tmp_path / "split.json", build_split(_stems()))
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["val"].append(document["train"].pop(0))
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="not a split of it"):
+        resolve_split(_stems(), split_file=path)
+
+
 def test_too_few_pairs_to_hold_out_are_refused() -> None:
     with pytest.raises(ValueError, match="cannot hold out"):
         build_split(["1", "2"], val_count=2)
