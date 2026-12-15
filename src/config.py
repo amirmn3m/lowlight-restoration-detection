@@ -175,6 +175,10 @@ class ExdarkConfig:
     official_annotations_subdir: str = "ExDark_Annno"
     #: Tried in order when the official archive has to be fetched.
     official_archives: tuple[ArchiveSpec, ...] = ()
+    #: Committed list of frames taken out of one split because they duplicate a frame in
+    #: another (``src/data/exclusions.py``). Relative to the project root; empty means no
+    #: exclusions, which is not what this repository's configurations use.
+    exclusions_file: str = "configs/exdark_excluded_images.json"
 
 
 @dataclass(frozen=True)

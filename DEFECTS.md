@@ -1485,12 +1485,21 @@ each is centred and scaled to unit norm, and the correlation has to reach `VERIF
 same photograph at two resolutions, 4 and 5 bits apart, and all three cross a split boundary, so a
 threshold of 2 never looked at them. Measured on the real tree with both changes: 13,478
 candidates, 26 confirmed pairs, 10 crossing a split boundary - `2015_00253`/`2015_06378`
-(train/val), `2015_01506`/`2015_01800.JPEG` (train/test), `2015_01626`/`2015_04841.JPEG`
-(val/test), `2015_01767`/`2015_04798` (val/test), `2015_04079`/`2015_07094` (train/val),
-`2015_04082`/`2015_07095` (train/val), `2015_04200`/`2015_07203` (test/val),
+(val/train), `2015_01506`/`2015_01800.JPEG` (train/test), `2015_01626`/`2015_04841.JPEG`
+(val/test), `2015_01767`/`2015_04798` (test/val), `2015_04079`/`2015_07094` (val/train),
+`2015_04082`/`2015_07095` (val/train), `2015_04200`/`2015_07203` (test/val),
 `2015_05191`/`2015_05374` (train/test), `2015_05227`/`2015_05407` (val/test),
 `2015_06308`/`2015_06550` (train/val). `verify_duplicates` reports the confirmed count, the
 candidate count, the threshold and the correlation, and names every crossing pair.
+
+**Correction (D56).** Four of those ten labels were written with their sides reversed: they
+followed the order the pairs were found in, not the split column of `imageclasslist.txt`. The
+labels above are now the official assignment (1 = train, 2 = val, 3 = test), re-read on
+2026-12-15: `2015_00253` is val and `2015_06378` train, `2015_01767` is test and `2015_04798`
+val, `2015_04079` is val and `2015_07094` train, `2015_04082` is val and `2015_07095` train.
+Nothing downstream was harmed, because D49 only reported the pairs; D56 is where one side of
+each pair was actually dropped, and dropping by position rather than by split would have deleted
+four training frames.
 
 **Gate.** `tests/test_duplicates.py::test_a_hash_collision_between_two_dark_frames_is_not_a_duplicate`
 (two ramps that hash identically and correlate at 0.22) and
@@ -2139,3 +2148,57 @@ multiplicity correction is applied instead of correcting numbers that support no
 `::test_the_image_level_row_is_labelled_descriptive` (built on a fixture where the image-level
 test does reach "difference supported", so the relabelling is what removes the claim), and
 `::test_the_seed_level_headline_never_reports_a_significant_difference`.
+
+### D56. Ten duplicate pairs crossed a split boundary and both copies stayed in the splits
+
+**Symptom.** The scan D49 built confirmed 26 duplicate pairs on the real ExDark tree, 10 of them
+with one copy in one split and the other copy in another. A frame used to train a detector, or to
+choose a restoration model's best epoch, was therefore also a frame in the set the paper reports
+its numbers on. `verify_data` reported the pairs and stopped there: the dataset was described as
+clean while the leak was still in it.
+
+**Root cause.** Nothing ever acted on the scan. The pairs were found, named and left in place, and
+the official split list was read straight into the converter, the verifier and the data card, so a
+duplicate could only be removed by editing the downloaded `imageclasslist.txt` - a change outside
+version control that the next download would undo.
+
+**Class.** Measurement. The split is what the reported numbers rest on, and a test frame that is
+also a training frame makes the test number optimistic by an amount nobody can quantify.
+
+**Cost.** Every ExDark figure measured before this commit was measured on a test split of 2,563
+images that contained copies of six images used for training or validation, and a validation half
+that contained copies of four training images. Those numbers are not directly comparable with any
+measured afterwards, and the paper has to say which split each one was measured on.
+
+**Fix.** `configs/exdark_excluded_images.json` is a committed list of the ten frames that leave
+their split, applied by `src/data/exclusions.py` in the converter, the verifier and the data card;
+the downloaded classlist is never edited. The rule is Amir's: keep the copy in train and drop the
+other copy when a pair involves train; when a pair is inside validation and test only, keep the
+validation copy and drop the test copy. Nothing is deleted from the dataset - the image stays in
+the raw tree and in the download's own totals, and only its split membership goes.
+
+The ten pairs, with the split each side is actually in (1 = train, 2 = val, 3 = test, re-read from
+`imageclasslist.txt`; D49 had four of these the other way round), and the side that was dropped:
+
+| pair | splits | dropped |
+| --- | --- | --- |
+| `2015_00253` / `2015_06378` | val / train | `2015_00253` |
+| `2015_01506` / `2015_01800.JPEG` | train / test | `2015_01800.JPEG` |
+| `2015_01626` / `2015_04841.JPEG` | val / test | `2015_04841.JPEG` |
+| `2015_01767` / `2015_04798` | test / val | `2015_01767` |
+| `2015_04079` / `2015_07094` | val / train | `2015_04079` |
+| `2015_04082` / `2015_07095` | val / train | `2015_04082` |
+| `2015_04200` / `2015_07203` | test / val | `2015_04200` |
+| `2015_05191` / `2015_05374` | train / test | `2015_05374` |
+| `2015_05227` / `2015_05407` | val / test | `2015_05407` |
+| `2015_06308` / `2015_06550` | train / val | `2015_06550` |
+
+No training frame leaves: four frames leave validation and six leave test. The split a run now
+uses is **3,000 train / 1,796 validation / 2,557 test, 7,353 images**, against the official
+3,000 / 1,800 / 2,563 and 7,363. The download still holds all 7,363 images and 23,710 boxes;
+`data.exdark.expected` in `configs/stage1.yaml` describes the download, and the verifier compares
+the membership it sees against those totals minus the ten exclusions.
+
+**Gate.** `tests/test_exclusions.py`: exactly one side of each of the ten pairs is dropped, no
+train frame is dropped, the per-split drop counts are 0 / 4 / 6, applying the list leaves no pair
+spanning two splits, and an entry naming the wrong side is refused rather than applied.

@@ -1,0 +1,67 @@
+{
+  "why": "Ten pairs of ExDark frames are the same photograph and were assigned to different splits, so a frame used for training (or for validation) also sat in the test set. The scan in src/data/duplicates.py found them (DEFECTS.md D49, D56); this file is the decision about what to do with them, and it is a committed list rather than an edit to the downloaded classlist so the change is auditable and reversible.",
+  "rule": "Keep the copy in train and drop the other copy from its own split when a pair involves train. When a pair is entirely inside validation and test, keep the validation copy and drop the test copy. Nothing is removed from the dataset: the dropped copy leaves the split it was in, and every other image stays where the official list put it.",
+  "source": "Pairs from DEFECTS.md D49, each side's split re-read from the official Groundtruth/imageclasslist.txt (1 = train, 2 = validation, 3 = test) on 2026-12-15. The split column is the authority; D49 recorded four of the ten pairs with their sides reversed, and D56 records the corrected assignment.",
+  "excluded": [
+    {
+      "image": "2015_00253.jpg",
+      "split": "val",
+      "duplicate_of": "2015_06378.jpg",
+      "duplicate_split": "train"
+    },
+    {
+      "image": "2015_01800.JPEG",
+      "split": "test",
+      "duplicate_of": "2015_01506.jpg",
+      "duplicate_split": "train"
+    },
+    {
+      "image": "2015_04841.JPEG",
+      "split": "test",
+      "duplicate_of": "2015_01626.jpg",
+      "duplicate_split": "val"
+    },
+    {
+      "image": "2015_01767.png",
+      "split": "test",
+      "duplicate_of": "2015_04798.png",
+      "duplicate_split": "val"
+    },
+    {
+      "image": "2015_04079.jpg",
+      "split": "val",
+      "duplicate_of": "2015_07094.jpg",
+      "duplicate_split": "train"
+    },
+    {
+      "image": "2015_04082.jpg",
+      "split": "val",
+      "duplicate_of": "2015_07095.jpg",
+      "duplicate_split": "train"
+    },
+    {
+      "image": "2015_04200.jpg",
+      "split": "test",
+      "duplicate_of": "2015_07203.jpg",
+      "duplicate_split": "val"
+    },
+    {
+      "image": "2015_05374.jpg",
+      "split": "test",
+      "duplicate_of": "2015_05191.jpg",
+      "duplicate_split": "train"
+    },
+    {
+      "image": "2015_05407.jpg",
+      "split": "test",
+      "duplicate_of": "2015_05227.jpg",
+      "duplicate_split": "val"
+    },
+    {
+      "image": "2015_06550.jpg",
+      "split": "val",
+      "duplicate_of": "2015_06308.jpg",
+      "duplicate_split": "train"
+    }
+  ]
+}

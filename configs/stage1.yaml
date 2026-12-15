@@ -93,10 +93,15 @@ data:
       test: JPEGImages/test.json
     classlist_url: https://raw.githubusercontent.com/cs-chan/Exclusively-Dark-Image-Dataset/master/Groundtruth/imageclasslist.txt
     classlist_filename: imageclasslist.txt
+    # Frames taken out of the split they were assigned to because they are the same
+    # photograph as a frame in another split. Applied by the converter, the verifier and
+    # the data card; the downloaded classlist is never edited. See DEFECTS.md D56.
+    exclusions_file: configs/exdark_excluded_images.json
     # Official totals. Images, splits and per-class images are from the paper and
     # Dataset/README.md; boxes are counted from the authors' own release. The
     # download's copy of imageclasslist.txt is identical to the one above it, so
-    # the splits do not depend on which copy is read.
+    # the splits do not depend on which copy is read. These are the file's own totals:
+    # the split a run uses is these minus the exclusions above (3,000 / 1,796 / 2,557).
     expected:
       images: 7363
       boxes: 23710

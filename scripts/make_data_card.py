@@ -63,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
                 context.run_dir / "exdark",
                 cfg.data.split_map,
                 logger,
+                project_root=cfg.project_root,
+                exclusions_file=cfg.data.exdark.exclusions_file,
             )
             if lighting is not None:
                 summaries["lighting"] = {"per_split": lighting["per_split"]}

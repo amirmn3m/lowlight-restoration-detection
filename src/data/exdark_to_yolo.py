@@ -39,6 +39,7 @@ from tqdm import tqdm
 from src.config import Config
 from src.constants import COCO80_NAMES, EXDARK_TO_COCO_ID, IMAGE_EXTENSIONS, LIGHTING_TYPES
 from src.data.annotations import Annotation, ConversionError, ImageRecord
+from src.data.exclusions import split_membership
 from src.data.exdark_official import load_official_annotations
 from src.logging_utils import write_json
 from src.visualize import draw_yolo_boxes, read_yolo_label, yolo_to_pixels
@@ -502,7 +503,18 @@ def convert_exdark_to_yolo(
     records, annotations, categories, annotation_source, annotation_source_detail = (
         load_exdark_annotations(cfg, logger)
     )
-    classlist = load_classlist(raw_root / exdark.classlist_filename, cfg.data.split_map)
+    classlist, excluded = split_membership(
+        raw_root / exdark.classlist_filename,
+        cfg.data.split_map,
+        cfg.project_root,
+        exdark.exclusions_file,
+    )
+    if excluded:
+        logger.info(
+            "excluded %d frame(s) from their split: they duplicate a frame in another split "
+            "(configs/exdark_excluded_images.json, DEFECTS.md D56)",
+            len(excluded),
+        )
     lighting = load_lighting(raw_root / exdark.classlist_filename)
 
     unknown_categories = sorted(

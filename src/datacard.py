@@ -27,6 +27,7 @@ from src.constants import IMAGE_EXTENSIONS, LIGHTING_TYPES  # noqa: E402
 from src.imaging import open_image  # noqa: E402
 from src.logging_utils import write_json  # noqa: E402
 from src.data.exdark_to_yolo import load_classlist, load_lighting  # noqa: E402
+from src.data.exclusions import split_membership  # noqa: E402
 from src.plots import (  # noqa: E402
     apply_style,
     plot_box_density,
@@ -354,6 +355,9 @@ def write_lighting_distribution(
     out_dir: Path,
     split_map: dict[int, str],
     logger: logging.Logger,
+    *,
+    project_root: Path,
+    exclusions_file: str = "",
 ) -> dict[str, Any] | None:
     """Count images per lighting condition per split, from the authors' labels.
 
@@ -361,11 +365,17 @@ def write_lighting_distribution(
     are the dataset's own statement about what makes an image hard, so they are
     reported next to the derived mean luminance rather than left in a file.
 
+    The counts are of the membership a training run sees: the frames the exclusion
+    list takes out of a split are not counted in it, or the card would describe a
+    split the runs do not use.
+
     Args:
         classlist_path: ``imageclasslist.txt`` from the dataset repository.
         out_dir: Directory for the CSV, the figure and the summary entry.
         split_map: Split column value -> split name.
         logger: Logger.
+        project_root: Project root the exclusion list is resolved against.
+        exclusions_file: Committed exclusion list, relative to the project root.
 
     Returns:
         The summary dictionary, or ``None`` when the class list is absent.
@@ -373,7 +383,14 @@ def write_lighting_distribution(
     if not classlist_path.is_file():
         logger.warning("no %s; skipping the lighting distribution", classlist_path)
         return None
-    splits = load_classlist(classlist_path, split_map)
+    splits, excluded = split_membership(
+        classlist_path, split_map, project_root, exclusions_file
+    )
+    if excluded:
+        logger.info(
+            "lighting distribution: %d duplicate frame(s) are not counted in their split",
+            len(excluded),
+        )
     lighting = load_lighting(classlist_path)
     counts: dict[str, dict[str, int]] = {split: {} for split in SPLIT_ORDER}
     for file_name, split in splits.items():
