@@ -275,9 +275,11 @@ python -c "import cv2, cv2.quality; print(cv2.__version__)"
 ```
 
 Uninstalling the four and installing one last is not tidiness. Installing the contrib wheel first
-and removing the plain one afterwards leaves no `cv2` at all, because the two distributions share
-one `cv2/` directory and the uninstall takes it with them: walked in a bash shell, that order ends
-in `ModuleNotFoundError: No module named 'cv2'`. Clear first, install last.
+and removing the plain one afterwards leaves a broken `cv2`, because the two distributions share
+one `cv2/` directory and the uninstall takes part of it with them. What a reader sees depends on
+what else was in that directory: walked in a bash shell, one such order ended in
+`ModuleNotFoundError: No module named 'cv2'`, and another in a `cv2` that imports but has no
+`__version__` and no `cv2.quality`. Both are the same mistake. Clear first, install last.
 
 **Check the GPU before anything else:**
 
