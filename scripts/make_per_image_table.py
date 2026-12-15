@@ -42,10 +42,10 @@ from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
 from src.logging_utils import write_frame_csv, write_json  # noqa: E402
 from src.metrics import COCO_IOU_THRESHOLDS, match_predictions, score_dataset  # noqa: E402
 from src.stage3 import (  # noqa: E402
+    PerImageCacheError,
     load_per_image_index,
+    read_row_records,
     newest_stage3_run,
-    read_cached_records,
-    recorded_cache,
 )
 from src.stats import per_image_scores  # noqa: E402
 
@@ -134,38 +134,24 @@ class _Refused(Exception):
 def _records_for(entry: dict[str, Any], project_root: Path) -> tuple[str, list[Any]]:
     """The cached frames of one recorded row, or a refusal naming the row.
 
+    The shapes that are about reading the cache are shared with every other reader of the
+    index (``src.stage3.read_row_records``); the frame count is this script's own check,
+    because a table is what must be exactly as long as the row it came from.
+
     Raises:
-        _Refused: when the row records no cache, the cache is not there, a chunk in it cannot
-            be read, or the frames it holds are fewer than the row measured.
+        _Refused: when the row's records cannot be read, or hold fewer frames than the row
+            measured.
     """
-    label = f"{entry.get('detector')}/{entry.get('preprocessing')}/seed{entry.get('seed')}"
     try:
-        cache = recorded_cache(entry, project_root)
-    except KeyError:
-        raise _Refused(
-            f"the per-image record for {label} names no cache, so its frames cannot be found. "
-            "Nothing is written: a table that silently lost frames is worse than no table."
-        ) from None
-    if not cache.is_dir():
-        raise _Refused(
-            f"the per-image records for {label} are not there ({cache}). This table is every "
-            "frame of the run or nothing: a table missing frames would let a reader recompute "
-            "an interval over a sample nobody chose. Restore that row's cache, or point "
-            "--stage3-run at a run whose cache is intact."
-        )
-    try:
-        records = read_cached_records(cache)
-    except (OSError, ValueError) as exc:
-        raise _Refused(
-            f"the cached records for {label} cannot be read ({cache}): {exc}. Nothing is "
-            "written, because a table built from the chunks that did read would be short and "
-            "would not say so."
-        ) from exc
+        label, records = read_row_records(entry, project_root)
+    except PerImageCacheError as refusal:
+        raise _Refused(str(refusal)) from None
     expected = int(entry.get("images") or 0)
     if expected and len(records) != expected:
         raise _Refused(
-            f"{cache} holds {len(records)} frame(s) but the row measured {expected}. Nothing is "
-            "written: a table that silently lost frames is worse than no table."
+            f"the cache for {label} holds {len(records)} frame(s) but the row measured "
+            f"{expected}. Nothing is written: a table that silently lost frames is worse than "
+            "no table."
         )
     return label, records
 
