@@ -2101,3 +2101,41 @@ epoch 1's checkpoint is written, resumes from that checkpoint, and compares both
 
 **Gate.** That test, mutation-checked: setting the epoch counter back to 0 on resume makes it
 fail, so it bites on the resume path rather than on two runs being equal by construction.
+
+### D55. The headline test counted 2,563 images from three runs as independent replicates
+
+**Symptom.** Every statistics table carried a Wilcoxon signed-rank p-value with n = 2,563, a
+Holm-adjusted p beside it, and a verdict of "difference supported" when the three conditions
+held. Nothing in the row said that all 2,563 images came from one training run.
+
+**Root cause.** `compare_grid` averaged a family's seeds per image and then ran the test over
+the images, so the unit of analysis was the image. The treatment is assigned to a training run:
+the images of an arm are that run's output, and the image-to-image spread the interval measured
+is not the spread a second training run would show. A p-value over them counts one run as
+thousands of independent pieces of evidence, which is pseudoreplication. The seed-level
+comparison already existed in `src/stats.py::seed_level_compare`, and its docstring described
+it as the fallback that "decides nothing"; it was reached only when the per-image records were
+missing, so the one comparison the design cannot support was the one the report led with.
+
+**Class.** Measurement, and reporting.
+
+**Cost.** No number has been published from it, so no quoted figure has to be withdrawn. Every
+p-value the report would have printed was smaller than the design can support by an unknown
+factor, and a verdict of "difference supported" beside it would have been quoted as a result
+about the family rather than about three checkpoints.
+
+**Fix.** `seed_level_compare` is the headline comparison and no longer a fallback: one point per
+seed, the mean per-seed paired difference, a percentile bootstrap interval over those points, and
+a verdict that says no significance test is claimed, because the smallest two-sided p three pairs
+can produce is 0.25. `as_descriptive` relabels the image-level comparison: its numbers stay, its
+verdict becomes "descriptive only: images are not independent replicates", and its Holm
+adjustment is dropped rather than carried, since a corrected p reads as a test result. The rows
+carry a `level` column in `stats.csv`, `stats.json` and `stats.md`, the markdown header names the
+unit of analysis and says the p column is descriptive, and the report opens with what each level
+is. Holm now covers only headline rows, which carry no p-value, so the report states that no
+multiplicity correction is applied instead of correcting numbers that support nothing.
+
+**Gate.** `tests/test_stats.py::test_the_headline_row_is_the_seed_level_comparison`,
+`::test_the_image_level_row_is_labelled_descriptive` (built on a fixture where the image-level
+test does reach "difference supported", so the relabelling is what removes the claim), and
+`::test_the_seed_level_headline_never_reports_a_significant_difference`.
