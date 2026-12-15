@@ -23,7 +23,7 @@ __all__ = ["PreflightError", "run_preflight", "expected_recipe_check", "writable
 #: a changed patch size, learning rate, epoch count, contrast or SSIM weight through
 #: the gate; this compares the recipe itself. It changes when the approved recipe
 #: changes, deliberately, and updating it is part of approving a new recipe.
-APPROVED_RECIPE_FINGERPRINT = "8a1ca6d4cb9b6a8a7fb72c3c25dc714ac8a1410260232787886c8857b3dc0e2e"
+APPROVED_RECIPE_FINGERPRINT = "071e180752991edea7eb79fdcd5baf2c116fca95d5f8f63158029fe5aee7c4ed"
 #: Free space needed: data (about 6 GB), cache and runs.
 MIN_FREE_GB = 12.0
 #: What a Colab free session may last. An assumption, not a reading: Colab does not

@@ -117,7 +117,7 @@ def test_the_summary_states_that_the_reported_weights_are_averaged(
 def test_the_vae_records_its_kl_per_epoch(stage2_config, tmp_path: Path) -> None:
     run_dir = tmp_path / "vae"
     result = train_family("vae", 0, stage2_config, get_logger("test"), run_dir, epochs=2)
-    assert result["kl"]["beta"] == pytest.approx(1e-3)
+    assert result["kl"]["beta"] == pytest.approx(1.5e-4)
     assert result["kl"]["epochs_recorded"] == 2
     assert result["kl"]["final"] > 0
     # The share of the loss the KL is worth, and how much of the posterior sits on

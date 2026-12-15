@@ -155,9 +155,12 @@ stage2:
       collapse_patience: 10        # ...for this many epochs, counts as collapse
 
     # Configured ablations. Not run by default; each is one flag away.
-    #   python scripts/train_restoration.py --family vae --beta-kl 0.0001
+    #   python scripts/train_restoration.py --family vae --beta-kl 0.00003
+    # The comparison uses the first entry. The other two are the same weight a
+    # factor of five down and up, so the ablation spans one order of magnitude
+    # around the chosen value rather than three values that are all inert.
     ablation:
-      beta_kl: [0.001, 0.0001, 0.01]
+      beta_kl: [0.00015, 0.00003, 0.00075]
 
     # The objective. Every family reads l1 and ssim; `vae` adds beta_kl, and `gan` adds
     # perceptual and adversarial on top of the same l1 + ssim (src/losses.py applies the ssim
@@ -165,7 +168,26 @@ stage2:
     loss:
       l1: 1.0
       ssim: 1.0
-      beta_kl: 0.001               # 1e-3, on a KL averaged per latent element
+      # 1.5e-4, on a KL that is SUMMED over the latent dimensions and averaged over
+      # the batch (the textbook formulation; src/losses.py). The latent is
+      # 128 x 32 x 32 = 131,072 elements per 256 px crop, so this number is in the
+      # hundreds of nats, not near 1.
+      #
+      # How it was chosen, so a reviewer can check it against the run's own history
+      # rather than take it on trust: beta is set so the KL is about 10 percent of
+      # the loss on the first batch at initialisation - visible, so it shapes the
+      # latent, and not dominant, so the reconstruction still trains. Measured at
+      # initialisation through the real training pipeline (4 batches of 4 at 256 px
+      # crops, the committed augmentation): reconstruction 0.350 (L1 0.183 +
+      # 1-SSIM 0.167), KL 252.6 nats, so 0.10 * 0.350 / 252.6 = 1.4e-4, taken as
+      # 1.5e-4. Every run records the share it actually got as train_kl_share in
+      # history.json, and the summary reports it: if the first real epoch comes out
+      # outside 5 to 15 percent, re-derive beta the same way from that run's
+      # numbers rather than tuning it by hand.
+      # For scale: the same beta on a per-element MEAN KL, which is what this code
+      # used to compute, would have been 131,072 times smaller than the term the
+      # textbook defines.
+      beta_kl: 0.00015
       perceptual: 0.1
       adversarial: 0.1
       perceptual_pretrained: true  # ImageNet VGG16 features; the offline smoke test uses false
