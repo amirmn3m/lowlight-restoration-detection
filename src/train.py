@@ -484,24 +484,26 @@ class _Trainer:
     # -- setup ---------------------------------------------------------------
 
     def _resolve_split(self) -> tuple[LolSplit, str]:
-        """The 440/45 split of the training pairs, from the file or deterministically."""
+        """The 440/45 split of the training pairs: the committed file, or a generated one.
+
+        A configured file that is missing, or that lists different pairs than the disk,
+        raises inside :func:`resolve_split` instead of being rewritten here. Only an
+        empty ``split_file`` generates a split, and a generated one says so in the run
+        summary so a reader can tell it from the recorded 440/45.
+        """
         data = self.restoration.data
         # The stems live in the dark-frame folder; the bright one mirrors them.
         directory = self.cfg.paths.lol_root / data.train_split / "low"
         stems = [path.stem for path in _list_images(directory)]
         split_file = (self.cfg.project_root / data.split_file) if data.split_file else None
         split, source = resolve_split(
-            stems, split_file=split_file, val_count=data.val_count, seed=data.split_seed
+            stems, split_file=split_file, seed=data.split_seed, val_count=data.val_count
         )
         if source == "generated":
             self.logger.warning(
-                "%s, so the %d pairs in %s were split deterministically (seed %d). "
-                "Run scripts/make_lol_split.py to record the split in a file.",
-                (
-                    f"the committed split ({split_file}) does not describe the pairs on disk"
-                    if split_file is not None
-                    else "no split file is configured"
-                ),
+                "no split file is configured, so the %d pairs in %s were split "
+                "deterministically (seed %d) and the halves are recorded only in this "
+                "run's summary. Run scripts/make_lol_split.py to record them in a file.",
                 len(stems),
                 directory,
                 split.seed,

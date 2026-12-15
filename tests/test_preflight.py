@@ -152,6 +152,7 @@ def _data_tree(
 
     from PIL import Image
 
+    from src.config import RestorationDataConfig
     from src.data.lol_split import build_split
 
     project = root / "project"
@@ -173,7 +174,7 @@ def _data_tree(
                 (directory / f"{stem}{lol_suffix}").write_bytes(png_bytes)
     # The committed split describes the real 440/45 pairs, so the fixture writes its own
     # from its own stems: the check compares an assignment, not a union of names.
-    split = build_split(stems, val_count=45)
+    split = build_split(stems, val_count=45, seed=RestorationDataConfig().split_seed)
     (project / "configs" / "lol_split_440_45.json").write_text(
         json.dumps(
             {

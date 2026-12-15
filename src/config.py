@@ -362,7 +362,9 @@ class RestorationDataConfig:
     split_file: str = "configs/lol_split_440_45.json"
     #: Pairs held out for validation when the split has to be generated.
     val_count: int = 45
-    #: Seed of the split. Fixed, and deliberately not a training seed.
+    #: Seed of the split. Fixed, and deliberately not a training seed. This is the only
+    #: copy of the number: ``src/data/lol_split.py`` takes it as an argument, and the run
+    #: summary records the seed and the fingerprint of the halves it produced.
     split_seed: int = 20261212
     #: The held-out test set. Read only by scripts/evaluate_stage2.py.
     test_split: str = "eval15"

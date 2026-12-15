@@ -434,7 +434,14 @@ def data_check(project: Path) -> tuple[bool, str, str]:
                 f"{len(bad)}+ ExDark image(s) will not open, for example {', '.join(bad[:3])}"
             )
 
-    split_path = project / "configs" / "lol_split_440_45.json"
+    # The path, the seed and the validation count come from the configuration's own
+    # defaults rather than a literal repeated here: preflight reads the Stage 1 config,
+    # which carries no split block, and a second copy of "configs/lol_split_440_45.json"
+    # or of the seed is a second place for the split to move unnoticed.
+    from src.config import RestorationDataConfig
+
+    split_config = RestorationDataConfig()
+    split_path = project / split_config.split_file
     if split_path.is_file() and counts[low] == want_train:
         from src.data.datamodule import _list_images
         from src.data.lol_split import check_split_document
@@ -443,9 +450,11 @@ def data_check(project: Path) -> tuple[bool, str, str]:
         # The trainer's own listing, not a `.png` filter: the split it applies is a split
         # of _list_images' output, and a second opinion here is how the two come apart.
         stems = [path.stem for path in _list_images(low)]
-        problems += check_split_document(split, stems)
+        problems += check_split_document(
+            split, stems, seed=split_config.split_seed, val_count=split_config.val_count
+        )
     elif not split_path.is_file():
-        problems.append("configs/lol_split_440_45.json is missing")
+        problems.append(f"{split_config.split_file} is missing")
     # The working size is chosen from the split's own dimension distribution, so the
     # distribution is printed with the data line: a size nobody can check against the run
     # output is a size somebody will later have to take on trust.

@@ -17,10 +17,17 @@ So the 485 are split once, deterministically:
 The split is a function of the sorted stem list and a seed, so it is identical on
 every machine and in every clone; ``configs/lol_split_440_45.json`` records the
 result for the standard release so a reader can check it without running
-anything. If the data on disk is not the standard release, the file no longer
-matches and the split is regenerated deterministically with a warning - the
-result is still the same function of the same names, so no two machines can
-disagree.
+anything.
+
+The seed lives in the configuration (``stage2.restoration.data.split_seed``) and
+is recorded in every run summary, and this module keeps no seed of its own: a
+second copy of the number is a second place for it to move.
+
+A run never regenerates the split. When a split file is configured it is read,
+and a file that is missing, or that describes a different set of pairs than the
+data on disk, stops the run with the command that rewrites it. Regenerating
+quietly would train a run on pairs nobody recorded, and a resume would then
+continue a run on frames its earlier epochs never saw.
 """
 
 from __future__ import annotations
@@ -33,7 +40,6 @@ from typing import Sequence
 
 __all__ = [
     "LolSplit",
-    "SPLIT_SEED",
     "VAL_COUNT",
     "build_split",
     "describe_split",
@@ -43,11 +49,9 @@ __all__ = [
     "write_split_file",
 ]
 
-#: Seed of the shuffle that assigns validation pairs. Not a training seed: it is
-#: fixed so the split can never move, whatever a run's seed is.
-SPLIT_SEED = 20261212
-
-#: Validation pairs taken out of the 485. About 9 percent, which keeps 45 frames
+#: Validation pairs taken out of the 485 when the split has to be generated. The
+#: configured ``stage2.restoration.data.val_count`` is what a run actually uses; this
+#: is the documented default for callers that hold no configuration. About 9 percent, which keeps 45 frames
 #: for a metric whose spread on 15 frames would be dominated by which 15 they are.
 VAL_COUNT = 45
 
@@ -58,7 +62,8 @@ class LolSplit:
 
     train: tuple[str, ...]
     val: tuple[str, ...]
-    seed: int = SPLIT_SEED
+    #: The split seed the halves were drawn with, from the configuration.
+    seed: int
     source: str = "generated"
 
     @property
@@ -74,8 +79,8 @@ class LolSplit:
 def build_split(
     stems: Sequence[str],
     *,
+    seed: int,
     val_count: int = VAL_COUNT,
-    seed: int = SPLIT_SEED,
 ) -> LolSplit:
     """Split a set of stems into train and validation, deterministically.
 
@@ -85,8 +90,8 @@ def build_split(
 
     Args:
         stems: Every available stem, in any order.
+        seed: Seed of the shuffle, from ``stage2.restoration.data.split_seed``.
         val_count: How many to hold out for validation.
-        seed: Seed of the shuffle.
 
     Returns:
         The split, with both halves sorted.
@@ -147,7 +152,7 @@ def load_split_file(path: Path) -> dict:
 
 
 def check_split_document(
-    document: dict, stems: Sequence[str], *, val_count: int = VAL_COUNT, seed: int = SPLIT_SEED
+    document: dict, stems: Sequence[str], *, seed: int, val_count: int = VAL_COUNT
 ) -> list[str]:
     """Problems with a committed split, found by recomputing it, not by comparing unions.
 
@@ -166,7 +171,9 @@ def check_split_document(
             f"the validation half differs from the split recomputed from seed {seed}: "
             f"{len(moved)} stem(s) disagree, for example {moved[:3]}"
         )
-    computed = LolSplit(train=tuple(document["train"]), val=tuple(document["val"])).fingerprint()
+    computed = LolSplit(
+        train=tuple(document["train"]), val=tuple(document["val"]), seed=seed
+    ).fingerprint()
     if document.get("fingerprint") != computed:
         problems.append(
             f"the recorded fingerprint {str(document.get('fingerprint'))[:12]} is not the "
@@ -179,10 +186,10 @@ def resolve_split(
     stems: Sequence[str],
     *,
     split_file: Path | None,
+    seed: int,
     val_count: int = VAL_COUNT,
-    seed: int = SPLIT_SEED,
 ) -> tuple[LolSplit, str]:
-    """The split for the data on disk, preferring the committed file when it fits.
+    """The split for the data on disk: the committed file when one is configured.
 
     A committed file is trusted only after it is checked, not because its union of
     stems happens to match the disk: a pair moved from train to validation leaves the
@@ -192,56 +199,78 @@ def resolve_split(
     being trained on. The check lives here so every caller gets it, the trainer
     included; preflight runs it too, earlier and with a friendlier message.
 
+    Nothing here regenerates a configured file. ``split_file=None`` is the explicit
+    way to ask for a generated split (a synthetic tree, a smoke run); a configured
+    file that is missing, or that lists different pairs than the disk, raises and
+    names ``scripts/make_lol_split.py``, which is the one command that rewrites it.
+
     Args:
         stems: Every stem available in the training split on disk.
-        split_file: The committed file, or ``None`` to generate.
+        split_file: The committed file, or ``None`` to generate the split instead.
+        seed: Seed of the shuffle, from ``stage2.restoration.data.split_seed``.
         val_count: Used when the split has to be generated, and when the file records
             no count of its own.
-        seed: Used when the split has to be generated, and when the file records no
-            seed of its own.
 
     Returns:
         ``(split, source)`` where ``source`` says which of the two paths was
         taken: ``"file"`` or ``"generated"``.
 
     Raises:
-        ValueError: when the committed file describes this data but is not the split
-            its own seed produces, or its fingerprint is not the fingerprint of its
-            own lists. Regenerate it with ``scripts/make_lol_split.py``.
+        ValueError: when the configured file is missing, lists different pairs than
+            the disk, is not the split its own seed produces, or records a
+            fingerprint that is not the fingerprint of its own lists. Regenerate it
+            with ``scripts/make_lol_split.py``.
     """
     available = set(stems)
-    if split_file is not None and Path(split_file).is_file():
-        document = load_split_file(Path(split_file))
-        recorded = set(document["train"]) | set(document["val"])
-        if recorded == available:
-            problems = check_split_document(
-                document,
-                sorted(available),
-                val_count=int((document.get("counts") or {}).get("val", val_count)),
-                seed=int(document.get("seed", seed)),
-            )
-            if problems:
-                raise ValueError(
-                    f"{split_file} describes this data but is not a split of it: "
-                    + "; ".join(problems)
-                    + ". Regenerate it with scripts/make_lol_split.py before training: a "
-                    "file edited by hand keeps the union of stems while moving pairs "
-                    "between train and validation, which no other check would notice."
-                )
-            return (
-                LolSplit(
-                    train=tuple(sorted(document["train"])),
-                    val=tuple(sorted(document["val"])),
-                    seed=int(document.get("seed", seed)),
-                    source="file",
-                ),
-                "file",
-            )
-        # The file describes a different set of frames: regenerate rather than
-        # train on a split that does not match the data. Deterministic, so every
-        # machine that sees the same stems gets the same halves.
-        return build_split(sorted(available), val_count=val_count, seed=seed), "generated"
-    return build_split(sorted(available), val_count=val_count, seed=seed), "generated"
+    if split_file is None:
+        return build_split(sorted(available), seed=seed, val_count=val_count), "generated"
+
+    path = Path(split_file)
+    if not path.is_file():
+        raise ValueError(
+            f"the configured split file {path} does not exist. This run will not invent a "
+            "split in its place: a generated split is in no file, so nothing records which "
+            "pairs were held out. Run scripts/make_lol_split.py to write it, or set "
+            "stage2.restoration.data.split_file empty to generate the split on purpose."
+        )
+    document = load_split_file(path)
+    recorded = set(document["train"]) | set(document["val"])
+    if recorded != available:
+        on_disk = sorted(available - recorded)
+        in_file = sorted(recorded - available)
+        raise ValueError(
+            f"{path} lists {len(recorded)} pair(s), and the data on disk holds {len(available)}: "
+            f"{len(on_disk)} pair(s) on disk are not in it (for example {on_disk[:3]}), and "
+            f"{len(in_file)} pair(s) in it are not on disk (for example {in_file[:3]}). "
+            "This run will not regenerate the file: a rewritten split changes which frames "
+            "a run trains on and which frames chose its best epoch, and a resume would then "
+            "continue on pairs the earlier epochs never saw. Run scripts/make_lol_split.py "
+            "to rewrite it deliberately, and treat the runs made against the old split as "
+            "belonging to that split."
+        )
+    problems = check_split_document(
+        document,
+        sorted(available),
+        seed=int(document.get("seed", seed)),
+        val_count=int((document.get("counts") or {}).get("val", val_count)),
+    )
+    if problems:
+        raise ValueError(
+            f"{split_file} describes this data but is not a split of it: "
+            + "; ".join(problems)
+            + ". Regenerate it with scripts/make_lol_split.py before training: a "
+            "file edited by hand keeps the union of stems while moving pairs "
+            "between train and validation, which no other check would notice."
+        )
+    return (
+        LolSplit(
+            train=tuple(sorted(document["train"])),
+            val=tuple(sorted(document["val"])),
+            seed=int(document.get("seed", seed)),
+            source="file",
+        ),
+        "file",
+    )
 
 
 def describe_split(split: LolSplit, source: str) -> dict:

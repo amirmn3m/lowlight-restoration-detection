@@ -571,6 +571,85 @@ def test_every_family_trains_on_the_same_crops_and_a_new_view_each_epoch(
     )
 
 
+def _config_with_split_file(tmp_path: Path, split_path: Path):
+    """The real Stage 2 config over synthetic pairs, with a split file it must read."""
+    data_root = tmp_path / "data"
+    build_synthetic_lol(
+        data_root / "raw" / "lol" / "lol_dataset", train_pairs=6, val_pairs=3, size=(96, 64)
+    )
+    return load_config(
+        CONFIG,
+        [
+            f"paths.data_root={data_root}",
+            "device=cpu",
+            "num_workers=0",
+            "stage2.restoration.batch=2",
+            "stage2.restoration.eval_batch=2",
+            "stage2.restoration.data.patch_size=64",
+            f'stage2.restoration.data.split_file="{split_path}"',
+            "stage2.restoration.data.val_count=2",
+            "stage2.restoration.preview_images=0",
+            "stage2.restoration.epochs=1",
+            "stage2.restoration.loss.perceptual_pretrained=false",
+            "stage2.restoration.eval_lpips=false",
+        ],
+    )
+
+
+def _write_split_over_synthetic_pairs(tmp_path: Path, config) -> tuple[Path, object]:
+    """Write a split file over the synthetic pairs, with the configured seed."""
+    from src.data.lol_split import build_split, write_split_file
+
+    data = config.stage2.restoration.data
+    directory = config.paths.lol_root / data.train_split / "low"
+    stems = sorted(path.stem for path in directory.glob("*.png"))
+    split = build_split(stems, seed=data.split_seed, val_count=data.val_count)
+    path = write_split_file(tmp_path / "split.json", split)
+    return path, split
+
+
+def test_the_trainer_reads_the_configured_split_file_rather_than_generating_one(tmp_path: Path) -> None:
+    """The file a run reads is the file that was committed, and the summary says so.
+
+    A generated split is a split no file records: the pairs held out exist only inside
+    that run, so a second run of the same seed on a tree with one more pair quietly
+    trains and validates on different frames. The trainer has to take the configured
+    file's halves, record the fingerprint of exactly those halves, and say where they
+    came from.
+    """
+    placeholder = tmp_path / "split.json"
+    config = _config_with_split_file(tmp_path, placeholder)
+    path, split = _write_split_over_synthetic_pairs(tmp_path, config)
+
+    run_dir = tmp_path / "run"
+    result = train_family("ae", 0, config, get_logger("test"), run_dir)
+
+    assert result["split"]["source"] == "file"
+    assert result["split"]["seed"] == split.seed
+    assert result["split"]["counts"] == {"train": 4, "val": 2}
+    assert result["split"]["fingerprint"] == split.fingerprint()
+    written = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+    assert written["split"]["fingerprint"] == split.fingerprint()
+    assert written["split"]["source"] == "file"
+
+
+def test_the_trainer_refuses_a_split_file_that_does_not_describe_the_pairs(tmp_path: Path) -> None:
+    """The run stops rather than rewriting the file it was given.
+
+    Rewriting it here would change which frames the run trains on and which frames
+    choose its best epoch, silently, and a resume against the old checkpoint would
+    then continue on pairs the earlier epochs never saw.
+    """
+    from src.data.lol_split import build_split, write_split_file
+
+    stale = write_split_file(
+        tmp_path / "split.json", build_split([f"other{index}" for index in range(6)], seed=0, val_count=2)
+    )
+    config = _config_with_split_file(tmp_path, stale)
+    with pytest.raises(ValueError, match="will not regenerate"):
+        train_family("ae", 0, config, get_logger("test"), tmp_path / "run")
+
+
 def test_resuming_refuses_a_checkpoint_from_another_split(stage2_config, tmp_path: Path) -> None:
     """The split file's path is in the recipe; the pairs inside it are not.
 

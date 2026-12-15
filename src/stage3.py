@@ -168,6 +168,12 @@ class RestorationCheckpoint:
     #: A published arm carries its licence into every row and into the table, because the
     #: Zero-DCE weights are CC BY-NC 4.0 and that is a condition of reporting them.
     licence: str = ""
+    #: Fingerprint of the 440/45 split the Stage 2 run trained on, from its checkpoint.
+    #: Two seeds of one family are only comparable when this matches: a family mean over
+    #: seeds that saw different frames is a mean over different experiments. Empty for a
+    #: published arm, which has no split of ours, and for a checkpoint written before the
+    #: fingerprint was recorded.
+    split_fingerprint: str = ""
 
     @property
     def label(self) -> str:
@@ -276,6 +282,7 @@ def load_restoration(
         weights=weights,
         parameters=parameters,
         weights_sha256=state_dict_sha256(model.state_dict()),
+        split_fingerprint=str(checkpoint.get("split_fingerprint") or ""),
     )
     if logger is not None:
         logger.info(
@@ -1235,6 +1242,9 @@ def measure_row(
         # Recorded relative to the project root: a Stage 3 row measured on a laptop and
         # read by a session on Colab has to name the run the way the reader can find it.
         "restoration_run": record_path(restoration.run_dir, cfg.project_root),
+        # The 440/45 split the checkpoint trained on. Carried into the row so the table
+        # can refuse to average two seeds that saw different frames.
+        "split_fingerprint": restoration.split_fingerprint,
         "published": bool(getattr(restoration, "published", False)),
         "licence": str(getattr(restoration, "licence", "")),
         "images": result.images,
@@ -1521,6 +1531,19 @@ def aggregate_table(
                 "mean uses the most trained row of each seed"
             )
         group = [by_seed[seed] for seed in sorted(by_seed)]
+        # One experiment, repeated over seeds. Two seeds trained on different 440/45
+        # splits are two different experiments: averaging them would report a number no
+        # seed produced, and the split decides which frames chose each run's best epoch.
+        # A row with no fingerprint predates the field (or is a published arm) and cannot
+        # contradict one that has it.
+        splits = sorted({str(item.get("split_fingerprint") or "") for item in group} - {""})
+        if len(splits) > 1:
+            raise ValueError(
+                f"{model} {family}: the seeds were trained on different train/validation "
+                f"splits ({', '.join(value[:12] for value in splits)}), so their mean is not "
+                "a mean over one experiment. Re-measure the seeds on the split the paper "
+                "describes, or report them as separate rows."
+            )
         map50_mean, map50_std = _mean_std([_finite(item["map50"]) for item in group])
         map95_mean, map95_std = _mean_std([_finite(item["map50_95"]) for item in group])
         restore = [_finite(item.get("restore_ms")) for item in group]
@@ -1545,6 +1568,9 @@ def aggregate_table(
                 "alpha": alpha,
                 "seeds": [int(item["seed"]) for item in group],
                 "seeds_used": used,
+                # The split every seed in this mean trained on, so the table says which
+                # frames the number describes.
+                "split_fingerprint": splits[0] if splits else "",
                 "map50": {"mean": map50_mean, "std": map50_std,
                           "values": [_finite(item["map50"]) for item in group]},
                 "map50_95": {"mean": map95_mean, "std": map95_std,

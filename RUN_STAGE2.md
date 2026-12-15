@@ -197,4 +197,4 @@ time.
 | `LPIPS needs the 'lpips' package` | `pip install lpips==0.1.4`. Without it PSNR and SSIM still work and `lpips` is recorded as null |
 | The run hangs on Windows | `--override num_workers=0` |
 | `budget_completed: false` in `results.json` | The divergence guard fired. That run is not a result: look at the log, fix what diverged, retrain |
-| `the committed split ... does not describe the pairs on disk` | Step 1 above: regenerate and commit the split file |
+| `the configured split file ... does not exist`, or `lists N pair(s), and the data on disk holds M` | Step 1 above: `scripts/make_lol_split.py` rewrites it, then commit the new file. A run never rewrites it for you |
