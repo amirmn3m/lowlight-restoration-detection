@@ -26,7 +26,7 @@ from tqdm import tqdm  # noqa: E402
 from src.constants import IMAGE_EXTENSIONS, LIGHTING_TYPES  # noqa: E402
 from src.imaging import open_image  # noqa: E402
 from src.logging_utils import write_json  # noqa: E402
-from src.data.exdark_to_yolo import load_classlist, load_lighting  # noqa: E402
+from src.data.exdark_to_yolo import load_lighting  # noqa: E402
 from src.data.exclusions import split_membership  # noqa: E402
 from src.plots import (  # noqa: E402
     apply_style,
