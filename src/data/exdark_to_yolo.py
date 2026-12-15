@@ -534,7 +534,11 @@ def convert_exdark_to_yolo(
             f"{missing[:5]}. Expected them under {images_dir}."
         )
 
-    unlisted = sorted(name for name in records if name not in classlist)
+    # The frames the exclusion list took out of a split are in the official list, so they
+    # are not "unlisted": counting them here reported the ten deliberate exclusions as ten
+    # annotation files with no split, right after the line that said they were excluded.
+    dropped = {exclusion.image for exclusion in excluded}
+    unlisted = sorted(name for name in records if name not in classlist and name not in dropped)
     if unlisted:
         logger.warning(
             "%d annotated image(s) are not in the official split list and are ignored, "

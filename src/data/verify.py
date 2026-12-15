@@ -487,7 +487,11 @@ def verify_exdark(cfg: Config, logger: logging.Logger, check_official_totals: bo
             f"{len(missing_images)} listed image(s) missing on disk: {missing_images[:5]}",
         )
     )
-    unlisted = sorted(name for name in records if name not in classlist)
+    # Frames the exclusion list took out of a split are still in the official list, so they
+    # are not unlisted. Counting them here turned the ten deliberate exclusions into a
+    # warning that read as ten annotation files with no split.
+    dropped = {exclusion.image for exclusion in excluded}
+    unlisted = sorted(name for name in records if name not in classlist and name not in dropped)
     checks.append(
         _check(
             "exdark.annotations_in_split_list",
