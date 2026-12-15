@@ -1066,7 +1066,7 @@ def correct_across_tables(
     *,
     alpha: float = ALPHA,
 ) -> int:
-    """Apply **one** Holm correction across every test in every table.
+    """Apply **one** Holm correction across every test in the tables it is given.
 
     :func:`compare_grid` corrects within one grid, which is one metric for one detector. The
     report prints several tables side by side and a reader compares across them: a correction
@@ -1074,6 +1074,12 @@ def correct_across_tables(
     and fail in another. This applies the correction over the whole set and rewrites each
     test's ``p_adjusted``, ``holm_tests`` and verdict, so every row states how many tests its
     p-value was corrected for.
+
+    The caller decides the family. ``scripts/run_stats.py`` passes the headline tests only,
+    because the descriptive image-level rows are relabelled by :func:`as_descriptive`, which
+    drops the adjustment on purpose: a corrected p reads as a test result and those rows are
+    not tests. On this design the family is empty - a headline row with three runs claims no
+    p-value - so the report correctly prints that no row enters a correction at all.
 
     Args:
         tables: ``{table name: tests}``, in the order the report will print them.
@@ -1466,6 +1472,11 @@ def compare_grid(
     min_pairs: int = MIN_PAIRS,
 ) -> list[PairedTest]:
     """Every family against every baseline, with Holm applied across the whole grid.
+
+    The adjusted p-value and the verdict it produces are what a caller that wants a decision
+    should read. ``scripts/run_stats.py`` does not: it relabels these rows as descriptive with
+    :func:`as_descriptive`, which drops the adjustment deliberately, because the images of one
+    arm are not independent replicates and a corrected p there would read as a test result.
 
     This is the comparison the thesis needs and the reason the correction exists: nine
     tests (three families by three baselines) are run at once, so an uncorrected p-value
