@@ -1195,13 +1195,19 @@ their own: the baseline rows they describe are the native-size ones the paper do
 against, and the latency table is machine specific. Training curves and per-row detection figures
 are not missing either - the training and Stage 3 steps write them into their own run directories.
 
-**Four artifacts this table does not list, because the run does not produce them:** the
-capacity table (parameters and MACs), the minimum detectable effect, the failure-case table and
-the compute table. They are built as `scripts/make_capacity_table.py`, `scripts/make_mde.py`,
-`scripts/find_failure_cases.py` and `scripts/make_runtime_table.py`, each writing a run directory
-of its own, and `docs/PAPER_ARTIFACTS.md` lists every table and figure the paper needs in the
-order it appears, with what produces each one, the filename it lands as, and its status today -
-including the questions that are not artifacts at all.
+**Eight artifacts this table does not list, because the run does not produce them.** Four are
+paper tables: the capacity table (parameters and MACs), the minimum detectable effect, the
+failure-case table and the compute table, built as `scripts/make_capacity_table.py`,
+`scripts/make_mde.py`, `scripts/find_failure_cases.py` and `scripts/make_runtime_table.py`. Four
+are the tables a reader rebuilds to check a number rather than to print it:
+`scripts/make_per_image_table.py` (one row per frame, arm and class), `scripts/make_frame_list.py`
+(each row's frames with their sha256), `scripts/make_claim_index.py` (every printed number and the
+field it came from) and `scripts/make_restoration_pixel_summary.py` (what each arm did to the
+pixels). Each writes a run directory of its own; none is a step in `run_grid.py`, and
+`RUN_STAGE3.md` section 4 carries the four reader tables' commands. `docs/PAPER_ARTIFACTS.md` lists
+every table and figure the paper needs in the order it appears, with what produces each one, the
+filename it lands as, and its status today - including the questions that are not artifacts at
+all.
 
 One distinction in that table is easy to get wrong. The baseline lines printed at the top of
 `stage3_table.md` are the run's **own** re-measurement of `none` / `gamma` / `clahe` at
