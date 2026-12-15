@@ -37,6 +37,7 @@ from src.data.exdark_to_yolo import (
     SPLITS,
     ConversionError,
     annotation_source_path,
+    label_anomalies,
     load_coco_annotations,
     load_exdark_annotations,
     normalise_box,
@@ -765,6 +766,19 @@ def verify_converted(cfg: Config, logger: logging.Logger) -> list[Check]:
         )
         checks.append(
             _check(f"yolo.{split}.boxes", True, f"{split_boxes} boxes", severity="info")
+        )
+        # A repeated box is counted twice in every number built from this split, and nothing
+        # else in the pipeline says so: the second copy can never be matched, so recall is
+        # quietly lower than it should be. Reported, never refused and never deduped.
+        repeated = label_anomalies(labels_dir, range(len(cfg.data.classes)))
+        checks.append(
+            _check(
+                f"yolo.{split}.duplicate_boxes",
+                True,
+                f"{repeated['duplicate']} repeated box(es) and {repeated['out_of_range']} "
+                f"out-of-range class id(s): {repeated['files'][:3]}",
+                severity="warning" if (repeated["duplicate"] or repeated["out_of_range"]) else "info",
+            )
         )
 
     report_path = root / "conversion_report.json"

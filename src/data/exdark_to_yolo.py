@@ -462,6 +462,86 @@ def count_boxes_per_class(labels_dir: Path, n_classes: int) -> list[int]:
     return counts
 
 
+def label_anomalies(labels_dir: Path, allowed: Iterable[int], *, examples: int = 5) -> dict[str, Any]:
+    """Count the annotations in a YOLO tree that a run will not use as written.
+
+    Two shapes, both silent before this existed:
+
+    * a class id the split does not score. ``build_ground_truth`` keeps only the classes
+      the split scores, so such a line is dropped: the annotation vanishes from the ground
+      truth and the only symptom is a lower instance count in a table nobody checks against
+      the label files.
+    * the same box written twice. Both copies stay, so the instance count is inflated and
+      the second copy can never be matched, which quietly costs recall.
+
+    Neither is refused and neither is fixed here: a stray label should not stop a run, and
+    deduping would change the ground truth in the other direction. The count is what makes
+    the problem visible, so it is reported wherever the split is described.
+
+    Args:
+        labels_dir: Directory of ``.txt`` label files, one image per file.
+        allowed: The class ids this tree's labels are written in and the split scores. The
+            converted ExDark tree uses ExDark ids 0..11; the COCO-space tree uses the twelve
+            COCO ids those map to, so a range check would be wrong for one of them.
+        examples: How many offending ``file:line`` references to name.
+
+    Returns:
+        ``{"out_of_range": int, "duplicate": int, "files": [str, ...]}``, where ``files``
+        names the first few offenders as ``name:line`` (or ``name`` for a duplicate).
+    """
+    out_of_range = 0
+    duplicate = 0
+    files: list[str] = []
+    out_of_range_files: list[str] = []
+    duplicate_files: list[str] = []
+    if not labels_dir.is_dir():
+        return {
+            "out_of_range": 0,
+            "duplicate": 0,
+            "files": files,
+            "out_of_range_files": out_of_range_files,
+            "duplicate_files": duplicate_files,
+        }
+    allowed_ids = {int(value) for value in allowed}
+    for label_path in sorted(labels_dir.glob("*.txt")):
+        seen: set[tuple[int, float, float, float, float]] = set()
+        for line_number, line in enumerate(
+            label_path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            parts = line.split()
+            if not parts:
+                continue
+            try:
+                class_id = int(parts[0])
+                box = tuple(float(value) for value in parts[1:5])
+            except (IndexError, ValueError):
+                # A malformed line is a different defect with its own readers; this function
+                # counts only the two that stay silent once the line parses.
+                continue
+            if class_id not in allowed_ids:
+                out_of_range += 1
+                if len(out_of_range_files) < examples:
+                    out_of_range_files.append(f"{label_path.name}:{line_number}")
+                if len(files) < examples:
+                    files.append(f"{label_path.name}:{line_number}")
+                continue
+            key = (class_id, *box)
+            if key in seen:
+                duplicate += 1
+                if len(duplicate_files) < examples:
+                    duplicate_files.append(f"{label_path.name}:{line_number}")
+                if len(files) < examples:
+                    files.append(f"{label_path.name}:{line_number}")
+            seen.add(key)
+    return {
+        "out_of_range": out_of_range,
+        "duplicate": duplicate,
+        "files": files,
+        "out_of_range_files": out_of_range_files,
+        "duplicate_files": duplicate_files,
+    }
+
+
 def convert_exdark_to_yolo(
     cfg: Config,
     logger: logging.Logger,
