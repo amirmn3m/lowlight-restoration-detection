@@ -37,6 +37,7 @@ restored frame in memory.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import time
@@ -2180,9 +2181,17 @@ def baseline_fingerprint(
         "split": str(cfg.baseline.split),
         "chunk_images": int(chunk_images),
         "preprocessing": preprocess.name,
-        "gamma": float(getattr(preprocess, "gamma", 0.0) or 0.0),
-        "clip_limit": float(getattr(preprocess, "clip_limit", 0.0) or 0.0),
-        "tile_grid": int(getattr(preprocess, "tile_grid", 0) or 0),
+        # Every parameter of the variant, read from the spec's own fields instead of a
+        # hand-written list. The list named `clip_limit` and `tile_grid`, which are not fields
+        # of `PreprocessSpec` (`clahe_clip_limit` and `clahe_tile_size` are), so both read 0.0
+        # and changing the CLAHE settings left the cached detections valid: the row would
+        # have carried the old variant's numbers under the new variant's label. Taking the
+        # fields means a parameter added to the spec cannot be missing from the key either.
+        "preprocessing_parameters": {
+            field.name: getattr(preprocess, field.name)
+            for field in dataclasses.fields(preprocess)
+            if field.name != "name"
+        },
         # The frame size the detections were made on. A baseline cached at native size cannot
         # be reused by a run that now works at 640, and the fingerprint is where that is
         # decided rather than where it is discovered.

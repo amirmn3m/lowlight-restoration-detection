@@ -36,6 +36,7 @@ from src.models.unet import RestorerOutput
 from src.stage3 import (
     RestorerTransform,
     aggregate_table,
+    baseline_fingerprint,
     cache_fingerprint,
     UnmeasurableArmsError,
     collect_records,
@@ -2732,3 +2733,34 @@ def test_the_table_refuses_a_run_whose_cache_is_missing(tmp_path: Path, monkeypa
     assert code == 2
     written = list((tmp_path / "outputs").rglob("per_image_scores.csv"))
     assert written == [], "a table was written for a run whose records are missing"
+
+
+def test_the_baseline_fingerprint_carries_every_parameter_of_the_variant(
+    stage3_config: Config,
+) -> None:
+    """Changing a CLAHE setting has to invalidate the cached baseline detections.
+
+    The key named its variant parameters by hand, as ``clip_limit`` and ``tile_grid``, which
+    are not fields of ``PreprocessSpec`` (``clahe_clip_limit`` and ``clahe_tile_size`` are), so
+    both read 0.0. A run that changed the clip limit then reused the detections measured with
+    the old one and printed them under the new variant's label.
+    """
+    from src.config import ModelSpec, PreprocessSpec
+
+    spec = ModelSpec(name="yolo26s", weights="yolo26s.pt", role="primary")
+    default = baseline_fingerprint(
+        stage3_config, spec, PreprocessSpec(name="clahe"), 512, gt_sha256="g"
+    )
+    clipped = baseline_fingerprint(
+        stage3_config, spec, PreprocessSpec(name="clahe", clahe_clip_limit=3.0), 512, gt_sha256="g"
+    )
+    tiled = baseline_fingerprint(
+        stage3_config, spec, PreprocessSpec(name="clahe", clahe_tile_size=4), 512, gt_sha256="g"
+    )
+    assert default["preprocessing_parameters"] == {
+        "gamma": 0.6,
+        "clahe_clip_limit": 2.0,
+        "clahe_tile_size": 8,
+    }
+    assert default != clipped
+    assert default != tiled
