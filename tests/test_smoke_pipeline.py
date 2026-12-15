@@ -496,3 +496,29 @@ def test_the_data_card_says_so_when_it_cannot_check_the_split(
         logger=LOGGER,
     )
     assert card.summary["membership"] == {"checked": False, "non_member_frames": {}}
+
+
+def test_the_label_anomaly_count_says_which_set_it_covers(
+    smoke_config: Config, tmp_path: Path
+) -> None:
+    """--limit cuts the frames the card measures, not the label files it counts anomalies in.
+
+    The anomaly count is read from every label file in the split, so a limited card showed a
+    count larger than the sample beside it with nothing saying which set it described.
+    """
+    convert_exdark_to_yolo(smoke_config, LOGGER)
+    card = build_exdark_data_card(
+        smoke_config.paths.exdark_yolo,
+        tmp_path / "card",
+        class_names=smoke_config.data.classes,
+        sample_size=0,
+        brightness_bins=10,
+        seed=0,
+        logger=LOGGER,
+        limit_per_split=1,
+    )
+    assert card.summary["measured_images"] == 3
+    anomalies = card.summary["label_anomalies"]
+    assert anomalies
+    for split, found in anomalies.items():
+        assert "every label file in the split" in found["covers"], split
