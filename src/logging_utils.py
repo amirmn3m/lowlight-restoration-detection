@@ -186,6 +186,21 @@ def write_text(path: Path, text: str) -> Path:
     return path
 
 
+def write_text_atomic(path: Path, text: str) -> Path:
+    """Write ``text`` through a ``.part`` file and a rename, like :func:`write_json_atomic`.
+
+    A file that is rewritten every epoch - ``history.csv`` is - can be read by something else at
+    the moment it is being replaced: a notebook carrying the tree to a Drive, a monitor, a second
+    look. Written in place, a reader can catch it empty or half a line long, and the rename means
+    a reader sees the previous version or the whole new one.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(path.suffix + ".part")
+    part.write_text(text, encoding="utf-8")
+    os.replace(part, path)
+    return path
+
+
 def log_mapping(logger: logging.Logger, title: str, values: Mapping[str, Any]) -> None:
     """Log a mapping as aligned ``key: value`` lines under a title."""
     logger.info("%s", title)

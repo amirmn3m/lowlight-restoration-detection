@@ -63,7 +63,13 @@ from src.data.lol_split import LolSplit, describe_split, resolve_split
 from src.diagnostics import diagnose_training
 from src.ema import ModelEMA
 from src.image_metrics import LPIPSMetric, LPIPSUnavailable, ScoreAccumulator, psnr, ssim
-from src.logging_utils import copy_config_into_run, write_json, write_text
+from src.logging_utils import (
+    copy_config_into_run,
+    write_json,
+    write_json_atomic,
+    write_text,
+    write_text_atomic,
+)
 from src.losses import RestorationObjective, adversarial_loss
 from src.models import build_discriminator, count_parameters, parameter_table
 from src.models import build_restorer as _build_restorer
@@ -842,6 +848,16 @@ class _Trainer:
         copy_config_into_run(self.cfg, self.run_dir)
         if resume is not None:
             self.load_checkpoint(resume)
+            # The best-by-validation weights are a separate file. A run directory that resumed
+            # from another directory's last.pt has no best.pt of its own, and if the remaining
+            # epochs never beat the loaded best, the loop never writes one - while results.json
+            # and summary.md name it. Bring the sibling across first.
+            if not (self.run_dir / "best.pt").is_file():
+                sibling = Path(resume).with_name("best.pt")
+                if sibling.is_file():
+                    save_atomically(
+                        lambda target: shutil.copyfile(sibling, target), self.run_dir / "best.pt"
+                    )
             if self.state.epoch >= self.epochs:
                 # The checkpoint is already at the end of the budget, so this
                 # loop has nothing left to train. Copy its weights in anyway: a
@@ -854,10 +870,14 @@ class _Trainer:
                     self.state.epoch,
                     self.epochs,
                 )
-                shutil.copyfile(resume, self.run_dir / "last.pt")
+                save_atomically(
+                    lambda target: shutil.copyfile(resume, target), self.run_dir / "last.pt"
+                )
                 best = Path(resume).with_name("best.pt")
                 if best.is_file():
-                    shutil.copyfile(best, self.run_dir / "best.pt")
+                    save_atomically(
+                        lambda target: shutil.copyfile(best, target), self.run_dir / "best.pt"
+                    )
 
         self.logger.info("=" * 78)
         for key, value in self.describe().items():
@@ -981,14 +1001,19 @@ class _Trainer:
     # -- outputs -------------------------------------------------------------
 
     def _write_history(self) -> Path:
-        """Write the history as JSON and as a CSV that opens in Excel."""
+        """Write the history as JSON and as a CSV that opens in Excel.
+
+        Both are rewritten every epoch, so both go through a temporary and a rename: anything
+        reading the run directory while training is in progress - a notebook carrying it to a
+        Drive, a monitor - then sees the previous epoch's file or this one, never a truncated one.
+        """
         history = self.state.history
-        write_json(self.run_dir / "history.json", history)
+        write_json_atomic(self.run_dir / "history.json", history)
         keys = _history_keys(history)
         lines = [",".join(keys)]
         for row in history:
             lines.append(",".join(_format_csv(row.get(key)) for key in keys))
-        return write_text(self.run_dir / "history.csv", "\n".join(lines) + "\n")
+        return write_text_atomic(self.run_dir / "history.csv", "\n".join(lines) + "\n")
 
     def _finish(self, *, guard_reason: str | None = None) -> dict[str, Any]:
         """Write the figures, the results and the summary, and return the result.
@@ -1030,6 +1055,9 @@ class _Trainer:
 
         metric = self.restoration.selection_metric
         diagnosis = diagnose_training(columns, _diagnostics_patience(self.restoration))
+        # Named only if it is there. A resumed run can finish without one (see run()).
+        best_checkpoint = self.run_dir / "best.pt"
+        best_file = str(best_checkpoint) if best_checkpoint.is_file() else None
         primary_row = history[-1]
         best_row = max(history, key=lambda row: row.get(f"val_{metric}", float("-inf")))
         kl_values = [
@@ -1054,7 +1082,7 @@ class _Trainer:
             },
             "best_by_validation": {
                 "epoch": int(best_row["epoch"]),
-                "checkpoint": str(self.run_dir / "best.pt"),
+                "checkpoint": best_file,
                 "psnr": best_row.get("val_psnr"),
                 "ssim": best_row.get("val_ssim"),
                 "lpips": best_row.get("val_lpips"),
@@ -1075,7 +1103,7 @@ class _Trainer:
             "history": str(self.run_dir / "history.json"),
             "checkpoints": {
                 "last": str(self.run_dir / "last.pt"),
-                "best": str(self.run_dir / "best.pt"),
+                "best": best_file,
             },
             "figures": figures,
             "seconds": round(time.time() - self.started, 1),
@@ -1130,9 +1158,17 @@ class _Trainer:
             f"| LPIPS | {_number(primary['lpips'], 4)} | {_number(best['lpips'], 4)} | "
             f"{_number(baseline['lpips'], 4)} |",
             "",
-            "The primary row is the last epoch of the fixed budget and is the number the "
-            "comparison uses. The secondary row is the best epoch by validation PSNR, kept so "
-            "the two can be compared; it is what `best.pt` holds.",
+            (
+                "The primary row is the last epoch of the fixed budget and is the number the "
+                "comparison uses. The secondary row is the best epoch by validation PSNR, kept "
+                "so the two can be compared; it is what `best.pt` holds."
+                if result["checkpoints"]["best"]
+                else "The primary row is the last epoch of the fixed budget and is the number "
+                "the comparison uses. The secondary row is the best epoch by validation PSNR, "
+                "kept so the two can be compared; its weights are not in this directory (the run "
+                "resumed from a checkpoint with no `best.pt` beside it), so quote the number, not "
+                "a file."
+            ),
         ]
         if result["diagnosis_text"]:
             lines += ["", result["diagnosis_text"]]
