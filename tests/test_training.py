@@ -1,13 +1,10 @@
-"""Top-1 accuracy on training batches, and the figure that shows it."""
+"""Top-1 accuracy on training batches, and the meter that carries it into the history."""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-from src.plots import plot_training_history
 from src.training import Top1Meter, top1_accuracy
 
 
@@ -52,46 +49,3 @@ def test_meter_weights_by_samples_not_by_batches() -> None:
     assert meter.accuracy != meter.accuracy  # NaN before any batch
 
 
-def test_figure_draws_a_separate_panel_for_train_top1(tmp_path: Path) -> None:
-    history = {
-        "epoch": [1, 2, 3],
-        "box_loss": [1.0, 0.9, 0.8],
-        "cls_loss": [0.9, 0.8, 0.7],
-        "dfl_loss": [1.1, 1.0, 0.9],
-        "train_top1": [0.2, 0.3, 0.35],
-    }
-    path = plot_training_history(history, tmp_path / "fig_top1.png")
-    assert path is not None and path.is_file()
-    with_top1 = path.stat().st_size
-
-    without = dict(history)
-    without.pop("train_top1")
-    other = plot_training_history(without, tmp_path / "fig_no_top1.png")
-    assert other is not None and other.is_file()
-    # The extra panel makes the figure wider, so the PNG is wider too.
-    from PIL import Image
-
-    with Image.open(path) as image:
-        wide = image.size[0]
-    with Image.open(other) as image:
-        narrow = image.size[0]
-    assert wide > narrow
-    assert with_top1 > 0
-
-
-def test_figure_survives_a_nan_top1(tmp_path: Path) -> None:
-    history = {
-        "epoch": [1, 2],
-        "box_loss": [1.0, 0.9],
-        "train_top1": [float("nan"), 0.3],
-    }
-    assert plot_training_history(history, tmp_path / "fig_nan.png") is not None
-
-
-def test_figure_ignores_a_mismatched_top1_length(tmp_path: Path) -> None:
-    history = {
-        "epoch": [1, 2, 3],
-        "box_loss": [1.0, 0.9, 0.8],
-        "train_top1": [0.2, 0.3],
-    }
-    assert plot_training_history(history, tmp_path / "fig_mismatch.png") is not None

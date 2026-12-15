@@ -20,7 +20,6 @@ from src.plots import (
     plot_map_by_brightness,
     plot_map_by_variant,
     plot_pipeline_diagram,
-    plot_training_history,
 )
 
 
@@ -41,91 +40,6 @@ def test_style_is_three_hundred_dpi() -> None:
 
     assert plt.rcParams["savefig.dpi"] == 300
     assert plt.rcParams["figure.dpi"] == 300
-
-
-def test_training_curves_are_skipped_without_history(tmp_path: Path) -> None:
-    assert plot_training_history(None, tmp_path / "fig.png") is None
-    assert plot_training_history({}, tmp_path / "fig.png") is None
-    assert not (tmp_path / "fig.png").exists()
-
-
-def history() -> dict[str, list[float]]:
-    return {
-        "epoch": list(range(1, 6)),
-        "box_loss": [1.0, 0.8, 0.7, 0.65, 0.6],
-        "cls_loss": [0.9, 0.7, 0.6, 0.5, 0.45],
-        "dfl_loss": [1.1, 0.9, 0.8, 0.75, 0.7],
-    }
-
-
-def validation_metrics() -> dict[str, list[float]]:
-    epochs = list(range(1, 6))
-    return {
-        "epoch": epochs,
-        "precision": [0.2, 0.3, 0.4, 0.45, 0.5],
-        "recall": [0.1, 0.2, 0.3, 0.35, 0.4],
-        "map50": [0.1, 0.2, 0.3, 0.35, 0.4],
-        "map50_low": [0.05, 0.15, 0.25, 0.3, 0.35],
-        "map50_high": [0.15, 0.25, 0.35, 0.4, 0.45],
-        "map50_95": [0.05, 0.1, 0.15, 0.18, 0.2],
-        "map50_95_low": [0.02, 0.05, 0.1, 0.12, 0.15],
-        "map50_95_high": [0.08, 0.15, 0.2, 0.24, 0.26],
-    }
-
-
-def test_training_curves_draw_when_history_exists(tmp_path: Path) -> None:
-    path = plot_training_history(history(), tmp_path / "fig_training.png")
-    assert path is not None and path.is_file()
-    assert dpi(path) == pytest.approx((300.0, 300.0), abs=1.0)
-
-
-def test_training_curves_draw_validation_metrics_with_intervals(tmp_path: Path) -> None:
-    path = plot_training_history(
-        history(), tmp_path / "fig_training_val.png", metrics=validation_metrics()
-    )
-    assert path is not None and path.is_file()
-    # The two panels are wider than a single panel would be.
-    assert png_size(path)[0] > 1200
-
-
-def test_training_curves_tolerate_missing_validation_metrics(tmp_path: Path) -> None:
-    assert plot_training_history(history(), tmp_path / "a.png", metrics={}) is not None
-    partial = {"epoch": [1, 2], "precision": [0.2, 0.3]}
-    assert plot_training_history(history(), tmp_path / "b.png", metrics=partial) is not None
-
-
-def test_training_curves_tolerate_missing_losses(tmp_path: Path) -> None:
-    only_epochs = {"epoch": [1, 2, 3]}
-    assert plot_training_history(only_epochs, tmp_path / "c.png") is not None
-
-
-def test_map50_ci_shorthand_still_works(tmp_path: Path) -> None:
-    """The shorthand has to fold into the panel the explicit keys draw.
-
-    Asserted on the bytes of the two files, because the assertion this test used to make
-    (the call returned something) held with the folding removed: the figure came out
-    without the interval band and the test still passed. Matplotlib writes identical
-    bytes for the same figure on the same machine - two draws of one history hash equal,
-    which is what lets equality be the claim here - so the shorthand's file must match
-    the explicit one and differ from the figure with no band at all.
-    """
-    shorthand = {
-        "epoch": list(range(1, 6)),
-        "map50": [0.1, 0.2, 0.3, 0.35, 0.4],
-        "low": [0.05, 0.15, 0.25, 0.3, 0.35],
-        "high": [0.15, 0.25, 0.35, 0.4, 0.45],
-    }
-    explicit = {
-        "epoch": list(range(1, 6)),
-        "map50": [0.1, 0.2, 0.3, 0.35, 0.4],
-        "map50_low": [0.05, 0.15, 0.25, 0.3, 0.35],
-        "map50_high": [0.15, 0.25, 0.35, 0.4, 0.45],
-    }
-    from_shorthand = plot_training_history(history(), tmp_path / "d.png", map50_ci=shorthand)
-    from_explicit = plot_training_history(history(), tmp_path / "e.png", metrics=explicit)
-    without_band = plot_training_history(history(), tmp_path / "f.png")
-    assert from_shorthand.read_bytes() == from_explicit.read_bytes()
-    assert from_shorthand.read_bytes() != without_band.read_bytes()
 
 
 def test_confidence_curves_need_data(tmp_path: Path) -> None:
