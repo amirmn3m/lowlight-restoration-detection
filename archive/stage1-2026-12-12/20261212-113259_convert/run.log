@@ -1,0 +1,17 @@
+2026-12-12 11:33:00 | INFO     | convert | provenance: not a git checkout, or git is not installed; 722 packages
+2026-12-12 11:33:00 | INFO     | convert | ==============================================================================
+2026-12-12 11:33:00 | INFO     | convert | stage convert | run directory /content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert
+2026-12-12 11:33:00 | INFO     | convert | config /content/lowlight-restoration-detection/configs/stage1.yaml
+2026-12-12 11:33:00 | INFO     | convert | ==============================================================================
+2026-12-12 11:33:01 | INFO     | convert | official annotations: 7363 images, 23710 boxes, 12 classes from /content/lowlight-restoration-detection/data/raw/exdark/ExDark_Annno
+2026-12-12 11:33:01 | INFO     | convert | annotations: the authors' own release at /content/lowlight-restoration-detection/data/raw/exdark/ExDark_Annno
+2026-12-12 11:33:12 | INFO     | convert | converted 7363 images / 23710 boxes into /content/lowlight-restoration-detection/data/processed/exdark_yolo
+2026-12-12 11:33:12 | INFO     | convert |   train  3000 images  10381 boxes
+2026-12-12 11:33:12 | INFO     | convert |   val    1800 images   6212 boxes
+2026-12-12 11:33:12 | INFO     | convert |   test   2563 images   7117 boxes
+2026-12-12 11:33:12 | WARNING  | convert | 50 box(es) stuck out of the image and were clipped
+2026-12-12 11:33:12 | WARNING  | convert | 1 image(s) have no annotated box and are kept as background images: ['2015_05894.jpg']
+2026-12-12 11:33:14 | INFO     | convert | COCO-space dataset ready at /content/lowlight-restoration-detection/data/processed/exdark_yolo_coco80 ({'train': 10381, 'val': 6212, 'test': 7117} instances)
+2026-12-12 11:33:16 | INFO     | convert | wrote 12 annotated sample image(s) to /content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples
+2026-12-12 11:33:16 | INFO     | convert | next step: python scripts/make_data_card.py, then python scripts/run_baseline.py
+2026-12-12 11:33:16 | INFO     | convert | finished after 16.3 s; outputs in /content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert

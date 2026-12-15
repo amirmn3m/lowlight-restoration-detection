@@ -1,0 +1,122 @@
+2026-12-12 11:37:43 | INFO     | baseline | provenance: not a git checkout, or git is not installed; 722 packages
+2026-12-12 11:37:43 | INFO     | baseline | ==============================================================================
+2026-12-12 11:37:43 | INFO     | baseline | stage baseline | run directory /content/lowlight-restoration-detection/outputs/runs/20261212-113742_baseline
+2026-12-12 11:37:43 | INFO     | baseline | config /content/lowlight-restoration-detection/configs/stage1.yaml
+2026-12-12 11:37:43 | INFO     | baseline | ==============================================================================
+2026-12-12 11:37:43 | INFO     | baseline | Python 3.13.18 | torch 2.14.1+cu130 | ultralytics 8.4.233 | numpy 2.2.6
+2026-12-12 11:37:43 | INFO     | baseline | GPU 0: Tesla T4, 14.56 GB VRAM, compute capability 7.5
+2026-12-12 11:37:43 | INFO     | baseline | CUDA 13.0 | cuDNN 92900
+2026-12-12 11:37:43 | INFO     | baseline | Using device: cuda:0
+2026-12-12 11:37:43 | INFO     | baseline | COCO-space dataset already present at /content/lowlight-restoration-detection/data/processed/exdark_yolo_coco80; skipping
+2026-12-12 11:37:43 | INFO     | baseline | ground truth on the test split
+2026-12-12 11:37:43 | INFO     | baseline |   bicycle   : 418
+2026-12-12 11:37:43 | INFO     | baseline |   boat      : 515
+2026-12-12 11:37:43 | INFO     | baseline |   bottle    : 433
+2026-12-12 11:37:43 | INFO     | baseline |   bus       : 164
+2026-12-12 11:37:43 | INFO     | baseline |   car       : 919
+2026-12-12 11:37:43 | INFO     | baseline |   cat       : 425
+2026-12-12 11:37:43 | INFO     | baseline |   chair     : 609
+2026-12-12 11:37:43 | INFO     | baseline |   cup       : 356
+2026-12-12 11:37:43 | INFO     | baseline |   dog       : 490
+2026-12-12 11:37:43 | INFO     | baseline |   motorbike : 242
+2026-12-12 11:37:43 | INFO     | baseline |   people    : 2235
+2026-12-12 11:37:43 | INFO     | baseline |   table     : 311
+2026-12-12 11:38:10 | INFO     | baseline | ground truth: 2563 images, 7117 annotated objects, mean luminance 0.132
+2026-12-12 11:38:11 | INFO     | baseline | === yolo26s on none ===
+2026-12-12 11:38:21 | INFO     | baseline | none: 16/2563 images (9.8 s)
+2026-12-12 11:38:27 | INFO     | baseline | none: 336/2563 images (15.8 s)
+2026-12-12 11:38:33 | INFO     | baseline | none: 656/2563 images (21.9 s)
+2026-12-12 11:38:39 | INFO     | baseline | none: 976/2563 images (27.9 s)
+2026-12-12 11:38:44 | INFO     | baseline | none: 1296/2563 images (32.9 s)
+2026-12-12 11:38:52 | INFO     | baseline | none: 1616/2563 images (40.6 s)
+2026-12-12 11:38:57 | INFO     | baseline | none: 1936/2563 images (45.6 s)
+2026-12-12 11:39:05 | INFO     | baseline | none: 2256/2563 images (53.3 s)
+2026-12-12 11:39:13 | INFO     | baseline | none: 2563/2563 images (62.1 s)
+2026-12-12 11:39:40 | INFO     | baseline | bootstrap: 500 resamples over 2563 images
+2026-12-12 11:40:14 | INFO     | baseline | strata bootstrap: 100 resamples per bin
+2026-12-12 11:40:18 | INFO     | baseline | yolo26s: one-to-many + NMS head (end2end=False), max_det 1000
+2026-12-12 11:40:18 | INFO     | baseline | yolo26s on none: mAP@0.5 0.6509 [0.6365, 0.6681], mAP@0.5:0.95 0.3585 [0.3489, 0.3708], 8.0 ms/image
+2026-12-12 11:40:19 | INFO     | baseline | cross-check (metric, same detections): own mAP@0.5 0.65089 vs Ultralytics' metric 0.65089 (difference 0.000000, tolerance 0.005)
+2026-12-12 11:40:19 | INFO     | baseline | cross-check (end to end): Ultralytics' validator runs with multi_label=False for this pass, the same single-label NMS that model.predict uses; a stock model.val would read higher
+2026-12-12 11:40:57 | INFO     | baseline | cross-check (end to end): own mAP@0.5 0.65089 vs Ultralytics 0.65105 (difference 0.00017, tolerance 0.005)
+2026-12-12 11:40:58 | INFO     | baseline | === yolo26s on gamma(0.6) ===
+2026-12-12 11:40:58 | INFO     | baseline | gamma(0.6): 16/2563 images (0.3 s)
+2026-12-12 11:41:05 | INFO     | baseline | gamma(0.6): 336/2563 images (7.4 s)
+2026-12-12 11:41:11 | INFO     | baseline | gamma(0.6): 656/2563 images (13.9 s)
+2026-12-12 11:41:18 | INFO     | baseline | gamma(0.6): 976/2563 images (20.5 s)
+2026-12-12 11:41:24 | INFO     | baseline | gamma(0.6): 1296/2563 images (26.8 s)
+2026-12-12 11:41:32 | INFO     | baseline | gamma(0.6): 1616/2563 images (34.5 s)
+2026-12-12 11:41:38 | INFO     | baseline | gamma(0.6): 1936/2563 images (40.6 s)
+2026-12-12 11:41:45 | INFO     | baseline | gamma(0.6): 2256/2563 images (47.8 s)
+2026-12-12 11:41:57 | INFO     | baseline | gamma(0.6): 2563/2563 images (59.1 s)
+2026-12-12 11:42:26 | INFO     | baseline | bootstrap: 500 resamples over 2563 images
+2026-12-12 11:43:06 | INFO     | baseline | strata bootstrap: 100 resamples per bin
+2026-12-12 11:43:08 | INFO     | baseline | yolo26s: one-to-many + NMS head (end2end=False), max_det 1000
+2026-12-12 11:43:08 | INFO     | baseline | yolo26s on gamma(0.6): mAP@0.5 0.6288 [0.6133, 0.6466], mAP@0.5:0.95 0.3459 [0.3359, 0.3583], 8.6 ms/image
+2026-12-12 11:43:08 | INFO     | baseline | === yolo26s on clahe(clip=2.0, tile=8) ===
+2026-12-12 11:43:09 | INFO     | baseline | clahe(clip=2.0, tile=8): 16/2563 images (0.5 s)
+2026-12-12 11:43:24 | INFO     | baseline | clahe(clip=2.0, tile=8): 336/2563 images (15.1 s)
+2026-12-12 11:43:37 | INFO     | baseline | clahe(clip=2.0, tile=8): 656/2563 images (28.5 s)
+2026-12-12 11:43:50 | INFO     | baseline | clahe(clip=2.0, tile=8): 976/2563 images (41.4 s)
+2026-12-12 11:44:00 | INFO     | baseline | clahe(clip=2.0, tile=8): 1296/2563 images (51.8 s)
+2026-12-12 11:44:18 | INFO     | baseline | clahe(clip=2.0, tile=8): 1616/2563 images (69.8 s)
+2026-12-12 11:44:28 | INFO     | baseline | clahe(clip=2.0, tile=8): 1936/2563 images (79.4 s)
+2026-12-12 11:44:41 | INFO     | baseline | clahe(clip=2.0, tile=8): 2256/2563 images (92.5 s)
+2026-12-12 11:45:05 | INFO     | baseline | clahe(clip=2.0, tile=8): 2563/2563 images (116.2 s)
+2026-12-12 11:45:31 | INFO     | baseline | bootstrap: 500 resamples over 2563 images
+2026-12-12 11:46:09 | INFO     | baseline | strata bootstrap: 100 resamples per bin
+2026-12-12 11:46:11 | INFO     | baseline | yolo26s: one-to-many + NMS head (end2end=False), max_det 1000
+2026-12-12 11:46:11 | INFO     | baseline | yolo26s on clahe(clip=2.0, tile=8): mAP@0.5 0.6423 [0.6275, 0.6616], mAP@0.5:0.95 0.3565 [0.3468, 0.3696], 8.4 ms/image
+2026-12-12 11:46:12 | INFO     | baseline | === yolo11s on none ===
+2026-12-12 11:46:12 | INFO     | baseline | none: 16/2563 images (0.5 s)
+2026-12-12 11:46:19 | INFO     | baseline | none: 336/2563 images (7.0 s)
+2026-12-12 11:46:25 | INFO     | baseline | none: 656/2563 images (12.8 s)
+2026-12-12 11:46:31 | INFO     | baseline | none: 976/2563 images (18.7 s)
+2026-12-12 11:46:36 | INFO     | baseline | none: 1296/2563 images (24.5 s)
+2026-12-12 11:46:43 | INFO     | baseline | none: 1616/2563 images (31.3 s)
+2026-12-12 11:46:49 | INFO     | baseline | none: 1936/2563 images (36.9 s)
+2026-12-12 11:46:56 | INFO     | baseline | none: 2256/2563 images (43.7 s)
+2026-12-12 11:47:06 | INFO     | baseline | none: 2563/2563 images (53.8 s)
+2026-12-12 11:47:34 | INFO     | baseline | bootstrap: 500 resamples over 2563 images
+2026-12-12 11:48:12 | INFO     | baseline | strata bootstrap: 100 resamples per bin
+2026-12-12 11:48:15 | INFO     | baseline | yolo11s: one-to-many + NMS head (end2end=False), max_det 1000
+2026-12-12 11:48:15 | INFO     | baseline | yolo11s on none: mAP@0.5 0.6334 [0.6175, 0.6511], mAP@0.5:0.95 0.3455 [0.3363, 0.3585], 8.0 ms/image
+2026-12-12 11:48:16 | INFO     | baseline | cross-check (metric, same detections): own mAP@0.5 0.63339 vs Ultralytics' metric 0.63339 (difference 0.000000, tolerance 0.005)
+2026-12-12 11:48:16 | INFO     | baseline | cross-check (end to end): Ultralytics' validator runs with multi_label=False for this pass, the same single-label NMS that model.predict uses; a stock model.val would read higher
+2026-12-12 11:48:53 | INFO     | baseline | cross-check (end to end): own mAP@0.5 0.63339 vs Ultralytics 0.63729 (difference 0.00389, tolerance 0.005)
+2026-12-12 11:48:53 | INFO     | baseline | === yolo11s on gamma(0.6) ===
+2026-12-12 11:48:53 | INFO     | baseline | gamma(0.6): 16/2563 images (0.2 s)
+2026-12-12 11:49:00 | INFO     | baseline | gamma(0.6): 336/2563 images (6.7 s)
+2026-12-12 11:49:07 | INFO     | baseline | gamma(0.6): 656/2563 images (13.8 s)
+2026-12-12 11:49:13 | INFO     | baseline | gamma(0.6): 976/2563 images (20.3 s)
+2026-12-12 11:49:19 | INFO     | baseline | gamma(0.6): 1296/2563 images (26.3 s)
+2026-12-12 11:49:27 | INFO     | baseline | gamma(0.6): 1616/2563 images (34.4 s)
+2026-12-12 11:49:33 | INFO     | baseline | gamma(0.6): 1936/2563 images (40.1 s)
+2026-12-12 11:49:41 | INFO     | baseline | gamma(0.6): 2256/2563 images (48.1 s)
+2026-12-12 11:49:52 | INFO     | baseline | gamma(0.6): 2563/2563 images (59.1 s)
+2026-12-12 11:50:25 | INFO     | baseline | bootstrap: 500 resamples over 2563 images
+2026-12-12 11:51:11 | INFO     | baseline | strata bootstrap: 100 resamples per bin
+2026-12-12 11:51:14 | INFO     | baseline | yolo11s: one-to-many + NMS head (end2end=False), max_det 1000
+2026-12-12 11:51:14 | INFO     | baseline | yolo11s on gamma(0.6): mAP@0.5 0.6180 [0.6025, 0.6361], mAP@0.5:0.95 0.3398 [0.3302, 0.3526], 8.6 ms/image
+2026-12-12 11:51:14 | INFO     | baseline | === yolo11s on clahe(clip=2.0, tile=8) ===
+2026-12-12 11:51:14 | INFO     | baseline | clahe(clip=2.0, tile=8): 16/2563 images (0.4 s)
+2026-12-12 11:51:29 | INFO     | baseline | clahe(clip=2.0, tile=8): 336/2563 images (15.1 s)
+2026-12-12 11:51:42 | INFO     | baseline | clahe(clip=2.0, tile=8): 656/2563 images (28.6 s)
+2026-12-12 11:51:56 | INFO     | baseline | clahe(clip=2.0, tile=8): 976/2563 images (41.7 s)
+2026-12-12 11:52:07 | INFO     | baseline | clahe(clip=2.0, tile=8): 1296/2563 images (53.2 s)
+2026-12-12 11:52:24 | INFO     | baseline | clahe(clip=2.0, tile=8): 1616/2563 images (70.5 s)
+2026-12-12 11:52:34 | INFO     | baseline | clahe(clip=2.0, tile=8): 1936/2563 images (80.2 s)
+2026-12-12 11:52:47 | INFO     | baseline | clahe(clip=2.0, tile=8): 2256/2563 images (92.9 s)
+2026-12-12 11:53:10 | INFO     | baseline | clahe(clip=2.0, tile=8): 2563/2563 images (116.6 s)
+2026-12-12 11:53:42 | INFO     | baseline | bootstrap: 500 resamples over 2563 images
+2026-12-12 11:54:26 | INFO     | baseline | strata bootstrap: 100 resamples per bin
+2026-12-12 11:54:28 | INFO     | baseline | yolo11s: one-to-many + NMS head (end2end=False), max_det 1000
+2026-12-12 11:54:28 | INFO     | baseline | yolo11s on clahe(clip=2.0, tile=8): mAP@0.5 0.6365 [0.6204, 0.6541], mAP@0.5:0.95 0.3500 [0.3405, 0.3622], 8.3 ms/image
+2026-12-12 11:54:30 | INFO     | baseline | yolo26s    mAP@0.5 0.6509 | mAP@0.5:0.95 0.3585 | 8.0 ms/image
+2026-12-12 11:54:30 | INFO     | baseline | yolo26s    mAP@0.5 0.6288 | mAP@0.5:0.95 0.3459 | 8.6 ms/image
+2026-12-12 11:54:30 | INFO     | baseline | yolo26s    mAP@0.5 0.6423 | mAP@0.5:0.95 0.3565 | 8.4 ms/image
+2026-12-12 11:54:30 | INFO     | baseline | yolo11s    mAP@0.5 0.6334 | mAP@0.5:0.95 0.3455 | 8.0 ms/image
+2026-12-12 11:54:30 | INFO     | baseline | yolo11s    mAP@0.5 0.6180 | mAP@0.5:0.95 0.3398 | 8.6 ms/image
+2026-12-12 11:54:30 | INFO     | baseline | yolo11s    mAP@0.5 0.6365 | mAP@0.5:0.95 0.3500 | 8.3 ms/image
+2026-12-12 11:54:30 | INFO     | baseline | results written to /content/lowlight-restoration-detection/outputs/runs/20261212-113742_baseline
+2026-12-12 11:54:30 | INFO     | baseline | finished after 1007.0 s; outputs in /content/lowlight-restoration-detection/outputs/runs/20261212-113742_baseline

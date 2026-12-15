@@ -1,0 +1,99 @@
+{
+  "stage": "benchmark",
+  "hardware": {
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "processor": "x86_64",
+    "python": "3.13.18",
+    "torch": "2.14.1+cu130",
+    "cuda_available": true,
+    "gpu": {
+      "name": "Tesla T4",
+      "vram_mb": 15637.1,
+      "compute_capability": "7.5",
+      "cuda": "13.0",
+      "device_count": 1
+    }
+  },
+  "settings": {
+    "imgsz": 640,
+    "batch": 1,
+    "warmup": 3,
+    "repeats": 3,
+    "images": 50,
+    "devices": [
+      "cuda",
+      "cpu"
+    ]
+  },
+  "rows": [
+    {
+      "model": "yolo26s",
+      "role": "primary",
+      "device": "cuda",
+      "status": "ok",
+      "images": 50,
+      "runs": 150,
+      "ms_mean": 14.215,
+      "ms_std": 3.635,
+      "ms_median": 13.131,
+      "ms_p95": 23.456,
+      "fps": 70.35,
+      "parameters": 10009784,
+      "gflops": 23.0793216,
+      "peak_vram_mb": 134.3
+    },
+    {
+      "model": "yolo26s",
+      "role": "primary",
+      "device": "cpu",
+      "status": "ok",
+      "images": 50,
+      "runs": 150,
+      "ms_mean": 258.717,
+      "ms_std": 55.448,
+      "ms_median": 233.614,
+      "ms_p95": 352.229,
+      "fps": 3.87,
+      "parameters": 10009784,
+      "gflops": 23.0793216,
+      "peak_vram_mb": null
+    },
+    {
+      "model": "yolo11s",
+      "role": "reference",
+      "device": "cuda",
+      "status": "ok",
+      "images": 50,
+      "runs": 150,
+      "ms_mean": 17.17,
+      "ms_std": 3.466,
+      "ms_median": 16.876,
+      "ms_p95": 23.233,
+      "fps": 58.24,
+      "parameters": 9458752,
+      "gflops": 21.8363392,
+      "peak_vram_mb": 155.1
+    },
+    {
+      "model": "yolo11s",
+      "role": "reference",
+      "device": "cpu",
+      "status": "ok",
+      "images": 50,
+      "runs": 150,
+      "ms_mean": 254.98,
+      "ms_std": 55.414,
+      "ms_median": 232.01,
+      "ms_p95": 346.15,
+      "fps": 3.92,
+      "parameters": 9458752,
+      "gflops": 21.8363392,
+      "peak_vram_mb": null
+    }
+  ],
+  "outputs": {
+    "csv": "/content/lowlight-restoration-detection/outputs/runs/20261212-115436_benchmark/benchmark.csv",
+    "markdown": "/content/lowlight-restoration-detection/outputs/runs/20261212-115436_benchmark/benchmark.md",
+    "figure": "/content/lowlight-restoration-detection/outputs/runs/20261212-115436_benchmark/figures/fig_benchmark.png"
+  }
+}

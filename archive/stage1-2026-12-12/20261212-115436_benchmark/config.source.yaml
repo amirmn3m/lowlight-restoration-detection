@@ -1,0 +1,237 @@
+# Stage 1: data preparation, verification, data card and the frozen-detector
+# baseline on ExDark.
+#
+# Stage 1 trains nothing. It produces the dataset, the label conversion, the
+# descriptive statistics and the reference numbers that later stages compare
+# against.
+
+extends: base.yaml
+stage: stage1
+
+data:
+  # Canonical ExDark class order. This is the class id order used everywhere in
+  # this project: 0..11 as listed, which is also the order of the official
+  # imageclasslist.txt (Bicycle=1 .. Table=12).
+  classes: [bicycle, boat, bottle, bus, car, cat, chair, cup, dog, motorbike, people, table]
+
+  # Mapping from the ExDark class names above to COCO class names, used to score
+  # a COCO-pretrained detector on ExDark. Predictions of any other COCO class are
+  # ignored, never counted as false positives.
+  coco_class_map:
+    bicycle: bicycle
+    boat: boat
+    bottle: bottle
+    bus: bus
+    car: car
+    cat: cat
+    chair: chair
+    cup: cup
+    dog: dog
+    motorbike: motorcycle
+    people: person
+    table: dining table
+
+  # The official split column of imageclasslist.txt -> split name.
+  split_map:
+    1: train
+    2: val
+    3: test
+
+  lol:
+    hf_repo: geekyrakshit/LoL-Dataset
+    hf_repo_type: dataset
+    zip_filename: lol_dataset.zip
+    # The official split. eval15 filenames are not 1..15, so pairs are matched by
+    # filename, never by index.
+    expected_pairs:
+      our485: 485
+      eval15: 15
+
+  exdark:
+    # Where the boxes come from: the authors' own release by default.
+    #
+    #   official  the authors' ExDark_Annno tree, one text file per image, from
+    #             the archive the two downloads below point at
+    #   mirror    the Hugging Face mirror's COCO json files
+    #   auto      official when it is present, mirror otherwise, with a warning
+    #
+    # The mirror is a faithful copy of the authors' boxes except for one image
+    # (2015_00391, 7 boxes) and one image whose json carries swapped dimensions
+    # (2015_05337); both are handled, but the official files are the source the
+    # thesis should cite, so `auto` prefers them.
+    annotations_source: auto
+    official_annotations_subdir: ExDark_Annno
+    # Two independent copies of the same archive, tried in order and checked
+    # against their published size and md5. Both were verified on 2026-12-12 to
+    # contain byte-identical annotation files (7,363 files, 23,710 boxes).
+    #
+    # 1. Universiti Malaya Research Data Repository, DOI 10.22452/RD/JUSQEK,
+    #    deposited by Chee Seng Chan (the paper's author), CC0.
+    # 2. The Google Drive file linked from the authors' repository README
+    #    (Groundtruth/README.md); its quota errors are intermittent.
+    official_archives:
+      - url: https://researchdata.um.edu.my/api/access/datafile/275
+        filename: ExDark_Annno.tar.gz
+        md5: 60b99899df57ded305841ea69cdef45b
+        size: 4222610
+      - url: https://drive.usercontent.google.com/download?id=REDACTED-DRIVE-FILE-ID&export=download&confirm=t
+        filename: ExDark_Annno.zip
+        md5: d5d477a6a91ab0c47fa2f774be0dce96
+        size: 5080194
+    # Images come from the mirror: 7,363 files, identical in name and size to the
+    # authors' per-class archives, and it is one download instead of twelve.
+    hf_repo: fuhao7i/ExDark
+    hf_repo_type: dataset
+    # Tried in order when the primary mirror fails. ShantyCam/exdark is a
+    # byte-identical mirror of the primary (verified 2026-12-11: same 7,363
+    # images, same 23,703 boxes in the same two json files).
+    hf_fallback_repos:
+      - ShantyCam/exdark
+    images_subdir: JPEGImages/IMGS
+    # Used only when the official archive is unavailable (annotations_source=mirror).
+    annotation_files:
+      train: JPEGImages/train.json
+      test: JPEGImages/test.json
+    classlist_url: https://raw.githubusercontent.com/cs-chan/Exclusively-Dark-Image-Dataset/master/Groundtruth/imageclasslist.txt
+    classlist_filename: imageclasslist.txt
+    # Official totals. Images, splits and per-class images are from the paper and
+    # Dataset/README.md; boxes are counted from the authors' own release. The
+    # download's copy of imageclasslist.txt is identical to the one above it, so
+    # the splits do not depend on which copy is read.
+    expected:
+      images: 7363
+      boxes: 23710
+      train_images: 3000
+      val_images: 1800
+      test_images: 2563
+      per_class_images:
+        bicycle: 652
+        boat: 679
+        bottle: 547
+        bus: 527
+        car: 638
+        cat: 735
+        chair: 648
+        cup: 519
+        dog: 801
+        motorbike: 503
+        people: 609
+        table: 505
+
+conversion:
+  # Clip boxes that stick out of the image by a fraction of a pixel instead of
+  # dropping them, and count what was clipped in the conversion report.
+  clip_boxes: true
+  # hardlink | copy. Hard links avoid a second 1.8 GB copy of the images on the
+  # same disk and fall back to a copy automatically when the link fails.
+  image_mode: hardlink
+  # A handful of images with their boxes drawn, so label quality is checkable by
+  # eye. Written into the run's figures directory.
+  sample_count: 12
+  sample_seed: 0
+
+data_card:
+  # Number of images sampled for the brightness and size statistics.
+  # 0 means "every image" (a few minutes for 7,363 images on a laptop).
+  sample_size: 0
+  brightness_bins: 40
+
+baseline:
+  # Protocol A of the proposal: the COCO-pretrained detector is used as it is,
+  # with no training on ExDark.
+  split: test
+  imgsz: 640
+  # Low confidence so the full precision-recall curve is computed, and one fixed
+  # NMS IoU for every model, so the verdict cannot depend on the thresholds.
+  conf: 0.001
+  iou: 0.6
+  batch: 16
+  # Detections kept per image before scoring. At conf 0.001 a COCO detector returns
+  # about 110 detections per image on ExDark across all 80 classes, with a 95th
+  # percentile near 300 and a maximum near 570 measured on 150 test images, so
+  # Ultralytics' default of 300 truncates a handful of images and would truncate a
+  # different number for each preprocessing variant. 1000 leaves the cap out of the
+  # comparison; the cross-check passes the same value to Ultralytics' evaluator.
+  max_det: 1000
+  models:
+    - name: yolo26s
+      weights: yolo26s.pt
+      role: primary
+    - name: yolo11s
+      weights: yolo11s.pt
+      role: reference
+
+evaluation:
+  # One row per model per variant in the baseline table, so the first table
+  # already answers "does simply brightening the image close the gap?".
+  # none is required and is the reference row.
+  preprocessing:
+    - name: none
+    - name: gamma
+      # gamma < 1 brightens: out = 255 * (in / 255) ** gamma
+      gamma: 0.6
+    - name: clahe
+      # CLAHE on the L channel of CIELAB, deterministic, no randomness.
+      clahe_clip_limit: 2.0
+      clahe_tile_size: 8
+
+  # Bootstrap over images, inside the evaluation run, so the first baseline table
+  # carries its own uncertainty instead of needing a later analysis pass.
+  bootstrap_iterations: 500
+  bootstrap_confidence: 0.95
+  bootstrap_seed: 1234
+
+  # Strata for the per-brightness and per-size breakdowns. Brightness is the mean
+  # luminance of the image (0 black .. 1 white); size is sqrt(box area) divided by
+  # sqrt(image area), so it is independent of resolution.
+  brightness_bins: [0.0, 0.10, 0.20, 1.0]
+  size_bins: [0.0, 0.05, 0.15, 1.0]
+
+  # Fewer resamples for the per-bin breakdowns, which are three to four times as
+  # expensive per resample as the overall number and are read as a trend, not a
+  # headline. The overall interval keeps bootstrap_iterations.
+  strata_bootstrap_iterations: 100
+
+  # Detections below this confidence are left out of the confusion matrix, which
+  # otherwise fills with noise from the 0.001 evaluation threshold.
+  confusion_confidence: 0.25
+
+  # The evaluation cross-checks its own mAP against Ultralytics' on the
+  # unprocessed images, twice: once by re-scoring this run's own detections with
+  # Ultralytics' matcher and AP code (which must agree to rounding), and once
+  # end to end through model.val with its multi-label NMS pinned to the
+  # single-label convention model.predict uses. Both are compared to this
+  # tolerance and both numbers are recorded in results.json.
+  #
+  # 0.005 rather than 0.02 because the metric check has no reason to differ at
+  # all: with the NMS conventions matched, the two agree to about 5e-5 on mAP@0.5,
+  # so a tolerance of 0.02 only leaves room for a real disagreement to pass. The
+  # wider end-to-end spread on mAP@0.5:0.95 (about 0.003, from the two pipelines'
+  # image transforms) is recorded as difference_95 rather than folded in here.
+  cross_check_tolerance: 0.005
+
+training:
+  # Stage 2 only. When true, the trainer computes the classification head's top-1
+  # accuracy on training batches each epoch (src/training.py) and records it in the
+  # history next to the losses; the epoch figure then gives it its own panel,
+  # labelled as a training-batch measurement. It costs one argmax over the
+  # classification scores per batch, which is small next to the forward pass.
+  # Nothing here affects Stage 1.
+  report_train_top1: true
+
+benchmark:
+  # Batch 1, a short warmup, and a handful of repeats over the same images. On a
+  # 6 GB card this is the setting that fits and the one the thesis reports.
+  images: 50
+  warmup: 3
+  repeats: 3
+  # cuda is skipped with a clear message when no GPU is present, never silently
+  # replaced by the CPU.
+  devices: [cuda, cpu]
+
+figures:
+  # The side-by-side detection grid: how many scenes, and the confidence a box
+  # needs to be drawn on the image.
+  detection_grid_scenes: 4
+  detection_grid_confidence: 0.25
+  detection_grid_seed: 0

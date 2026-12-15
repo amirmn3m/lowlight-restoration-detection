@@ -1,0 +1,150 @@
+seed: 0
+device: cuda
+num_workers: 2
+logging:
+  level: INFO
+  console: true
+outputs:
+  root: outputs
+  runs_subdir: runs
+paths:
+  data_root: data
+stage: stage1
+data:
+  classes:
+  - bicycle
+  - boat
+  - bottle
+  - bus
+  - car
+  - cat
+  - chair
+  - cup
+  - dog
+  - motorbike
+  - people
+  - table
+  coco_class_map:
+    bicycle: bicycle
+    boat: boat
+    bottle: bottle
+    bus: bus
+    car: car
+    cat: cat
+    chair: chair
+    cup: cup
+    dog: dog
+    motorbike: motorcycle
+    people: person
+    table: dining table
+  split_map:
+    '1': train
+    '2': val
+    '3': test
+  lol:
+    hf_repo: geekyrakshit/LoL-Dataset
+    hf_repo_type: dataset
+    zip_filename: lol_dataset.zip
+    expected_pairs:
+      our485: 485
+      eval15: 15
+  exdark:
+    annotations_source: auto
+    official_annotations_subdir: ExDark_Annno
+    official_archives:
+    - url: https://researchdata.um.edu.my/api/access/datafile/275
+      filename: ExDark_Annno.tar.gz
+      md5: 60b99899df57ded305841ea69cdef45b
+      size: 4222610
+    - url: https://drive.usercontent.google.com/download?id=REDACTED-DRIVE-FILE-ID&export=download&confirm=t
+      filename: ExDark_Annno.zip
+      md5: d5d477a6a91ab0c47fa2f774be0dce96
+      size: 5080194
+    hf_repo: fuhao7i/ExDark
+    hf_repo_type: dataset
+    hf_fallback_repos:
+    - ShantyCam/exdark
+    images_subdir: JPEGImages/IMGS
+    annotation_files:
+      train: JPEGImages/train.json
+      test: JPEGImages/test.json
+    classlist_url: https://raw.githubusercontent.com/cs-chan/Exclusively-Dark-Image-Dataset/master/Groundtruth/imageclasslist.txt
+    classlist_filename: imageclasslist.txt
+    expected:
+      images: 7363
+      boxes: 23710
+      train_images: 3000
+      val_images: 1800
+      test_images: 2563
+      per_class_images:
+        bicycle: 652
+        boat: 679
+        bottle: 547
+        bus: 527
+        car: 638
+        cat: 735
+        chair: 648
+        cup: 519
+        dog: 801
+        motorbike: 503
+        people: 609
+        table: 505
+conversion:
+  clip_boxes: true
+  image_mode: hardlink
+  sample_count: 12
+  sample_seed: 0
+data_card:
+  sample_size: 0
+  brightness_bins: 40
+baseline:
+  split: test
+  imgsz: 640
+  conf: 0.001
+  iou: 0.6
+  batch: 16
+  max_det: 1000
+  models:
+  - name: yolo26s
+    weights: yolo26s.pt
+    role: primary
+  - name: yolo11s
+    weights: yolo11s.pt
+    role: reference
+evaluation:
+  preprocessing:
+  - name: none
+  - name: gamma
+    gamma: 0.6
+  - name: clahe
+    clahe_clip_limit: 2.0
+    clahe_tile_size: 8
+  bootstrap_iterations: 500
+  bootstrap_confidence: 0.95
+  bootstrap_seed: 1234
+  brightness_bins:
+  - 0.0
+  - 0.1
+  - 0.2
+  - 1.0
+  size_bins:
+  - 0.0
+  - 0.05
+  - 0.15
+  - 1.0
+  strata_bootstrap_iterations: 100
+  confusion_confidence: 0.25
+  cross_check_tolerance: 0.005
+training:
+  report_train_top1: true
+benchmark:
+  images: 50
+  warmup: 3
+  repeats: 3
+  devices:
+  - cuda
+  - cpu
+figures:
+  detection_grid_scenes: 4
+  detection_grid_confidence: 0.25
+  detection_grid_seed: 0

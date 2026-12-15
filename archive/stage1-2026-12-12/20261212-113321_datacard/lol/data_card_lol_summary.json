@@ -1,0 +1,24 @@
+{
+  "dataset": "lol",
+  "pairs": 500,
+  "per_split": {
+    "eval15": {
+      "pairs": 15,
+      "low_mean_luma": 0.0598,
+      "high_mean_luma": 0.4528,
+      "median_psnr_low_vs_high": 6.817
+    },
+    "our485": {
+      "pairs": 485,
+      "low_mean_luma": 0.0607,
+      "high_mean_luma": 0.4585,
+      "median_psnr_low_vs_high": 7.461
+    }
+  },
+  "csv": {
+    "images": "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/lol/data_card_lol_pairs.csv"
+  },
+  "figures": [
+    "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/lol/fig_lol_brightness_pairs.png"
+  ]
+}

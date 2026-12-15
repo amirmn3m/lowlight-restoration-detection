@@ -1,0 +1,59 @@
+{
+  "stage": "download",
+  "started_at": "2026-12-12T11:11:52+00:00",
+  "command": "download_data.py",
+  "config_file": "/content/lowlight-restoration-detection/configs/stage1.yaml",
+  "seed": 0,
+  "device": "cuda",
+  "data_root": "/content/lowlight-restoration-detection/data",
+  "environment": {
+    "python": "3.13.18",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "processor": "x86_64",
+    "packages": {
+      "torch": "2.14.1+cu130",
+      "torchvision": "0.29.1+cu130",
+      "ultralytics": "8.4.233",
+      "numpy": "2.2.6",
+      "opencv-python": "not installed",
+      "pillow": "12.3.0",
+      "pandas": "2.3.3",
+      "matplotlib": "3.10.9",
+      "huggingface-hub": "2.7.0",
+      "streamlit": "not installed",
+      "PyYAML": "6.0.4"
+    },
+    "gpu": {
+      "available": true,
+      "count": 1,
+      "cuda_version": "13.0",
+      "cudnn_version": 92900,
+      "devices": [
+        {
+          "index": 0,
+          "name": "Tesla T4",
+          "total_memory_gb": 14.56,
+          "compute_capability": "7.5",
+          "multi_processor_count": 40
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "git": {
+      "available": false,
+      "reason": "not a git checkout, or git is not installed"
+    },
+    "packages": 722,
+    "pip_freeze": "pip-freeze.txt",
+    "git_json": "git.json"
+  },
+  "finished_at": "2026-12-12T11:32:20+00:00",
+  "duration_seconds": 1228.1,
+  "ok": true,
+  "summary": {
+    "lol": "/content/lowlight-restoration-detection/data/raw/lol/lol_dataset",
+    "exdark": "/content/lowlight-restoration-detection/data/raw/exdark"
+  }
+}

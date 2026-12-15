@@ -1,0 +1,24 @@
+2026-12-12 11:11:52 | INFO     | download | provenance: not a git checkout, or git is not installed; 722 packages
+2026-12-12 11:11:52 | INFO     | download | ==============================================================================
+2026-12-12 11:11:52 | INFO     | download | stage download | run directory /content/lowlight-restoration-detection/outputs/runs/20261212-111151_download
+2026-12-12 11:11:52 | INFO     | download | config /content/lowlight-restoration-detection/configs/stage1.yaml
+2026-12-12 11:11:52 | INFO     | download | ==============================================================================
+2026-12-12 11:11:52 | INFO     | download | downloading LOL from Hugging Face (geekyrakshit/LoL-Dataset/lol_dataset.zip)
+2026-12-12 11:11:57 | INFO     | download | extracting lol_dataset.zip (331 MB)
+2026-12-12 11:11:59 | INFO     | download | LOL ready at /content/lowlight-restoration-detection/data/raw/lol/lol_dataset: {'our485': '485 pairs', 'eval15': '15 pairs'}
+2026-12-12 11:11:59 | INFO     | download | downloading ExDark from Hugging Face (fuhao7i/ExDark)
+2026-12-12 11:12:07 | WARNING  | huggingface_hub.utils._http | Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-12-12 11:31:32 | INFO     | download | downloading the official split list from https://raw.githubusercontent.com/cs-chan/Exclusively-Dark-Image-Dataset/master/Groundtruth/imageclasslist.txt
+2026-12-12 11:31:33 | INFO     | download | ExDark ready at /content/lowlight-restoration-detection/data/raw/exdark (7363 images)
+2026-12-12 11:31:33 | INFO     | download | downloading the authors' annotations from https://researchdata.um.edu.my/api/access/datafile/275
+2026-12-12 11:31:33 | WARNING  | download | attempt 1/3 failed for https://researchdata.um.edu.my/api/access/datafile/275: 429 Client Error: Too Many Requests for url: https://researchdata.um.edu.my/api/access/datafile/275
+2026-12-12 11:31:35 | WARNING  | download | attempt 2/3 failed for https://researchdata.um.edu.my/api/access/datafile/275: 429 Client Error: Too Many Requests for url: https://researchdata.um.edu.my/api/access/datafile/275
+2026-12-12 11:31:39 | WARNING  | download | attempt 3/3 failed for https://researchdata.um.edu.my/api/access/datafile/275: 429 Client Error: Too Many Requests for url: https://researchdata.um.edu.my/api/access/datafile/275
+2026-12-12 11:31:47 | WARNING  | download | the archive at https://researchdata.um.edu.my/api/access/datafile/275 did not work: could not download https://researchdata.um.edu.my/api/access/datafile/275: 429 Client Error: Too Many Requests for url: https://researchdata.um.edu.my/api/access/datafile/275
+2026-12-12 11:31:47 | INFO     | download | downloading the authors' annotations from https://drive.usercontent.google.com/download?id=REDACTED-DRIVE-FILE-ID&export=download&confirm=t
+2026-12-12 11:32:19 | INFO     | download | extracted ExDark_Annno.zip (14752 entries)
+2026-12-12 11:32:20 | INFO     | download | the authors' annotations are ready at /content/lowlight-restoration-detection/data/raw/exdark/ExDark_Annno (7363 files)
+2026-12-12 11:32:20 | INFO     | download | annotations: the authors' own release is on disk at /content/lowlight-restoration-detection/data/raw/exdark/ExDark_Annno
+2026-12-12 11:32:20 | INFO     | download | data ready: {'lol': '/content/lowlight-restoration-detection/data/raw/lol/lol_dataset', 'exdark': '/content/lowlight-restoration-detection/data/raw/exdark'}
+2026-12-12 11:32:20 | INFO     | download | next step: python scripts/verify_data.py
+2026-12-12 11:32:20 | INFO     | download | finished after 1228.1 s; outputs in /content/lowlight-restoration-detection/outputs/runs/20261212-111151_download

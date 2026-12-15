@@ -1,0 +1,43 @@
+{
+  "source": "/content/lowlight-restoration-detection/data/raw/exdark/imageclasslist.txt",
+  "per_split": {
+    "train": {
+      "Ambient": 716,
+      "Strong": 999,
+      "Weak": 298,
+      "Object": 235,
+      "Twilight": 147,
+      "Single": 316,
+      "Shadow": 28,
+      "Window": 141,
+      "Low": 51,
+      "Screen": 69
+    },
+    "val": {
+      "Strong": 522,
+      "Weak": 175,
+      "Object": 119,
+      "Single": 191,
+      "Ambient": 457,
+      "Twilight": 95,
+      "Low": 56,
+      "Shadow": 14,
+      "Screen": 68,
+      "Window": 103
+    },
+    "test": {
+      "Ambient": 925,
+      "Weak": 232,
+      "Strong": 538,
+      "Twilight": 174,
+      "Object": 144,
+      "Shadow": 14,
+      "Low": 134,
+      "Single": 255,
+      "Window": 119,
+      "Screen": 28
+    }
+  },
+  "csv": "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark/data_card_lighting.csv",
+  "figure": "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark/fig_lighting_distribution.png"
+}

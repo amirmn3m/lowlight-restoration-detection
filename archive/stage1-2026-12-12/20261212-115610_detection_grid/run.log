@@ -1,0 +1,10 @@
+2026-12-12 11:56:11 | INFO     | detection_grid | provenance: not a git checkout, or git is not installed; 722 packages
+2026-12-12 11:56:11 | INFO     | detection_grid | ==============================================================================
+2026-12-12 11:56:11 | INFO     | detection_grid | stage detection_grid | run directory /content/lowlight-restoration-detection/outputs/runs/20261212-115610_detection_grid
+2026-12-12 11:56:11 | INFO     | detection_grid | config /content/lowlight-restoration-detection/configs/stage1.yaml
+2026-12-12 11:56:11 | INFO     | detection_grid | ==============================================================================
+2026-12-12 11:56:14 | INFO     | detection_grid | scene 2015_02292 drawn with 3 panels
+2026-12-12 11:56:14 | INFO     | detection_grid | scene 2015_03710 drawn with 3 panels
+2026-12-12 11:56:14 | INFO     | detection_grid | scene 2015_06178 drawn with 3 panels
+2026-12-12 11:56:14 | INFO     | detection_grid | scene 2015_04832 drawn with 3 panels
+2026-12-12 11:56:18 | INFO     | detection_grid | finished after 7.2 s; outputs in /content/lowlight-restoration-detection/outputs/runs/20261212-115610_detection_grid

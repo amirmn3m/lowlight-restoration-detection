@@ -1,0 +1,10 @@
+2026-12-12 11:33:22 | INFO     | datacard | provenance: not a git checkout, or git is not installed; 722 packages
+2026-12-12 11:33:22 | INFO     | datacard | ==============================================================================
+2026-12-12 11:33:22 | INFO     | datacard | stage datacard | run directory /content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard
+2026-12-12 11:33:22 | INFO     | datacard | config /content/lowlight-restoration-detection/configs/stage1.yaml
+2026-12-12 11:33:22 | INFO     | datacard | ==============================================================================
+2026-12-12 11:37:20 | INFO     | datacard | data card written to /content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark
+2026-12-12 11:37:20 | INFO     | datacard | lighting labels: 7363 images across 10 conditions
+2026-12-12 11:37:39 | INFO     | datacard | LOL data card written to /content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/lol
+2026-12-12 11:37:39 | INFO     | datacard | data card ready in /content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard
+2026-12-12 11:37:39 | INFO     | datacard | finished after 256.5 s; outputs in /content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard

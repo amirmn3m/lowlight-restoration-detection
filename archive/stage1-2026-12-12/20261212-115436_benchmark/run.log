@@ -1,0 +1,14 @@
+2026-12-12 11:54:37 | INFO     | benchmark | provenance: not a git checkout, or git is not installed; 722 packages
+2026-12-12 11:54:37 | INFO     | benchmark | ==============================================================================
+2026-12-12 11:54:37 | INFO     | benchmark | stage benchmark | run directory /content/lowlight-restoration-detection/outputs/runs/20261212-115436_benchmark
+2026-12-12 11:54:37 | INFO     | benchmark | config /content/lowlight-restoration-detection/configs/stage1.yaml
+2026-12-12 11:54:37 | INFO     | benchmark | ==============================================================================
+2026-12-12 11:54:37 | INFO     | benchmark | benchmarking yolo26s on cuda over 50 images
+2026-12-12 11:54:42 | INFO     | benchmark | yolo26s on cuda: 14.2 ms/image (sd 3.6), 70.3 FPS
+2026-12-12 11:54:42 | INFO     | benchmark | benchmarking yolo26s on cpu over 50 images
+2026-12-12 11:55:22 | INFO     | benchmark | yolo26s on cpu: 258.7 ms/image (sd 55.4), 3.9 FPS
+2026-12-12 11:55:22 | INFO     | benchmark | benchmarking yolo11s on cuda over 50 images
+2026-12-12 11:55:25 | INFO     | benchmark | yolo11s on cuda: 17.2 ms/image (sd 3.5), 58.2 FPS
+2026-12-12 11:55:25 | INFO     | benchmark | benchmarking yolo11s on cpu over 50 images
+2026-12-12 11:56:05 | INFO     | benchmark | yolo11s on cpu: 255.0 ms/image (sd 55.4), 3.9 FPS
+2026-12-12 11:56:05 | INFO     | benchmark | finished after 88.5 s; outputs in /content/lowlight-restoration-detection/outputs/runs/20261212-115436_benchmark

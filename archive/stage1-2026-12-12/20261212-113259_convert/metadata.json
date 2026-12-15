@@ -1,0 +1,91 @@
+{
+  "stage": "convert",
+  "started_at": "2026-12-12T11:33:00+00:00",
+  "command": "convert_labels.py",
+  "config_file": "/content/lowlight-restoration-detection/configs/stage1.yaml",
+  "seed": 0,
+  "device": "cuda",
+  "data_root": "/content/lowlight-restoration-detection/data",
+  "environment": {
+    "python": "3.13.18",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "processor": "x86_64",
+    "packages": {
+      "torch": "2.14.1+cu130",
+      "torchvision": "0.29.1+cu130",
+      "ultralytics": "8.4.233",
+      "numpy": "2.2.6",
+      "opencv-python": "not installed",
+      "pillow": "12.3.0",
+      "pandas": "2.3.3",
+      "matplotlib": "3.10.9",
+      "huggingface-hub": "2.7.0",
+      "streamlit": "not installed",
+      "PyYAML": "6.0.4"
+    },
+    "gpu": {
+      "available": true,
+      "count": 1,
+      "cuda_version": "13.0",
+      "cudnn_version": 92900,
+      "devices": [
+        {
+          "index": 0,
+          "name": "Tesla T4",
+          "total_memory_gb": 14.56,
+          "compute_capability": "7.5",
+          "multi_processor_count": 40
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "git": {
+      "available": false,
+      "reason": "not a git checkout, or git is not installed"
+    },
+    "packages": 722,
+    "pip_freeze": "pip-freeze.txt",
+    "git_json": "git.json"
+  },
+  "finished_at": "2026-12-12T11:33:16+00:00",
+  "duration_seconds": 16.3,
+  "ok": true,
+  "summary": {
+    "images_per_split": {
+      "train": 3000,
+      "val": 1800,
+      "test": 2563
+    },
+    "boxes_per_split": {
+      "train": 10381,
+      "val": 6212,
+      "test": 7117
+    },
+    "boxes_total": 23710,
+    "clipped_boxes": 50,
+    "dropped_boxes": 0,
+    "images_without_boxes": 1,
+    "coco_instances": {
+      "train": 10381,
+      "val": 6212,
+      "test": 7117
+    },
+    "samples": [
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_00443_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_00505_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_00593_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_01249_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_02290_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_02387_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_03706_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_04827_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_04864_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_05683_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_06171_boxes.png",
+      "/content/lowlight-restoration-detection/outputs/runs/20261212-113259_convert/figures/label_samples/2015_06740_boxes.png"
+    ],
+    "data_yaml": "/content/lowlight-restoration-detection/data/processed/exdark_yolo/data.yaml"
+  }
+}

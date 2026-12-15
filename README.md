@@ -1043,15 +1043,19 @@ statistics compare against is the one Stage 3 re-measured at the working size, w
 `per_image.json` holds under `kind: baseline` and what `require_same_geometry` checks. The two must
 not be quoted as the same number.
 
-None of those files is in the repository. They are run artifacts, `outputs/` is git-ignored, and a
-results file in the tree would be a number nobody can re-derive from the code beside it. Section 16
-says where the ones that do exist are kept.
+A new run's files still never enter the tree: `outputs/` is git-ignored, and a results file left
+there would be a number nobody can re-derive from the code beside it. The seven Stage 1 runs of
+12 December 2026 are the exception, and only as a frozen copy: `archive/stage1-2026-12-12/` holds
+them, with its own README as the provenance, because the numbers and the figures they support
+should travel with the code that produced them. Nothing resolves a path into that directory. It is
+a record, not an input, and section 16 says where the rest are kept.
 
 ## 16. Where the measured results live
 
-The measured results are deliberately outside the repository. They are kept in a Google Drive
-folder `lowlight-results` that belongs to another Google account and is shared with Amir; it holds
-the seven Stage 1 runs of 12 December 2026:
+The measured results live in a Google Drive folder `lowlight-results` that belongs to another
+Google account and is shared with Amir, and a frozen copy of the seven Stage 1 runs of
+12 December 2026 is in this repository at `archive/stage1-2026-12-12/` (its README is the
+provenance). The folder holds:
 
 | Run | What it holds |
 | --- | --- |
@@ -1063,8 +1067,9 @@ the seven Stage 1 runs of 12 December 2026:
 | `20261212-115436_benchmark` | `benchmark.csv`, `benchmark.json`, `benchmark.md` |
 | `20261212-115610_detection_grid` | `figures/fig_detection_grid.png` |
 
-These folders are an archive of the Stage 1 runs, not an input to anything: no script resolves a
-path into them, and a session gets its own numbers by running the scripts again. What is trusted in
+These folders, and the copy in `archive/`, are an archive of the Stage 1 runs, not an input to
+anything: no script resolves a path into them, and a session gets its own numbers by running the
+scripts again. What is trusted in
 them is `TRUSTED.md`'s business, and it comes out like this: the dataset checks, the data card, the
 manifest, the parameter counts and the measurement machinery are kept; the baseline rows are kept
 as Stage 1 measurements; every Stage 2 checkpoint and every PSNR / SSIM / LPIPS or detection number
@@ -1083,8 +1088,10 @@ kind: it does not change when the files inside it are edited, so a reference bui
 working, which is why it is recorded here and not left to a folder name two sessions could spell
 differently. The durability is the id's, not the archive's: the folder lives in another account and
 is shared with him, so it stays reachable only as long as that account keeps it shared. It is
-link-shared with **write** access, so anyone holding the link can change the only real numbers the
-project has; for provenance it should be reader-only, and only the owning account can change that.
+link-shared with **write** access, so anyone holding the link can change the numbers in it; for
+provenance it should be reader-only, and only the owning account can change that. The copy under
+`archive/` is what makes that survivable: git history keeps the numbers as they were measured,
+whatever happens to the shared folder.
 
 `tests/test_no_drive_ids.py` refuses Drive ids in the tree for the reason section 8 gives - a *file*
 id changes on every edit, and every path built on one went stale - and it allows this one id, in

@@ -1,0 +1,4 @@
+{
+  "available": false,
+  "reason": "not a git checkout, or git is not installed"
+}

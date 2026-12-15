@@ -1,0 +1,37 @@
+2026-12-12 11:32:52 | INFO     | verify | provenance: not a git checkout, or git is not installed; 722 packages
+2026-12-12 11:32:53 | INFO     | verify | ==============================================================================
+2026-12-12 11:32:53 | INFO     | verify | stage verify | run directory /content/lowlight-restoration-detection/outputs/runs/20261212-113252_verify
+2026-12-12 11:32:53 | INFO     | verify | config /content/lowlight-restoration-detection/configs/stage1.yaml
+2026-12-12 11:32:53 | INFO     | verify | ==============================================================================
+2026-12-12 11:32:55 | INFO     | verify | official annotations: 7363 images, 23710 boxes, 12 classes from /content/lowlight-restoration-detection/data/raw/exdark/ExDark_Annno
+2026-12-12 11:32:55 | INFO     | verify | annotations: the authors' own release at /content/lowlight-restoration-detection/data/raw/exdark/ExDark_Annno
+2026-12-12 11:32:55 | INFO     | verify | ExDark boxes per class: {'bicycle': 1120, 'boat': 1389, 'bottle': 1593, 'bus': 706, 'car': 2927, 'cat': 909, 'chair': 2377, 'cup': 1656, 'dog': 1018, 'motorbike': 1072, 'people': 7460, 'table': 1483}
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] lol.root                         /content/lowlight-restoration-detection/data/raw/lol/lol_dataset found
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] lol.our485.low_count             485 dark frames (expected 485)
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] lol.our485.high_count            485 bright frames (expected 485)
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] lol.our485.pairs                 485 matched by filename
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] lol.our485.readable              25 pairs opened; 0 size mismatch(es), 0 unreadable
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] lol.eval15.low_count             15 dark frames (expected 15)
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] lol.eval15.high_count            15 bright frames (expected 15)
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] lol.eval15.pairs                 15 matched by filename
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] lol.eval15.readable              25 pairs opened; 0 size mismatch(es), 0 unreadable
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.images_dir                /content/lowlight-restoration-detection/data/raw/exdark/JPEGImages/IMGS found
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.image_extensions          {'.png': 496, '.jpg': 6438, '.jpeg': 429}
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.image_count               7363 images (official 7363)
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.annotation_source         official: /content/lowlight-restoration-detection/data/raw/exdark/ExDark_Annno
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.annotation_files          7363 images, 23710 boxes, 12 categories from the official source
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.box_count                 23710 boxes (expected 23710 from the official source)
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.categories                all categories map to an ExDark class
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.box_area                  0 box(es) with no area
+2026-12-12 11:32:56 | INFO     | verify | [WARNING] exdark.box_bounds                23710 box(es) extend past the image edge; the converter clips them
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.image_sizes               0 annotated image(s) checked against their files; 0 disagree; 7363 carry no declared size
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.images_without_boxes      1 image(s) carry no box in the annotation files: ['2015_05894.jpg']
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.split_sizes               {'train': 3000, 'val': 1800, 'test': 2563} (official {'train': 3000, 'val': 1800, 'test': 2563})
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.class_sizes               per-class image counts match the official numbers
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.classlist_images_present  0 listed image(s) missing on disk: []
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] exdark.annotations_in_split_list 0 annotated image(s) are not in the split list: []
+2026-12-12 11:32:56 | INFO     | verify | [WARNING] exdark.sources_agree             official 23710 boxes over 7363 images, mirror 23703 over 7363; 1 image(s) with a different box count: 2015_00391.JPG (7 vs 0)
+2026-12-12 11:32:56 | INFO     | verify | [ok  ] yolo.converted                   /content/lowlight-restoration-detection/data/processed/exdark_yolo does not exist yet; run scripts/convert_labels.py, then verify again
+2026-12-12 11:32:56 | INFO     | verify | 26 check(s), 0 error(s), 2 warning(s)
+2026-12-12 11:32:56 | INFO     | verify | finished after 3.6 s; outputs in /content/lowlight-restoration-detection/outputs/runs/20261212-113252_verify
+2026-12-12 11:32:56 | INFO     | verify | next step: python scripts/convert_labels.py

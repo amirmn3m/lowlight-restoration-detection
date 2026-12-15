@@ -1,0 +1,60 @@
+{
+  "dataset": "exdark",
+  "measured_images": 7363,
+  "per_split": {
+    "test": {
+      "measured_images": 2563,
+      "boxes": 7117,
+      "mean_luma": 0.132,
+      "median_luma": 0.11,
+      "dark_fraction": 0.6233
+    },
+    "train": {
+      "measured_images": 3000,
+      "boxes": 10381,
+      "mean_luma": 0.1509,
+      "median_luma": 0.1375,
+      "dark_fraction": 0.575
+    },
+    "val": {
+      "measured_images": 1800,
+      "boxes": 6212,
+      "mean_luma": 0.1552,
+      "median_luma": 0.1457,
+      "dark_fraction": 0.5594
+    }
+  },
+  "image_size": {
+    "min_width": 144,
+    "max_width": 4372,
+    "min_height": 150,
+    "max_height": 4160,
+    "median_megapixels": 0.307
+  },
+  "boxes_per_class": {
+    "bicycle": 1120,
+    "boat": 1389,
+    "bottle": 1593,
+    "bus": 706,
+    "car": 2927,
+    "cat": 909,
+    "chair": 2377,
+    "cup": 1656,
+    "dog": 1018,
+    "motorbike": 1072,
+    "people": 7460,
+    "table": 1483
+  },
+  "csv": {
+    "images": "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark/data_card_images.csv",
+    "per_class": "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark/data_card_per_class.csv",
+    "brightness_histogram": "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark/data_card_brightness_histogram.csv"
+  },
+  "figures": [
+    "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark/fig_brightness_histogram.png",
+    "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark/fig_class_counts.png",
+    "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark/fig_image_sizes.png",
+    "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark/fig_label_distribution.png",
+    "/content/lowlight-restoration-detection/outputs/runs/20261212-113321_datacard/exdark/fig_box_density.png"
+  ]
+}

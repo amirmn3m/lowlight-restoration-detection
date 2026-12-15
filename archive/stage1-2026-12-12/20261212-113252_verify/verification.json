@@ -1,0 +1,163 @@
+{
+  "passed": true,
+  "errors": 0,
+  "warnings": 2,
+  "checks": [
+    {
+      "name": "lol.root",
+      "ok": true,
+      "severity": "error",
+      "detail": "/content/lowlight-restoration-detection/data/raw/lol/lol_dataset found"
+    },
+    {
+      "name": "lol.our485.low_count",
+      "ok": true,
+      "severity": "error",
+      "detail": "485 dark frames (expected 485)"
+    },
+    {
+      "name": "lol.our485.high_count",
+      "ok": true,
+      "severity": "error",
+      "detail": "485 bright frames (expected 485)"
+    },
+    {
+      "name": "lol.our485.pairs",
+      "ok": true,
+      "severity": "error",
+      "detail": "485 matched by filename"
+    },
+    {
+      "name": "lol.our485.readable",
+      "ok": true,
+      "severity": "error",
+      "detail": "25 pairs opened; 0 size mismatch(es), 0 unreadable"
+    },
+    {
+      "name": "lol.eval15.low_count",
+      "ok": true,
+      "severity": "error",
+      "detail": "15 dark frames (expected 15)"
+    },
+    {
+      "name": "lol.eval15.high_count",
+      "ok": true,
+      "severity": "error",
+      "detail": "15 bright frames (expected 15)"
+    },
+    {
+      "name": "lol.eval15.pairs",
+      "ok": true,
+      "severity": "error",
+      "detail": "15 matched by filename"
+    },
+    {
+      "name": "lol.eval15.readable",
+      "ok": true,
+      "severity": "error",
+      "detail": "25 pairs opened; 0 size mismatch(es), 0 unreadable"
+    },
+    {
+      "name": "exdark.images_dir",
+      "ok": true,
+      "severity": "error",
+      "detail": "/content/lowlight-restoration-detection/data/raw/exdark/JPEGImages/IMGS found"
+    },
+    {
+      "name": "exdark.image_extensions",
+      "ok": true,
+      "severity": "info",
+      "detail": "{'.png': 496, '.jpg': 6438, '.jpeg': 429}"
+    },
+    {
+      "name": "exdark.image_count",
+      "ok": true,
+      "severity": "error",
+      "detail": "7363 images (official 7363)"
+    },
+    {
+      "name": "exdark.annotation_source",
+      "ok": true,
+      "severity": "info",
+      "detail": "official: /content/lowlight-restoration-detection/data/raw/exdark/ExDark_Annno"
+    },
+    {
+      "name": "exdark.annotation_files",
+      "ok": true,
+      "severity": "info",
+      "detail": "7363 images, 23710 boxes, 12 categories from the official source"
+    },
+    {
+      "name": "exdark.box_count",
+      "ok": true,
+      "severity": "error",
+      "detail": "23710 boxes (expected 23710 from the official source)"
+    },
+    {
+      "name": "exdark.categories",
+      "ok": true,
+      "severity": "error",
+      "detail": "all categories map to an ExDark class"
+    },
+    {
+      "name": "exdark.box_area",
+      "ok": true,
+      "severity": "error",
+      "detail": "0 box(es) with no area"
+    },
+    {
+      "name": "exdark.box_bounds",
+      "ok": false,
+      "severity": "warning",
+      "detail": "23710 box(es) extend past the image edge; the converter clips them"
+    },
+    {
+      "name": "exdark.image_sizes",
+      "ok": true,
+      "severity": "info",
+      "detail": "0 annotated image(s) checked against their files; 0 disagree; 7363 carry no declared size"
+    },
+    {
+      "name": "exdark.images_without_boxes",
+      "ok": true,
+      "severity": "warning",
+      "detail": "1 image(s) carry no box in the annotation files: ['2015_05894.jpg']"
+    },
+    {
+      "name": "exdark.split_sizes",
+      "ok": true,
+      "severity": "error",
+      "detail": "{'train': 3000, 'val': 1800, 'test': 2563} (official {'train': 3000, 'val': 1800, 'test': 2563})"
+    },
+    {
+      "name": "exdark.class_sizes",
+      "ok": true,
+      "severity": "error",
+      "detail": "per-class image counts match the official numbers"
+    },
+    {
+      "name": "exdark.classlist_images_present",
+      "ok": true,
+      "severity": "error",
+      "detail": "0 listed image(s) missing on disk: []"
+    },
+    {
+      "name": "exdark.annotations_in_split_list",
+      "ok": true,
+      "severity": "info",
+      "detail": "0 annotated image(s) are not in the split list: []"
+    },
+    {
+      "name": "exdark.sources_agree",
+      "ok": false,
+      "severity": "warning",
+      "detail": "official 23710 boxes over 7363 images, mirror 23703 over 7363; 1 image(s) with a different box count: 2015_00391.JPG (7 vs 0)"
+    },
+    {
+      "name": "yolo.converted",
+      "ok": true,
+      "severity": "warning",
+      "detail": "/content/lowlight-restoration-detection/data/processed/exdark_yolo does not exist yet; run scripts/convert_labels.py, then verify again"
+    }
+  ]
+}

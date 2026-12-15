@@ -1,0 +1,37 @@
+model,role,preprocessing,kind,bin,lower,upper,objects,classes_present,map50,map50_95
+yolo26s,primary,none,brightness,0,0.0,0.1,2790,12,0.63521,0.34355
+yolo26s,primary,none,brightness,1,0.1,0.2,2896,12,0.6474,0.3595
+yolo26s,primary,none,brightness,2,0.2,1.0,1431,12,0.71513,0.41545
+yolo26s,primary,none,size,0,0.0,0.05,330,11,0.07035,0.02029
+yolo26s,primary,none,size,1,0.05,0.15,2187,12,0.36814,0.13672
+yolo26s,primary,none,size,2,0.15,1.0,4600,12,0.75789,0.44692
+yolo26s,primary,gamma(0.6),brightness,0,0.0,0.1,2790,12,0.6092,0.32532
+yolo26s,primary,gamma(0.6),brightness,1,0.1,0.2,2896,12,0.61817,0.34652
+yolo26s,primary,gamma(0.6),brightness,2,0.2,1.0,1431,12,0.70142,0.40411
+yolo26s,primary,gamma(0.6),size,0,0.0,0.05,330,11,0.0667,0.01957
+yolo26s,primary,gamma(0.6),size,1,0.05,0.15,2187,12,0.36346,0.13678
+yolo26s,primary,gamma(0.6),size,2,0.15,1.0,4600,12,0.73192,0.43214
+yolo26s,primary,"clahe(clip=2.0, tile=8)",brightness,0,0.0,0.1,2790,12,0.63045,0.34057
+yolo26s,primary,"clahe(clip=2.0, tile=8)",brightness,1,0.1,0.2,2896,12,0.63437,0.35633
+yolo26s,primary,"clahe(clip=2.0, tile=8)",brightness,2,0.2,1.0,1431,12,0.70649,0.41506
+yolo26s,primary,"clahe(clip=2.0, tile=8)",size,0,0.0,0.05,330,11,0.07557,0.02011
+yolo26s,primary,"clahe(clip=2.0, tile=8)",size,1,0.05,0.15,2187,12,0.37118,0.14173
+yolo26s,primary,"clahe(clip=2.0, tile=8)",size,2,0.15,1.0,4600,12,0.74613,0.44355
+yolo11s,reference,none,brightness,0,0.0,0.1,2790,12,0.60742,0.32305
+yolo11s,reference,none,brightness,1,0.1,0.2,2896,12,0.63426,0.34923
+yolo11s,reference,none,brightness,2,0.2,1.0,1431,12,0.69226,0.40342
+yolo11s,reference,none,size,0,0.0,0.05,330,11,0.05855,0.01696
+yolo11s,reference,none,size,1,0.05,0.15,2187,12,0.34771,0.12687
+yolo11s,reference,none,size,2,0.15,1.0,4600,12,0.74143,0.43335
+yolo11s,reference,gamma(0.6),brightness,0,0.0,0.1,2790,12,0.58871,0.31351
+yolo11s,reference,gamma(0.6),brightness,1,0.1,0.2,2896,12,0.61765,0.3439
+yolo11s,reference,gamma(0.6),brightness,2,0.2,1.0,1431,12,0.68856,0.40448
+yolo11s,reference,gamma(0.6),size,0,0.0,0.05,330,11,0.05913,0.01934
+yolo11s,reference,gamma(0.6),size,1,0.05,0.15,2187,12,0.34277,0.12746
+yolo11s,reference,gamma(0.6),size,2,0.15,1.0,4600,12,0.72347,0.42622
+yolo11s,reference,"clahe(clip=2.0, tile=8)",brightness,0,0.0,0.1,2790,12,0.61297,0.32575
+yolo11s,reference,"clahe(clip=2.0, tile=8)",brightness,1,0.1,0.2,2896,12,0.63405,0.35413
+yolo11s,reference,"clahe(clip=2.0, tile=8)",brightness,2,0.2,1.0,1431,12,0.69054,0.40759
+yolo11s,reference,"clahe(clip=2.0, tile=8)",size,0,0.0,0.05,330,11,0.05647,0.01684
+yolo11s,reference,"clahe(clip=2.0, tile=8)",size,1,0.05,0.15,2187,12,0.35813,0.13352
+yolo11s,reference,"clahe(clip=2.0, tile=8)",size,2,0.15,1.0,4600,12,0.74307,0.4377

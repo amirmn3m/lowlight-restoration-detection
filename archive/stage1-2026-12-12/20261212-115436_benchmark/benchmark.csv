@@ -1,0 +1,5 @@
+model,role,device,status,images,runs,ms_mean,ms_std,ms_median,ms_p95,fps,parameters,gflops,peak_vram_mb
+yolo26s,primary,cuda,ok,50,150,14.215,3.635,13.131,23.456,70.35,10009784,23.0793216,134.3
+yolo26s,primary,cpu,ok,50,150,258.717,55.448,233.614,352.229,3.87,10009784,23.0793216,
+yolo11s,reference,cuda,ok,50,150,17.17,3.466,16.876,23.233,58.24,9458752,21.8363392,155.1
+yolo11s,reference,cpu,ok,50,150,254.98,55.414,232.01,346.15,3.92,9458752,21.8363392,

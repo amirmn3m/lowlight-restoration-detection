@@ -57,6 +57,15 @@ outputs/*
 # root instead is a log, and logs are not evidence anyone can re-derive.
 *.log
 
+# --- The Stage 1 results archive -----------------------------------------
+# archive/stage1-2026-12-12/ is a frozen copy of the seven Stage 1 runs of 12 December
+# 2026, taken out of the Drive folder that held them (README section 16). Its own README
+# is the provenance, and it is a record, not an input: no script resolves a path into it.
+# One rule above would otherwise drop part of it - *.log, which is how the runs' run.log
+# files are named - so it is reopened for this one path instead of being widened. The
+# archive holds no *.pt, no outputs/ path and no data/ path, so nothing else applies.
+!archive/stage1-2026-12-12/*/run.log
+
 # --- Model weights --------------------------------------------------------
 # last.pt and best.pt per training run (Stage 2 writes both), the detector
 # weights ultralytics downloads on first use, and any exported model. A
