@@ -41,7 +41,6 @@ from src.stage3 import (
     collect_records,
     discover_restoration_runs,
     load_arms,
-    read_baseline_rows,
     result_frame,
     row_label,
     slice_ground_truth,
@@ -834,18 +833,6 @@ def test_a_subset_row_is_marked_in_the_table() -> None:
     row["images"] = 12
     markdown = table_markdown(aggregate_table([row]))
     assert "subset run" in markdown
-
-
-def test_read_baseline_rows_takes_the_overall_rows_only(tmp_path: Path) -> None:
-    run = tmp_path / "20261212-120000_baseline"
-    run.mkdir()
-    frame = result_frame(_example_result(label="none"))
-    frame.to_csv(run / "results.csv", index=False)
-    rows = read_baseline_rows(tmp_path, ["yolo26s"])
-    assert len(rows) == 1
-    assert rows[0]["preprocessing"] == "none"
-    assert rows[0]["ap50"] == pytest.approx(0.5)
-    assert read_baseline_rows(tmp_path, ["yolo11s"]) == []
 
 
 def test_discover_restoration_runs_needs_a_checkpoint(tmp_path: Path) -> None:
