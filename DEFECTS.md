@@ -1430,12 +1430,16 @@ happened to open both files.
 **Class.** Measurement. A held-out set that is not held out makes every number measured on it
 optimistic by however much the duplicated frames contribute.
 
-**What was actually there, measured on the real dataset.** These numbers were wrong when this
-entry was written and are corrected in D49: the 33 pairs that hash at 0 of 64 bits apart include
-twelve pairs of *different* near-black photographs, and once each candidate is confirmed on
-pixels the answer is 22 duplicate pairs, 7 of them crossing a split boundary. The rest of this
-entry stands: the pipeline compared no pixels, the check now does, and the five pairs named below
-are all real.
+**What was actually there, measured on the real dataset.** The figures in this paragraph were
+superseded twice and the number to quote is D49's: **26 confirmed duplicate pairs, 10 of them
+crossing a split boundary.** What this entry established, and what still stands, is the shape of
+the fault: the pipeline compared no pixels, so a duplicate could only be found by a person who
+opened both files; the 33 pairs that hash at 0 of 64 bits apart include twelve pairs of
+*different* near-black photographs, which is why a hash alone cannot be the answer; and the five
+pairs named below are all real. The counts this paragraph carried are history and none of them
+should be quoted: 13 groups and 5 crossing when the entry was written, 22 pairs and 7 crossing
+after the first correction. D49 records what went wrong and why the number kept moving, and its
+26 and 10 are the only figures to quote.
 
 The threshold is a number, not a claim. A rule that groups on dimensions, object count and all
 five luma statistics flags `2015_03854` / `2015_01214` as a duplicate; their hashes are 27 bits
