@@ -465,6 +465,7 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
     worst_overshoot = 0.0
     non_finite_boxes = 0
     degenerate_boxes = 0
+    unlabelled: list[str] = []
 
     for label_path in sorted(labels_dir.glob("*.txt")):
         image_path = by_stem.get(label_path.stem)
@@ -549,6 +550,24 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
             clipped_boxes,
             worst_overshoot,
         )
+    # An image with no label file is not in the ground truth at all, because the frames are
+    # walked from the label files. The conversion writes one for every frame, so a frame that
+    # is here without one was deleted or never copied - and the run then measures fewer frames
+    # than the split holds while ``subset`` stays false, so the images column is the only sign.
+    # The membership check above cannot see it: the image itself is a member.
+    labelled = {path.stem for path in labels_dir.glob("*.txt")}
+    unlabelled = sorted(stem for stem in by_stem if stem not in labelled)
+    if unlabelled:
+        logger.warning(
+            "%d image(s) in the %s tree have no label file and are not measured at all, so this "
+            "run's numbers cover %d frame(s) rather than the split (%s). The converter writes a "
+            "label file for every frame, so a missing one was deleted or never copied: python "
+            "scripts/verify_data.py",
+            len(unlabelled),
+            split,
+            len(by_stem) - len(unlabelled),
+            ", ".join(sorted(unlabelled)[:3]),
+        )
     if not paths:
         raise RuntimeError(f"no labelled images found in {labels_dir}")
     anomalies = label_anomalies(labels_dir, sorted(set(EXDARK_TO_COCO_ID.values())))
@@ -566,6 +585,8 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
     else:
         anomalies["clipped_boxes"] = clipped_boxes
         anomalies["clip_source"] = "measured at ground-truth build (no conversion report)"
+    anomalies["missing_label_files"] = len(unlabelled)
+    anomalies["missing_label_examples"] = sorted(unlabelled)[:5]
     anomalies["non_finite"] = max(int(anomalies.get("non_finite") or 0), non_finite_boxes)
     anomalies["degenerate"] = max(int(anomalies.get("degenerate") or 0), degenerate_boxes)
     if degenerate_boxes:

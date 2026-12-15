@@ -1920,3 +1920,26 @@ def test_a_nan_label_is_reported_by_the_data_card_anomaly_count(tmp_path: Path) 
     assert found["duplicate"] == 0
     assert found["non_finite_files"] == ["a.txt:1", "a.txt:2"]
     assert found["degenerate_files"] == ["a.txt:3"]
+
+
+def test_an_image_with_no_label_file_is_named_rather_than_silently_dropped(
+    stage3_config: Config,
+) -> None:
+    """A frame whose label file is gone leaves the ground truth and nothing said so.
+
+    The frames are walked from the label files, so an image without one is not measured at
+    all: the run covers fewer frames than the split holds while ``subset`` stays false, and
+    the membership check cannot see it because the image itself is a member. The conversion
+    writes a label file for every frame, so the count and the names are the only sign that a
+    file was deleted or never copied.
+    """
+    _write_split(stage3_config, images=3)
+    labels = stage3_config.paths.exdark_coco / "labels" / stage3_config.baseline.split
+    victim = sorted(labels.glob("*.txt"))[1]
+    victim.unlink()
+
+    ground_truth = build_ground_truth(stage3_config, get_logger("test-stage3"))
+
+    assert len(ground_truth.image_paths) == 2
+    assert ground_truth.anomalies["missing_label_files"] == 1
+    assert ground_truth.anomalies["missing_label_examples"] == [victim.stem]
