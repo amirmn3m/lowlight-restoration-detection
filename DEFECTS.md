@@ -273,7 +273,7 @@ the test asserted a guarantee that only exists when the scaler is enabled.
 **Fix.** The test asserts what the code guarantees, that the step is counted as not applied and the norm is
 non-finite, and it now records in a comment that with AMP off the counter is the only warning.
 
-**Gate.** The full suite, 355 passed and 5 skipped, run before every push.
+**Gate.** The full suite, run before every push. The count is not repeated here because it moves with every new test; `HANDOFF.md` section 1 carries the current one.
 
 ### D12. A comparison that was not quite like for like
 
