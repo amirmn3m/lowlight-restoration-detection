@@ -841,7 +841,7 @@ about BRISQUE, it was measuring a frame the pipeline cannot produce: `src.qualit
 returns a uint8 luma plane and every score the project reports comes from that path. Both
 numbers are pinned by `tests/test_quality.py` so the distinction cannot be lost: the float32
 route is pinned at 46.50420379638672 and the uint8 route at 44.29161071777344, and
-`::test_the_two_rounding_orders_are_two_pinned_numbers` says in its docstring why both exist.
+`::test_the_score_depends_on_where_the_rounding_happens` says in its docstring why both exist.
 
 **The failure message is actionable.** `_assert_pinned` prints the measured value, the
 expected value, the difference, the implementation version and the two model-file hashes, and
@@ -954,7 +954,7 @@ did not survive.
 `{primary_slope, secondary_slope, agree, note}` where `agree` is `True`, `False`, or `None`
 when either slope is missing. `None` is deliberately not `True`: an axis that was never
 measured has not agreed with anything, and
-`::test_a_missing_axis_is_not_agreement` holds that line.
+`::test_a_missing_axis_is_not_agreement` held that line (it went with the check in D41).
 
 The report prints one paragraph per comparison, and all three branches open with the same
 sentence so the reader can tell what was compared before learning the answer:
@@ -971,10 +971,10 @@ sentence so the reader can tell what was compared before learning the answer:
 * **one missing:** "With one slope missing there is nothing to compare, which is neither
   agreement nor disagreement."
 
-`::test_the_report_says_the_same_thing_whether_the_axes_agree_or_not` asserts the shared
-opening in all three and that each branch carries its own claim. The agreeing branch is the
-one worth re-reading later: it is written so that a convenient result still has to argue for
-itself.
+`::test_the_report_says_the_same_thing_whether_the_axes_agree_or_not` asserted the shared
+opening in all three and that each branch carried its own claim; it went with the check in
+D41, and `::test_the_report_does_not_read_the_two_axes_as_agreeing_about_transfer` is what
+holds the line now.
 
 **Still not measured.** No row here has a real BRISQUE or LPIPS score, so both axes and the
 comparison between them have only been exercised on stubs and synthetic data. The wiring is
@@ -1527,7 +1527,8 @@ politely.
    precision and the patch size, and says so in the same sentence when that is not the target device. Mechanism:
    the rule, plus the contradiction printed at the top of `RUN_STAGE2_STABLE.md` where the old claim lives.
 6. **Every fix ships with the test that would have caught it.** Mechanism: the gate column above is empty for
-   nothing, and the suite runs before every push (355 passed, 5 skipped, at the time of writing).
+   nothing, and the suite runs before every push. The count is not repeated here because it moves with
+   every new test; `HANDOFF.md` section 1 carries the current one.
 
 Two more that came out of this ledger:
 
