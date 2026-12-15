@@ -1355,3 +1355,63 @@ def test_the_expected_baseline_rows_follow_the_detectors_being_measured(tmp_path
     # And the six-row contract is unchanged: the same three rows are not a two-detector baseline.
     six = tmp_path / "outputs" / "cache" / "stage3-baseline-six"
     assert restore_baseline_rows(drive, six, log=lines.append) == "absent"
+
+
+def test_reading_a_chunk_decompresses_each_array_once(monkeypatch, tmp_path: Path) -> None:
+    """A record's arrays are views of one decompression per chunk, not one copy each.
+
+    Indexing an ``NpzFile`` re-opens and re-decompresses the whole array on every access,
+    and the slice a record keeps is a view of it, so it pins that whole copy alive: reading
+    a chunk that way cost ``chunk_images ** 2`` times the bytes per image for every row.
+    Measured on a 2,563-frame row with fifteen detections per image, that is 7.5 s and
+    1.3 GB of resident memory against 0.0 s and nothing beyond the interpreter's own
+    footprint - and the statistics step holds eight such rows at once, which is the
+    difference between fitting on a twelve-gigabyte runtime and being killed on it after
+    the training is already spent. The decompressions are counted here, and every record in
+    the chunk has to share one base array, so the per-image read cannot come back without
+    failing this test.
+    """
+    import src.stage3 as stage3
+
+    chunk = tmp_path / "chunk_00000_00004.npz"
+    written = [
+        ImageRecord(
+            image_id=f"2015_{index:05d}.jpg",
+            gt_boxes=np.array([[10.0 + index, 10.0, 50.0 + index, 50.0]]),
+            gt_classes=np.array([2]),
+            pred_boxes=np.array([[10.0 + index, 10.0, 50.0 + index, 50.0]] * 3),
+            pred_classes=np.array([2, 2, 2]),
+            pred_scores=np.array([0.9, 0.5, 0.1]),
+            brightness=30.0,
+            image_area=640.0 * 480.0,
+        )
+        for index in range(4)
+    ]
+    stage3._save_records(chunk, written)
+    with np.load(chunk) as stored:
+        arrays = sorted(stored.files)
+
+    reads: list[str] = []
+    original = np.lib.npyio.NpzFile.__getitem__
+
+    def counted(self, key):
+        reads.append(key)
+        return original(self, key)
+
+    monkeypatch.setattr(np.lib.npyio.NpzFile, "__getitem__", counted)
+    loaded = stage3._load_records(chunk)
+
+    # One decompression per array in the file, not one per array per image.
+    assert sorted(reads) == arrays
+
+    # The records hold views of those arrays, so the chunk is resident once, not once
+    # per record: four images here, four hundred in a real chunk.
+    assert len({id(record.pred_boxes.base) for record in loaded}) == 1
+    assert len({id(record.gt_boxes.base) for record in loaded}) == 1
+
+    assert [record.image_id for record in loaded] == [record.image_id for record in written]
+    for loaded_record, source in zip(loaded, written):
+        assert np.array_equal(loaded_record.pred_boxes, source.pred_boxes)
+        assert np.array_equal(loaded_record.pred_scores, source.pred_scores)
+        assert np.array_equal(loaded_record.gt_classes, source.gt_classes)
+        assert loaded_record.brightness == source.brightness

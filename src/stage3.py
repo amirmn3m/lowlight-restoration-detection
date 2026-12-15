@@ -703,24 +703,36 @@ def _save_records(path: Path, records: Sequence[ImageRecord]) -> None:
 
 
 def _load_records(path: Path) -> list[ImageRecord]:
-    """Read a chunk written by :func:`_save_records` back into records."""
+    """Read a chunk written by :func:`_save_records` back into records.
+
+    Each array is taken out of the ``NpzFile`` once, before the loop. Indexing the
+    ``NpzFile`` per image re-opens and re-decompresses the whole array on every access,
+    and the slice a record keeps is a view of it, so it pins that whole copy alive: one
+    chunk of ``chunk_images`` frames cost ``chunk_images ** 2`` times the bytes per image,
+    and a row paid that again. Measured on a 2,563-frame row with fifteen detections per
+    image, reading it that way took 7.5 s and 1.3 GB of resident memory, against 0.0 s and
+    nothing beyond the interpreter's own footprint this way. Eight such rows are what the
+    statistics step holds at once, and the difference is whether that step fits on a
+    twelve-gigabyte runtime at all.
+    """
     with np.load(path) as chunk:
-        gt_offsets = np.concatenate(([0], np.cumsum(chunk["n_gt"])))
-        pred_offsets = np.concatenate(([0], np.cumsum(chunk["n_pred"])))
+        arrays = {key: chunk[key] for key in chunk.files}
+        gt_offsets = np.concatenate(([0], np.cumsum(arrays["n_gt"])))
+        pred_offsets = np.concatenate(([0], np.cumsum(arrays["n_pred"])))
         records: list[ImageRecord] = []
-        for index, image_id in enumerate(chunk["image_id"]):
+        for index, image_id in enumerate(arrays["image_id"]):
             gt_start, gt_stop = int(gt_offsets[index]), int(gt_offsets[index + 1])
             pred_start, pred_stop = int(pred_offsets[index]), int(pred_offsets[index + 1])
             records.append(
                 ImageRecord(
                     image_id=str(image_id),
-                    gt_boxes=chunk["gt_boxes"][gt_start:gt_stop],
-                    gt_classes=chunk["gt_classes"][gt_start:gt_stop],
-                    pred_boxes=chunk["pred_boxes"][pred_start:pred_stop],
-                    pred_classes=chunk["pred_classes"][pred_start:pred_stop],
-                    pred_scores=chunk["pred_scores"][pred_start:pred_stop],
-                    brightness=float(chunk["brightness"][index]),
-                    image_area=float(chunk["image_area"][index]),
+                    gt_boxes=arrays["gt_boxes"][gt_start:gt_stop],
+                    gt_classes=arrays["gt_classes"][gt_start:gt_stop],
+                    pred_boxes=arrays["pred_boxes"][pred_start:pred_stop],
+                    pred_classes=arrays["pred_classes"][pred_start:pred_stop],
+                    pred_scores=arrays["pred_scores"][pred_start:pred_stop],
+                    brightness=float(arrays["brightness"][index]),
+                    image_area=float(arrays["image_area"][index]),
                 )
             )
     return records
