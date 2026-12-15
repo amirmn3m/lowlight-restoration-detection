@@ -24,10 +24,12 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
+import torch  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from src.config import Config, ConfigError, load_config  # noqa: E402
 from src.constants import IMAGE_EXTENSIONS, IGNORED_FILENAMES  # noqa: E402
+from src.image_metrics import psnr as image_psnr  # noqa: E402
 from src.visualize import draw_yolo_boxes, luminance_stats, read_yolo_label, yolo_to_pixels  # noqa: E402
 
 st.set_page_config(page_title="Low-light datasets", page_icon=None, layout="wide")
@@ -138,10 +140,11 @@ def page_browser(cfg: Config) -> None:
         left.image(low_image, caption=f"dark frame - {low_path.name}", width="stretch")
         right.image(high_image, caption="bright reference", width="stretch")
 
-        low = np.asarray(low_image.convert("RGB"), dtype=np.float64) / 255.0
-        high = np.asarray(high_image.convert("RGB"), dtype=np.float64) / 255.0
-        mse = float(np.mean((low - high) ** 2))
-        psnr = float("inf") if mse == 0 else float(10.0 * np.log10(1.0 / mse))
+        low = np.asarray(low_image.convert("RGB"), dtype=np.float32) / 255.0
+        high = np.asarray(high_image.convert("RGB"), dtype=np.float32) / 255.0
+        # The project's own PSNR, not a second copy of the formula: the app and the thesis
+        # tables have to be one number, and a local mean-of-squares is the copy that drifts.
+        psnr = float(image_psnr(as_batch(low), as_batch(high))[0])
 
         left_brightness = luminance_stats(low_image)
         right_brightness = luminance_stats(high_image)
@@ -168,6 +171,11 @@ def is_baseline_results(run_dir: Path) -> bool:
     except (OSError, pd.errors.ParserError):
         return False
     return {"map50", "map50_95"} <= set(columns)
+
+
+def as_batch(frame: np.ndarray) -> torch.Tensor:
+    """One HWC frame as the ``(1, C, H, W)`` tensor ``src.image_metrics`` takes."""
+    return torch.from_numpy(np.ascontiguousarray(frame.transpose(2, 0, 1)))[None]
 
 
 def find_runs(cfg: Config, marker: str) -> list[Path]:
