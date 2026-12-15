@@ -17,11 +17,28 @@ import pytest
 import torch
 from PIL import Image
 
-from src.config import load_config
+from src.config import AUGMENTATION_DEFAULTS, RestorationDataConfig, load_config
 from src.data.datamodule import LOLPairDataset, PairedAugment, _augment_paired
 from src.data.synthetic import build_synthetic_lol
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_the_recipe_defaults_are_spelled_once() -> None:
+    """The config dataclass and the loader's PairedAugment are one recipe, not two.
+
+    Both carried the same six defaults as literals: the YAML fills the config dataclass and the
+    loader applies PairedAugment when it is built without one, so a change to either copy left
+    the run summary reporting a recipe the loader was not using. Both now read
+    AUGMENTATION_DEFAULTS, and this holds them to it.
+    """
+    from dataclasses import fields
+
+    for name, value in AUGMENTATION_DEFAULTS.items():
+        config_default = next(f.default for f in fields(RestorationDataConfig) if f.name == name)
+        loader_default = next(f.default for f in fields(PairedAugment) if f.name == name)
+        assert config_default == value, f"RestorationDataConfig.{name} drifted from the shared default"
+        assert loader_default == value, f"PairedAugment.{name} drifted from the shared default"
 STRONG = ROOT / "configs" / "stage2_strong.yaml"
 BASE = ROOT / "configs" / "stage2.yaml"
 
