@@ -14,6 +14,7 @@ from src.data.exdark_to_yolo import (
     ConversionError,
     build_coco_space_dataset,
     convert_exdark_to_yolo,
+    label_lines,
     load_classlist,
     normalise_box,
     write_visual_samples,
@@ -292,3 +293,20 @@ def test_the_class_map_is_injective_and_names_the_same_coco_id_the_table_uses() 
     reverse = {coco_id: name for name, coco_id in EXDARK_TO_COCO_ID.items()}
     assert len(reverse) == len(EXDARK_TO_COCO_ID)
     assert all(reverse[EXDARK_TO_COCO_ID[name]] == name for name in EXDARK_CLASSES)
+
+
+def test_a_box_hanging_off_one_edge_only_is_counted_as_clipped() -> None:
+    """The clip guard is a chain of ``or``s: a box out on one side alone still counts.
+
+    Joined by ``and`` the guard would only fire for a box out on every side at once, so a box
+    hanging off the left edge but sitting inside the top would be clipped without being
+    counted - and nothing else in the run notices, because the box is normalised either way.
+    """
+    from src.data.annotations import Annotation, ImageRecord
+
+    record = ImageRecord(file_name="a.jpg", width=64, height=48, image_id=1)
+    annotations = [Annotation(file_name="a.jpg", category="dog", bbox=(-8.0, 10.0, 30.0, 10.0))]
+    lines, stats = label_lines(annotations, record, {"dog": 0}, clip=True)
+    assert stats["clipped"] == 1, "a box out on the left edge was not counted as clipped"
+    assert stats["dropped"] == 0
+    assert len(lines) == 1
