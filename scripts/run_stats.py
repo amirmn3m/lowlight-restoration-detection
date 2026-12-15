@@ -16,7 +16,8 @@ row (`per_image.json`), and produces:
 * effect sizes, so a small p-value is not mistaken for a large difference,
 * the proposal's decision rule, which needs the interval to exclude zero, the Holm
   correction to survive, and the difference to beat the between-seed variance,
-* the transfer coefficient (delta-AP per unit delta-BRISQUE) at image level, where the
+* the transfer coefficient (delta-AP per unit delta-BRISQUE improvement, oriented so
+  larger is better) at image level, where the
   claim is made: one point per image, quality paired to detection by image id, read from
   the `quality.json` each Stage 3 row writes. A row without one is named, not dropped
   silently,
@@ -37,7 +38,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -46,7 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
-from src.logging_utils import write_json, write_text  # noqa: E402
+from src.logging_utils import read_json_or_none, write_json, write_text  # noqa: E402
 from src.stage3 import (  # noqa: E402
     read_cached_records,
     require_same_frames,
@@ -60,7 +61,6 @@ from src.stats import (  # noqa: E402
     correct_across_tables,
     dataset_level_difference,
     image_level_transfer,
-    two_axis_sign_check,
     per_image_scores,
     seed_level_compare,
     spearman,
@@ -133,11 +133,48 @@ def newest_stage3_run(runs_root: Path) -> Path | None:
 
 
 def load_rows(run_dir: Path) -> pd.DataFrame:
-    """The Stage 3 run's own rows, in the baseline table's columns."""
+    """The Stage 3 run's **overall** rows, in the baseline table's columns.
+
+    ``results.csv`` holds one line per class and then one overall line per row, in that
+    order, and every number in this script is a dataset-level number: a per-class AP read
+    as if it were the row's mAP is one class wearing the dataset's name. The filter is
+    here, once, rather than at each of the four places that select a row - which is where
+    it was missing, so ``frame.iloc[0]`` was the bicycle line.
+
+    A file with no ``level`` column predates that column and is returned whole; a file with
+    the column but no overall line returns empty, and the caller reports having nothing to
+    compare rather than silently analysing class rows.
+    """
     path = Path(run_dir) / "results.csv"
     if not path.is_file():
         raise RuntimeError(f"{path} is missing, so there are no measured rows to analyse")
-    return pd.read_csv(path)
+    frame = pd.read_csv(path)
+    if "level" not in frame.columns:
+        return frame
+    return frame[frame["level"] == "overall"]
+
+
+def load_row_records(run_dir: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    """``{(detector, label): row}`` from the run's ``stage3.json``, or the ``row.json`` beside
+    each row's cache.
+
+    The fields the seed-level analysis needs - ``seed``, ``family``, ``restoration_run``,
+    ``checkpoint`` and the row's own ``map50`` - exist only in the row dicts.
+    ``results.csv`` carries the numbers in the baseline table's column layout
+    (:data:`src.evaluate.RESULT_COLUMNS`), which has none of them and calls the metrics
+    ``ap50``/``ap50_95``. Reading them off the CSV is how ``one_seed`` came to be true on
+    every run and the seed-level coefficient came to have no points to fit: both read a
+    column that is not there.
+    """
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+    stage3 = Path(run_dir) / "stage3.json"
+    payload = read_json_or_none(stage3) if stage3.is_file() else None
+    for row in ((payload or {}).get("rows") or []):
+        if not isinstance(row, dict):
+            continue
+        key = (str(row.get("model")), str(row.get("preprocessing")))
+        found[key] = row
+    return found
 
 
 def load_baseline_rows(run_dir: Path) -> pd.DataFrame:
@@ -222,6 +259,114 @@ def stage2_metrics(row: dict[str, Any], checkpoint: str = "last") -> dict[str, f
     }
 
 
+def seeds_behind(
+    detector: str,
+    families: Mapping[str, Sequence[str]],
+    entries: Sequence[Mapping[str, Any]],
+    row_records: Mapping[tuple[str, str], Mapping[str, Any]],
+) -> dict[str, int]:
+    """How many distinct seeds stand behind each family, from the records that carry one.
+
+    The per-image index records the seed ``run_stage3`` measured, and the row dicts carry it
+    too; ``results.csv`` does not, and reading the count off that file made every family look
+    like a single seed on every run - so the report's one-seed paragraph and the refusal of the
+    seed-level coefficient were true by accident and would have stayed true after a three-seed
+    grid.
+
+    Args:
+        detector: The detector whose rows are being counted.
+        families: ``{family: [label per seed]}``.
+        entries: The per-image index rows (they carry ``seed``).
+        row_records: ``{(detector, label): row}``; the fallback when an entry has no seed.
+
+    Returns:
+        ``{family: number of distinct seeds}``. A seed that cannot be read at all is counted
+        as one, which withholds the coefficient rather than claiming a number of seeds.
+    """
+    counts: dict[str, int] = {}
+    for family, labels in families.items():
+        seeds: set[str] = set()
+        for label in labels:
+            entry = next(
+                (item for item in entries if str(item.get("preprocessing")) == label), {}
+            )
+            seed = entry.get("seed")
+            if seed is None:
+                seed = (row_records.get((detector, label)) or {}).get("seed")
+            seeds.add(str(seed))
+        counts[str(family)] = len(seeds)
+    return counts
+
+
+def seed_level_points(
+    detector: str,
+    families: Mapping[str, Sequence[str]],
+    row_records: Mapping[tuple[str, str], Mapping[str, Any]],
+    baseline_map50: float | None,
+) -> tuple[list[float], list[float], list[dict[str, Any]], list[str]]:
+    """One point per family per seed: delta-mAP@0.5 against the raw frame, and delta-quality.
+
+    The two quantities the proposal's coefficient is a slope through. Both come from the row
+    dict, which is the only place that carries ``map50`` and the path to the Stage 2 run whose
+    LPIPS the point needs; ``results.csv`` has neither, which is why this loop used to return
+    no points at all.
+
+    The quality axis is the **improvement** in LPIPS, ``input - restored``, so a larger value
+    is a frame closer to the reference and a positive slope means better quality went with
+    better detection. Same orientation as the image-level BRISQUE axis.
+
+    Args:
+        detector: The detector whose rows are being fitted.
+        families: ``{family: [label per seed]}``.
+        row_records: ``{(detector, label): row}``, from ``stage3.json`` or ``row.json``.
+        baseline_map50: The raw frame's mAP@0.5, or ``None`` when the run has no ``none`` row.
+
+    Returns:
+        ``(delta_map, delta_quality, points, notes)``. A row that cannot contribute is named
+        in ``notes`` rather than dropped in silence.
+    """
+    delta_map: list[float] = []
+    delta_quality: list[float] = []
+    points: list[dict[str, Any]] = []
+    notes: list[str] = []
+    for family, labels in families.items():
+        for label in labels:
+            row = row_records.get((detector, label))
+            if row is None or row.get("map50") is None:
+                notes.append(
+                    f"{detector}, {label}: no row record in stage3.json or row.json, so this row "
+                    "cannot enter the seed-level coefficient."
+                )
+                continue
+            metrics = stage2_metrics(row, str(row.get("checkpoint", "last")))
+            if (
+                baseline_map50 is None
+                or not np.isfinite(metrics["lpips"])
+                or not np.isfinite(metrics["input_lpips"])
+            ):
+                notes.append(
+                    f"{detector}, {label}: the point is withheld because "
+                    + (
+                        "the run holds no raw-frame row to measure delta-mAP against."
+                        if baseline_map50 is None
+                        else "its Stage 2 run records no LPIPS for the restored or the input "
+                        "frame, and a missing LPIPS is not a zero."
+                    )
+                )
+                continue
+            delta_map.append(float(row["map50"]) - baseline_map50)
+            delta_quality.append(float(metrics["input_lpips"]) - float(metrics["lpips"]))
+            points.append(
+                {
+                    "family": family,
+                    "seed": row.get("seed"),
+                    "delta_map50": delta_map[-1],
+                    "delta_lpips_improvement": delta_quality[-1],
+                }
+            )
+    return delta_map, delta_quality, points, notes
+
+
 def comparison_table(tests: list[PairedTest], metric: str, detector: str) -> pd.DataFrame:
     """One row per comparison, with the numbers and the verdict in words."""
     rows = []
@@ -275,8 +420,9 @@ def markdown_report(
         "difference is the frame and not the difficulty of the sample. The test is the "
         "Wilcoxon signed-rank test the proposal names, the interval is a percentile "
         f"bootstrap over the paired units with {iterations} resamples at {confidence:.0%}, "
-        "and the correction is one Holm-Bonferroni pass over every test this report prints, "
-        "not one pass per table."
+        "and the correction is one Holm-Bonferroni pass over every paired hypothesis test this "
+        "report prints, not one pass per table. The dataset-level intervals and the transfer "
+        "coefficients below are descriptive and are not in that family."
     )
     lines.append("")
     lines.append(
@@ -443,6 +589,16 @@ def markdown_report(
             "three conditions, and the Holm correction and the between-seed spread are in the "
             "tables above."
         )
+        lines.append("")
+        lines.append(
+            "**These intervals are uncorrected, and they are not hypothesis tests.** They "
+            "describe how much the dataset-level number moves under resampling; they carry no "
+            "p-value, they are not in the Holm family above, and no claim of the form "
+            "'supported' rests on them. The correction covers the paired tests, whose estimand "
+            "is the mean per-image difference - a different quantity from the change in the "
+            "dataset's mAP. A sentence about the headline drop therefore quotes the interval "
+            "here and the p-value there, and must not present either as the other."
+        )
     else:
         lines.append(
             "Not computed: this run held no per-image records to resample, so the headline "
@@ -455,27 +611,43 @@ def markdown_report(
     if image_level:
         lines.append(
             "The transfer coefficient at the level the claim is made: one point per image, the "
-            "change in the detection score against the change in BRISQUE, paired **by image "
-            "id** so a reordered file cannot pair one frame's quality with another frame's "
-            "detection. BRISQUE is the primary axis and is scored on luma, so a restorer's "
-            "colour cast does not enter it - a stated limitation, not a footnote. The "
-            "`lpips-delta` rows are the secondary axis and are **an amount of change, not a "
+            "change in the detection score against the change in image quality, paired **by "
+            "image id** so a reordered file cannot pair one frame's quality with another "
+            "frame's detection. BRISQUE is the primary axis and is scored on luma, so a "
+            "restorer's colour cast does not enter it - a stated limitation, not a footnote. "
+            "The `lpips-delta` rows are the secondary axis and are **an amount of change, not a "
             "quality score**: LPIPS between the raw and the restored frame says how far the "
-            "restorer moved the picture, and a large value is neither good nor bad on its "
-            "own."
+            "restorer moved the picture, and a large value is neither good nor bad on its own."
         )
         lines.append("")
         lines.append(
-            "| detector | comparison | axis | images | slope (AP per unit of the axis) | "
-            "95% interval | r | note |"
+            "**How to read the sign.** The BRISQUE axis is the **improvement**, `raw - "
+            "restored`, and BRISQUE is lower-is-better, so a larger value on this axis means a "
+            "better frame. A positive slope therefore means better quality went with better "
+            "detection, and a slope at or below zero means it did not. The `lpips-delta` axis "
+            "has no such direction: it is a distance from the raw frame, not a quality score, "
+            "so its sign carries no reading about transfer at all and the two axes are not "
+            "compared with each other."
+        )
+        lines.append("")
+        lines.append(
+            "| detector | comparison | axis | orientation | images | "
+            "slope (per-image AP per unit of the axis) | 95% interval | r |"
         )
         lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        refusals: list[str] = []
         for item in image_level:
             if item["slope"] is None:
                 lines.append(
                     f"| {item['detector']} | {item['comparison']} | "
-                    f"{item.get('quality_axis', 'brisque')} | {item.get('n_paired', 0)} | "
-                    f"not reported | - | - | {item['note']} |"
+                    f"{item.get('quality_axis', 'brisque')} | "
+                    f"{item.get('quality_direction', 'higher-is-better')} | "
+                    f"{item.get('n_paired', 0)} | not reported | - | - |"
+                )
+                # Collected and printed under the table: a paragraph between two table rows
+                # ends the table, and every row after it would render as prose.
+                refusals.append(
+                    f"- **{item['comparison']}** ({item['detector']}): {item['note']}."
                 )
                 continue
             # A dict, because this row is transfer_coefficient's record, which serialises its
@@ -487,57 +659,31 @@ def markdown_report(
             r = "n/a" if item.get("r") is None else f"{item['r']:+.2f}"
             lines.append(
                 f"| {item['detector']} | {item['comparison']} | {item.get('quality_axis', 'brisque')} | "
+                f"{item.get('quality_direction', 'higher-is-better')} | "
                 f"{item['n_paired']} | {item['slope']:+.5f} | "
-                f"[{interval['low']:+.5f}, {interval['high']:+.5f}] | {r} | "
-                f"paired by {item.get('paired_by', 'image id')} |"
+                f"[{interval['low']:+.5f}, {interval['high']:+.5f}] | {r} |"
             )
         lines.append("")
-        checked = [item for item in image_level if item.get("sign") is not None]
-        seen: set[tuple[str, str]] = set()
-        for item in checked:
-            key = (str(item["detector"]), str(item["comparison"]))
-            if key in seen:
-                continue
-            seen.add(key)
-            sign = item["sign"]
+        if refusals:
             lines.append(
-                f"**{item['comparison']} ({item['detector']}).** Both axes were read on the "
-                f"same images, paired by image id. {sign['note']}"
+                "A slope with no number is named here with its own reason, rather than left as a "
+                "dash a reader has to interpret:"
             )
-            if sign["agree"] is True:
-                lines.append(
-                    "Agreement about the sign is consistent with the restorer's change "
-                    "carrying through to detection, and it does not establish that: the two "
-                    "axes are correlated by construction, because a restorer that moves a "
-                    "frame further will usually move its BRISQUE as well, so agreement is "
-                    "the expected outcome of a single underlying change and not independent "
-                    "evidence of one."
-                )
-            elif sign["agree"] is False:
-                lines.append(
-                    "Disagreement about the sign means the coefficient is not identified by "
-                    "these data: the frame changing more and the frame being worse are "
-                    "different quantities, so which way the slope points depends on which of "
-                    "them is taken as the axis. The primary axis is the one the proposal "
-                    "names, and a disagreement is reported as a disagreement rather than "
-                    "settled by keeping whichever axis suits the argument."
-                )
-            elif sign.get("primary_slope") is None or sign.get("secondary_slope") is None:
-                lines.append(
-                    "With one slope missing there is nothing to compare, which is neither "
-                    "agreement nor disagreement; the axis that was not measured is named "
-                    "above with the reason."
-                )
-            else:
-                # agree is None for two different reasons, and they are not the same sentence.
-                # A slope of exactly zero is a measured axis that points nowhere; saying it was
-                # not measured contradicts the sign note printed one sentence above.
-                lines.append(
-                    "Both slopes were measured and one of them is exactly zero, so it points "
-                    "neither way: there is no direction to compare, which is neither agreement "
-                    "nor disagreement."
-                )
             lines.append("")
+            lines.extend(refusals)
+            lines.append("")
+        lines.append(
+            "The two axes are printed side by side and their signs are **not** compared as "
+            "evidence. They do not share an orientation - one is a signed quality improvement, "
+            "the other an unsigned amount of change - so a restorer that improved frames "
+            "produces a positive slope on the first and a slope of either sign on the second, "
+            "and a restorer that destroyed frames produces a negative slope on the first. A "
+            "comparison of the two signs would therefore track the direction of the effect "
+            "rather than the presence of transfer, which is why this report does not make one. "
+            "The `lpips-delta` slope is a description of how much the frames moved; it is not a "
+            "second opinion on the BRISQUE slope."
+        )
+        lines.append("")
     else:
         lines.append(
             "Not computed: no row carried a `quality.json`, so there is no per-image BRISQUE to "
@@ -552,11 +698,18 @@ def markdown_report(
         "The proposal defines it as the change in mAP per unit change in LPIPS, and exactly "
         "as the slope of delta-mAP on delta-LPIPS. LPIPS needs a reference image; ExDark has "
         "none and LOL has no boxes, so the only level where both quantities exist is one "
-        "point per family per seed, and that is the level reported here."
+        "point per family per seed, and that is the level reported here. The axis is the "
+        "**improvement** in LPIPS, `input - restored` (the raw frame's distance from the "
+        "reference minus the restored frame's), so a larger value is a frame closer to the "
+        "reference: a positive slope means better quality went with better detection, and a "
+        "slope at or below zero means it did not. The same convention as the image-level "
+        "BRISQUE axis, so one sentence reads both."
     )
     lines.append("")
     if coefficients:
-        lines.append("| detector | slope (mAP per LPIPS) | 95% interval | r | points |")
+        lines.append(
+            "| detector | slope (mAP per unit of LPIPS improvement) | 95% interval | r | points |"
+        )
         lines.append("| --- | --- | --- | --- | --- |")
         for item in coefficients:
             if item.get("slope") is None:
@@ -632,6 +785,14 @@ def main(argv: list[str] | None = None) -> int:
     entries: list[dict[str, Any]] = list(index.get("rows") or [])
     rows = load_rows(run_dir)
     baseline_rows = load_baseline_rows(run_dir)
+    row_records = load_row_records(run_dir)
+    for entry in entries:
+        key = (str(entry["detector"]), str(entry["preprocessing"]))
+        if key in row_records:
+            continue
+        stored = read_json_or_none(Path(str(entry["cache"])) / "row.json")
+        if isinstance(stored, dict) and stored:
+            row_records[key] = stored
 
     # Every row in the paired comparison must have been measured on frames of the same size,
     # or the difference between a restored row and a baseline is a difference of geometry too.
@@ -866,19 +1027,18 @@ def main(argv: list[str] | None = None) -> int:
                                     label=f"{label} vs {baseline} (lpips-delta)",
                                     x_of=lambda entry: entry["change_lpips"],
                                     axis="lpips-delta",
+                                    quality_direction="no-quality-direction",
                                 )
                             except ValueError as exc:
                                 notes.append(
                                     f"{detector}, {label} vs {baseline}: the lpips-delta "
                                     f"coefficient was refused ({exc})."
                                 )
-                        measured["sign"] = two_axis_sign_check(measured, secondary)
                         if secondary is not None:
                             secondary.update(
                                 {
                                     "detector": detector,
                                     "comparison": f"{label} vs {baseline}",
-                                    "sign": measured["sign"],
                                 }
                             )
                             image_level.append(secondary)
@@ -934,9 +1094,21 @@ def main(argv: list[str] | None = None) -> int:
                 means: dict[str, list[float]] = {}
                 for entry in mine:
                     label = str(entry["preprocessing"])
-                    frame = rows[(rows["model"] == detector) & (rows["preprocessing"] == label)]
-                    if not frame.empty:
-                        means[label] = [float(frame.iloc[0][metric])]
+                    # The row dict, not results.csv: that file holds the class lines first and
+                    # names the metric `ap50`, so the old read raised KeyError on the fallback
+                    # this branch exists to provide.
+                    record = row_records.get((detector, label)) or {}
+                    value = record.get(metric)
+                    if value is None or not np.isfinite(float(value)):
+                        logger.warning(
+                            "%s: the row record for %s carries no %s, so it is left out of the "
+                            "seed-level comparison",
+                            detector,
+                            label,
+                            metric,
+                        )
+                        continue
+                    means[label] = [float(value)]
                 for entry in baseline_rows.to_dict("records") if not baseline_rows.empty else []:
                     if str(entry["detector"]) != detector:
                         continue
@@ -981,45 +1153,23 @@ def main(argv: list[str] | None = None) -> int:
             if not match.empty:
                 baseline_none = float(match.iloc[0]["map50"])
         if baseline_none is None:
-            stage1 = rows[rows["model"] == detector]
             notes.append(
-                f"{detector}: no per-image 'none' row in this run, so delta-mAP is measured against "
-                "the first row in results.csv rather than the raw frame; the coefficient is withheld."
+                f"{detector}: this run holds no raw-frame row to measure delta-mAP against, so "
+                "the seed-level coefficient is withheld rather than measured against whichever "
+                "row happened to come first."
             )
-        delta_map: list[float] = []
-        delta_lpips: list[float] = []
-        points: list[dict[str, Any]] = []
-        for family, labels in families.items():
-            for label in labels:
-                frame = rows[(rows["model"] == detector) & (rows["preprocessing"] == label)]
-                if frame.empty:
-                    continue
-                row = frame.iloc[0].to_dict()
-                metrics = stage2_metrics(row, str(row.get("checkpoint", "last")))
-                if baseline_none is None or not np.isfinite(metrics["lpips"]) or not np.isfinite(metrics["input_lpips"]):
-                    continue
-                delta_map.append(float(row["map50"]) - baseline_none)
-                delta_lpips.append(float(metrics["lpips"]) - float(metrics["input_lpips"]))
-                points.append(
-                    {
-                        "family": family,
-                        "seed": row.get("seed"),
-                        "delta_map50": delta_map[-1],
-                        "delta_lpips": delta_lpips[-1],
-                    }
-                )
+        delta_map, delta_lpips, points, point_notes = seed_level_points(
+            detector, families, row_records, baseline_none
+        )
+        notes.extend(point_notes)
         # A coefficient fitted across families at one seed each is a cross-family slope, not a
         # between-seed estimate: the points differ by architecture, not by training draw. With
         # one seed per family there is nothing here to call a seed-level coefficient, and three
         # points is exactly enough for the old code to print one anyway.
-        seeds_per_family: dict[str, int] = {}
-        for family, labels in families.items():
-            seeds = set()
-            for label in labels:
-                frame = rows[(rows["model"] == detector) & (rows["preprocessing"] == label)]
-                if not frame.empty:
-                    seeds.add(str(frame.iloc[0].get("seed")))
-            seeds_per_family[str(family)] = len(seeds)
+        # Counted from the records that carry a seed, never from results.csv: that file has no
+        # seed column, so every family read as one seed and the report's one-seed paragraph was
+        # true by accident.
+        seeds_per_family = seeds_behind(detector, families, mine, row_records)
         one_seed = bool(seeds_per_family) and max(seeds_per_family.values()) < 2
         if one_seed:
             coefficient = {

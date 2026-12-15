@@ -159,13 +159,35 @@ same resample and reports the interval for the change in the dataset's mAP. The 
 is about the dataset, so it is read off the dataset-level interval, and the two are labelled
 wherever they appear.
 
-**Two quality axes, and what a disagreement means.** BRISQUE measures quality; LPIPS-delta
-measures the amount of change. The transfer coefficient is the slope of the detection change
-on each. If the two slopes point the same way, that is consistent with a transfer effect and
-does not establish one, because the axes are correlated by construction. If they point in
-opposite directions, the coefficient is not identified by these data: which way the slope
-points depends on which axis is chosen, and the report says so rather than keeping the axis
-that suits the argument.
+**Which estimand the decision rule decides.** All three conditions - the interval excluding
+zero, the Holm-adjusted p-value, the difference beating the between-seed spread - are computed
+on the *per-image* difference. The dataset-level interval carries no p-value, is not in the
+Holm family, and no verdict is attached to it. So the paper may say "the mean per-image
+difference is X (interval), and the change in the dataset's mAP is Y (interval)", and it may
+not say that the change in mAP is significant, or attach the paired test's p-value to the
+dataset-level interval. The two numbers answer different questions and are never swapped:
+a sentence quoting the headline drop quotes the dataset-level interval and, if it needs a
+p-value at all, says which estimand that p-value belongs to.
+
+**The sign of the transfer coefficient, which is part of its definition.** The coefficient is
+a slope of delta-mAP on delta-quality, and a slope is only readable once the axis says which
+way is better. Every axis here is oriented so that **larger is better quality**: the
+image-level axis is the BRISQUE improvement, `raw - restored` (BRISQUE is lower-is-better), and
+the seed-level axis is the LPIPS improvement, `input - restored`. A positive coefficient
+therefore means better quality went with better detection, and a coefficient at or below zero
+means it did not. On an axis where larger is worse the same data gives the opposite sign, so
+the orientation is stated with every number and is not a presentational detail.
+
+**Two axes, and why their signs are not compared.** BRISQUE measures quality; LPIPS-delta
+measures the amount of change, and an amount of change has no direction: a large value is
+neither good nor bad. The transfer coefficient is the slope of the detection change on each,
+and both slopes are reported side by side with their orientations named. They are not compared
+with each other. Two axes that do not share an orientation cannot confirm or contradict each
+other: a restorer that improved frames gives a positive BRISQUE slope and a delta-LPIPS slope
+of either sign, and a restorer that destroyed frames gives a negative BRISQUE slope, so
+"the two signs agree" would track the direction of the effect rather than the presence of
+transfer. An earlier version of the report compared them and read agreement as evidence for
+transfer; it was removed rather than reworded.
 
 **Not evaluable is an answer.** Where the machinery cannot support a number - too few points,
 a missing quality file, a mixed frame geometry, a degenerate predictor - the report prints the

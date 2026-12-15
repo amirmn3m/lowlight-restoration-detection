@@ -652,19 +652,27 @@ def test_the_dataset_level_interval_refuses_rows_in_a_different_order() -> None:
         dataset_level_difference(forward, backward, classes=classes, iterations=20)
 
 
-def test_the_image_level_coefficient_recovers_a_known_slope() -> None:
-    """y = 2x is the whole claim of a transfer coefficient; a bootstrap must not blur it."""
+def test_the_image_level_coefficient_recovers_a_known_slope_and_its_sign_convention() -> None:
+    """y = 2x is the whole claim of a transfer coefficient; the sign is the claim's direction.
+
+    The x axis is the **improvement** in BRISQUE, ``raw - restored``, and BRISQUE is
+    lower-is-better, so a frame the restorer made better sits at a positive x. A detection
+    score that rises with quality therefore gives a **positive** slope. This is the assertion
+    that keeps the sentence travelling with the coefficient true: on the old orientation
+    (``restored - raw``) the same data gives -0.02 and a reader following the note would have
+    said quality did not transfer, which is the opposite of what was measured.
+    """
     from src.stats import image_level_transfer
 
     rng = np.random.default_rng(0)
     ids = [f"{index:04d}.jpg" for index in range(200)]
-    delta_quality = rng.normal(0.0, 2.0, 200)
+    improvement = rng.normal(0.0, 2.0, 200)  # positive = the restored frame is better
     quality = {
-        image_id: {"raw": 30.0, "restored": 30.0 + float(delta)}
-        for image_id, delta in zip(ids, delta_quality)
+        image_id: {"raw": 30.0, "restored": 30.0 - float(value)}
+        for image_id, value in zip(ids, improvement)
     }
-    # A detection score that moves 2 per unit of BRISQUE, plus noise.
-    treatment = 0.5 + 2.0 * delta_quality / 100.0 + rng.normal(0, 0.001, 200)
+    # A detection score that moves 2 per unit of BRISQUE improvement, plus noise.
+    treatment = 0.5 + 2.0 * improvement / 100.0 + rng.normal(0, 0.001, 200)
     reference = np.full(200, 0.5)
     result = image_level_transfer(
         quality, ids, treatment, reference, iterations=200, seed=0, min_points=30
@@ -672,7 +680,31 @@ def test_the_image_level_coefficient_recovers_a_known_slope() -> None:
     assert result["level"] == "image"
     assert result["paired_by"] == "image id"
     assert result["n_paired"] == 200
+    assert result["quality_direction"] == "higher-is-better"
     assert result["slope"] == pytest.approx(2.0 / 100.0, rel=0.15)
+
+    # The same frames read the other way round are the same measurement of the opposite sign,
+    # which is why the orientation has to be part of the definition rather than a detail.
+    worse = {
+        image_id: {"raw": 30.0 - float(value), "restored": 30.0}
+        for image_id, value in zip(ids, improvement)
+    }
+    flipped = image_level_transfer(
+        worse, ids, treatment, reference, iterations=200, seed=0, min_points=30
+    )
+    assert flipped["slope"] == pytest.approx(-result["slope"], rel=0.05)
+
+
+def test_the_coefficient_says_which_way_its_axis_points() -> None:
+    """A slope is not readable without its orientation, so the note has to name it."""
+    from src.stats import transfer_coefficient
+
+    record = transfer_coefficient([0.1, 0.2, 0.3], [0.1, 0.2, 0.35], iterations=20)
+    assert record["slope"] is not None
+    assert "larger is better" in record["note"]
+    assert "at or below zero" in record["note"]
+    # The old wording described the LPIPS axis and read the BRISQUE sign backwards.
+    assert "delta-LPIPS; a coefficient near zero or negative" not in record["note"]
 
 
 def test_the_image_level_coefficient_refuses_a_quality_file_from_another_run() -> None:
@@ -776,7 +808,10 @@ def test_the_report_prints_the_image_level_coefficient_and_its_refusal(tmp_path)
     assert "## The quality axis, image level" in report
     assert "paired **by image id**" in report
     assert "+0.00040" in report
-    assert "not reported | - | - | 69 of 2563" in report
+    # A refused slope is a dash in its cells and its reason in its own sentence, so a reader
+    # can see which comparison has no number and why.
+    assert "not reported | - | -" in report
+    assert "- **retinexformer vs raw** (yolov8n): 69 of 2563 image(s) have no quality score" in report
 
     empty = module.markdown_report(tmp_path, {"mAP@0.5": table}, [], [], [], 1000, 0.95)
     assert "Not computed: no row carried a `quality.json`" in empty
@@ -806,59 +841,44 @@ def test_the_second_axis_reads_an_amount_of_change_not_a_pair_of_scores() -> Non
     assert result["slope"] == pytest.approx(0.4, rel=0.05)
 
 
-def test_the_sign_check_reports_agreement_and_disagreement_without_a_verdict() -> None:
-    from src.stats import two_axis_sign_check
+def test_the_report_does_not_read_the_two_axes_as_agreeing_about_transfer(tmp_path) -> None:
+    """Two axes with different orientations cannot confirm each other, so no claim is made.
 
-    agree = two_axis_sign_check({"slope": 0.01}, {"slope": 0.2})
-    assert agree["agree"] is True
-    assert "point the same way" in agree["note"]
-
-    disagree = two_axis_sign_check({"slope": 0.01}, {"slope": -0.2})
-    assert disagree["agree"] is False
-    assert "opposite directions" in disagree["note"]
-
-
-def test_a_missing_axis_is_not_agreement() -> None:
-    """A slope that was never measured has not agreed with anything."""
-    from src.stats import two_axis_sign_check
-
-    checked = two_axis_sign_check({"slope": 0.01}, {"slope": None})
-    assert checked["agree"] is None
-    assert "has not agreed with anything" in checked["note"]
-    assert two_axis_sign_check({"slope": 0.01}, None)["agree"] is None
-
-
-def test_the_report_says_the_same_thing_whether_the_axes_agree_or_not(tmp_path) -> None:
-    """The paragraph must not be written as though the convenient answer is the real one."""
+    The deleted check compared the signs of a signed quality improvement and an unsigned
+    amount of change: a restorer that improved frames gave opposite signs ("not identified")
+    and a restorer that destroyed frames gave the same sign ("consistent with transfer"), so
+    its verdict tracked the direction of the effect rather than the presence of transfer.
+    """
     import importlib.util
     from pathlib import Path
 
     script = Path(__file__).resolve().parents[1] / "scripts" / "run_stats.py"
-    spec = importlib.util.spec_from_file_location("_run_stats_sign", script)
+    spec = importlib.util.spec_from_file_location("_run_stats_axes", script)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
-    from src.stats import two_axis_sign_check
 
-    def row(sign) -> dict:
+    def row(axis: str, slope: float) -> dict:
         return {
             "detector": "yolov8n",
             "comparison": "zero_dce vs raw",
             "label": "zero_dce vs raw",
             "level": "image",
-            "slope": 0.001,
+            "slope": slope,
             "interval": {"low": 0.0005, "high": 0.0015},
             "r": 0.2,
             "n": 100,
             "n_paired": 100,
             "missing_quality": 0,
-            "quality_axis": "brisque",
+            "quality_axis": axis,
+            "quality_direction": (
+                "higher-is-better" if axis == "brisque" else "no-quality-direction"
+            ),
             "paired_by": "image id",
             "note": "",
-            "sign": sign,
         }
 
-    agreeing = module.markdown_report(
+    report = module.markdown_report(
         tmp_path,
         {},
         [],
@@ -866,35 +886,46 @@ def test_the_report_says_the_same_thing_whether_the_axes_agree_or_not(tmp_path) 
         [],
         100,
         0.95,
-        image_level=[row(two_axis_sign_check({"slope": 0.001}, {"slope": 0.1}))],
+        image_level=[row("brisque", 0.001), row("lpips-delta", -0.002)],
     )
-    disagreeing = module.markdown_report(
-        tmp_path,
-        {},
-        [],
-        [],
-        [],
-        100,
-        0.95,
-        image_level=[row(two_axis_sign_check({"slope": 0.001}, {"slope": -0.1}))],
+    assert "## The quality axis, image level" in report
+    assert "How to read the sign" in report
+    assert "higher-is-better" in report
+    assert "no-quality-direction" in report
+    assert "their signs are **not** compared" in report
+    # The two paragraphs the old check drove, and neither may come back.
+    assert "consistent with the restorer's change carrying through" not in report
+    assert "not identified by these data" not in report
+
+
+def test_a_refused_slope_is_named_with_its_own_reason(tmp_path) -> None:
+    """A missing number is explained in its own sentence, not left as a dash in a cell."""
+    import importlib.util
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "run_stats.py"
+    spec = importlib.util.spec_from_file_location("_run_stats_refused", script)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+
+    refused = {
+        "detector": "yolov8n",
+        "comparison": "retinexformer vs raw",
+        "level": "image",
+        "slope": None,
+        "interval": None,
+        "r": None,
+        "n": 0,
+        "n_paired": 0,
+        "missing_quality": 69,
+        "quality_axis": "brisque",
+        "note": "69 of 2563 image(s) have no quality score",
+    }
+    report = module.markdown_report(
+        tmp_path, {}, [], [], [], 100, 0.95, image_level=[refused]
     )
-    unmeasured = module.markdown_report(
-        tmp_path,
-        {},
-        [],
-        [],
-        [],
-        100,
-        0.95,
-        image_level=[row(two_axis_sign_check({"slope": 0.001}, None))],
-    )
-    for report in (agreeing, disagreeing, unmeasured):
-        assert "Both axes were read on the same images, paired by image id." in report
-    assert "does not establish that" in agreeing
-    assert "not identified by these data" in disagreeing
-    assert "neither agreement nor disagreement" in unmeasured
-    # The disagreement branch must not quietly keep the axis that suits the argument.
-    assert "rather than" in disagreeing
+    assert "- **retinexformer vs raw** (yolov8n): 69 of 2563 image(s) have no quality score" in report
 
 
 def test_a_one_seed_grid_reports_the_seed_level_quantity_as_not_evaluable(tmp_path) -> None:
@@ -928,6 +959,143 @@ def test_a_one_seed_grid_reports_the_seed_level_quantity_as_not_evaluable(tmp_pa
     assert "not evaluable" in report
     two_seeds = module.markdown_report(tmp_path, {}, [], [], [], 100, 0.95)
     assert "one checkpoint per family" not in two_seeds
+
+
+def _run_stats_module(name: str):
+    """Load scripts/run_stats.py without running it, the way the other report tests do."""
+    import importlib.util
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "run_stats.py"
+    spec = importlib.util.spec_from_file_location(name, script)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_rows_read_from_results_csv_are_the_overall_ones(tmp_path) -> None:
+    """results.csv holds one line per class and then the overall line, in that order.
+
+    `frame.iloc[0]` was therefore the bicycle line, and reading a per-class AP as the row's
+    mAP is a number about one class wearing the dataset's name. The filter belongs in the
+    loader, once, not at each of the four places that select a row.
+    """
+    import pandas as pd
+
+    module = _run_stats_module("_run_stats_overall")
+    columns = [
+        "model", "role", "preprocessing", "level", "class", "coco_class", "coco_id",
+        "instances", "ap50", "ap50_95", "images", "working_size",
+    ]
+    rows = [
+        {
+            "model": "yolo26s", "role": "primary", "preprocessing": "ae(seed=0)",
+            "level": "class", "class": f"c{index}", "coco_class": f"c{index}",
+            "coco_id": index, "instances": 10, "ap50": 0.01 * index, "ap50_95": 0.005 * index,
+            "images": 2563, "working_size": 640,
+        }
+        for index in range(12)
+    ]
+    rows.append(
+        {
+            "model": "yolo26s", "role": "primary", "preprocessing": "ae(seed=0)",
+            "level": "overall", "class": "ALL", "coco_class": "all", "coco_id": -1,
+            "instances": 7117, "ap50": 0.2586, "ap50_95": 0.1, "images": 2563,
+            "working_size": 640,
+        }
+    )
+    pd.DataFrame(rows, columns=columns).to_csv(tmp_path / "results.csv", index=False)
+
+    frame = module.load_rows(tmp_path)
+    assert len(frame) == 1
+    assert frame.iloc[0]["level"] == "overall"
+    assert frame.iloc[0]["ap50"] == pytest.approx(0.2586)
+    # The column the seed-level code used to ask for is not in this file at all, which is why
+    # a rename alone would not have been the fix.
+    assert "map50" not in frame.columns
+    assert "seed" not in frame.columns
+
+
+def test_a_three_seed_grid_produces_the_points_the_seed_level_coefficient_fits(tmp_path) -> None:
+    """One point per family per seed, from the row records that carry map50 and the run path.
+
+    The old loop read `restoration_run` and `map50` off results.csv, which has neither, so it
+    skipped every row and the coefficient was never fitted at any number of seeds. This builds
+    a three-seed grid with a known slope: delta-mAP must rise with the LPIPS improvement, and
+    the slope through the nine points must come back positive.
+    """
+    import json
+
+    from src.stats import transfer_coefficient
+
+    module = _run_stats_module("_run_stats_three_seed")
+    families = {"ae": ["ae(seed=0)", "ae(seed=1)", "ae(seed=2)"],
+                "vae": ["vae(seed=0)", "vae(seed=1)", "vae(seed=2)"],
+                "gan": ["gan(seed=0)", "gan(seed=1)", "gan(seed=2)"]}
+    entries = [
+        {"detector": "yolo26s", "preprocessing": label, "seed": seed, "kind": "restoration",
+         "family": family}
+        for family, labels in families.items()
+        for seed, label in enumerate(labels)
+    ]
+    row_records: dict[tuple[str, str], dict] = {}
+    improvement = {"ae": 0.02, "vae": 0.03, "gan": 0.01}
+    for family, labels in families.items():
+        for seed, label in enumerate(labels):
+            run_dir = tmp_path / f"{family}_{seed}"
+            run_dir.mkdir()
+            gain = improvement[family]
+            (run_dir / "results.json").write_text(
+                json.dumps(
+                    {
+                        "metrics": {
+                            "primary": {"psnr": 18.0, "lpips": 0.40 - gain},
+                            "input_baseline": {"psnr": 12.0, "lpips": 0.40},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            row_records[("yolo26s", label)] = {
+                "model": "yolo26s",
+                "preprocessing": label,
+                "family": family,
+                "seed": seed,
+                "checkpoint": "last",
+                "restoration_run": str(run_dir),
+                # delta-mAP tracks the quality improvement: +0.1 mAP per unit of LPIPS gain.
+                "map50": 0.30 + 10.0 * gain,
+            }
+
+    # one_seed must be False on this grid: that is the whole point of the fix.
+    assert module.seeds_behind("yolo26s", families, entries, row_records) == {
+        "ae": 3, "vae": 3, "gan": 3
+    }
+    assert max(module.seeds_behind("yolo26s", families, entries, row_records).values()) >= 2
+
+    delta_map, delta_quality, points, notes = module.seed_level_points(
+        "yolo26s", families, row_records, 0.30
+    )
+    assert notes == []
+    assert len(points) == 9
+    assert all(point["delta_map50"] > 0 for point in points)
+    assert all(point["delta_lpips_improvement"] > 0 for point in points)
+    assert {point["family"] for point in points} == {"ae", "vae", "gan"}
+
+    coefficient = transfer_coefficient(delta_map, delta_quality, iterations=200, seed=0, min_points=3)
+    assert coefficient["slope"] is not None
+    # Positive: a larger LPIPS improvement goes with a higher delta-mAP.
+    assert coefficient["slope"] > 0
+
+    # A one-seed grid is still refused, and for the seed reason rather than a missing column.
+    single = {family: [labels[0]] for family, labels in families.items()}
+    single_entries = [
+        entry for entry in entries if str(entry["preprocessing"]).endswith("(seed=0)")
+    ]
+    assert module.seeds_behind("yolo26s", single, single_entries, row_records) == {
+        "ae": 1, "vae": 1, "gan": 1
+    }
 
 
 def test_the_dataset_interval_is_the_percentiles_of_the_replicates() -> None:
@@ -1037,27 +1205,6 @@ def test_the_geometry_columns_reach_the_results_csv(tmp_path) -> None:
     back = pd.read_csv(path)
     assert int(back["working_size"].iloc[0]) == 640
     assert int(back["frames_downscaled"].iloc[0]) == 69
-
-
-def test_a_flat_slope_is_not_agreement_and_not_disagreement() -> None:
-    """A slope of exactly zero points neither way, so it cannot agree with the other axis.
-
-    ``agree`` was ``(first > 0) == (second > 0)``, which reads a zero slope as negative: a
-    primary axis that measured no change at all was reported as disagreeing with a secondary
-    axis that went up. The sign check's job is to say whether the two axes point the same
-    way, and a flat axis does not point.
-    """
-    from src.stats import two_axis_sign_check
-
-    flat = two_axis_sign_check({"slope": 0.0}, {"slope": 0.02})
-    assert flat["agree"] is None, flat
-    assert "exactly zero" in flat["note"], flat
-    assert "opposite directions" not in flat["note"], flat
-
-    up_up = two_axis_sign_check({"slope": 0.01}, {"slope": 0.02})
-    assert up_up["agree"] is True
-    up_down = two_axis_sign_check({"slope": 0.01}, {"slope": -0.02})
-    assert up_down["agree"] is False
 
 
 def test_the_dataset_level_interval_never_goes_through_the_mean_of_its_replicates(monkeypatch) -> None:

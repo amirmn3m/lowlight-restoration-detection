@@ -56,7 +56,6 @@ __all__ = [
     "per_image_scores",
     "dataset_level_difference",
     "image_level_transfer",
-    "two_axis_sign_check",
     "decide",
     "holm_bonferroni",
     "minimum_attainable_p",
@@ -369,6 +368,12 @@ def wilcoxon_signed_rank(differences: Sequence[float]) -> dict[str, Any]:
             return {"statistic": statistic, "p_value": 1.0, "method": "degenerate ranks", "n": n, "dropped_zeros": dropped}
         z = (abs(statistic - mean) - 0.5) / math.sqrt(variance)
         p_value = math.erfc(abs(z) / math.sqrt(2.0))
+        # The approximation is asymptotic and can return a p below the smallest value the
+        # sample could produce: at six pairs with tied magnitudes it reaches 0.026 against an
+        # exact floor of 0.031. Nothing this module reports may be stronger than the data
+        # supports, so the floor is applied here as well as stated in the docstring. With ties
+        # the true floor is a little above 2/2**n, so this is a floor and not a proof.
+        p_value = max(p_value, minimum_attainable_p(n))
         method = "normal approximation" + (" with tie correction" if has_ties else "")
     return {
         "statistic": float(statistic),
@@ -755,8 +760,12 @@ def per_image_ap(
 
     Returns:
         One float per record, in the same order. Images with no ground truth in the
-        evaluated classes get ``nan`` so they can be dropped from a paired test
-        instead of counting as a zero.
+        evaluated classes get ``nan`` rather than a zero, so an image nobody annotated is
+        never averaged in as a failure. They are not dropped from a paired test:
+        :func:`paired_test` refuses the whole row when any paired difference is not finite
+        ("not evaluable: non-finite per-image values"), because a mean over whichever images
+        happened to produce a number is a result for a sample nobody chose. One such frame
+        in the split therefore costs the comparison for that metric, and the refusal says so.
     """
     from src.metrics import match_predictions, score_dataset
 
@@ -822,8 +831,17 @@ def image_level_transfer(
     label: str = "image-level transfer coefficient",
     x_of: Callable[[Mapping[str, float]], float] | None = None,
     axis: str = "brisque",
+    quality_direction: str = "higher-is-better",
 ) -> dict[str, Any]:
-    """The transfer coefficient at the image level: slope of delta-AP on delta-BRISQUE.
+    """The transfer coefficient at the image level: slope of delta-AP on delta-BRISQUE
+    improvement.
+
+    **The x axis is oriented so that larger is better quality**, which is what makes the sign
+    of the slope readable: ``raw - restored``, and BRISQUE is lower-is-better, so a larger
+    value means a better frame. A positive slope then means better quality went with better
+    detection, and a slope at or below zero means it did not. The earlier orientation
+    (``restored - raw``) was the other way round, and the sentence that travelled with the
+    coefficient read the sign backwards because of it.
 
     The proposal defines the coefficient as the slope of the regression of the change in the
     detection score on the change in the quality score. At one point per family per seed it
@@ -850,11 +868,16 @@ def image_level_transfer(
             purpose: a slope over a handful of images is the same problem at a smaller scale.
         label: Name used in the returned record.
         x_of: How to read the x value out of one entry of ``quality``. The default is the
-            change in a paired score, ``restored - raw``, which is what BRISQUE gives.
+            **improvement** in the paired score, ``raw - restored``, which is what BRISQUE
+            gives and which is oriented so that larger is better.
             The secondary axis is an *amount of change*, not a pair of scores, and passes
-            ``lambda entry: entry["change_lpips"]``.
+            ``lambda entry: entry["change_lpips"]``; it has no quality direction at all, and
+            ``quality_direction`` must say so.
         axis: Name of the quality axis in the returned record, so a table cannot print a
             LPIPS slope under a BRISQUE heading.
+        quality_direction: Which way is better on this axis. ``higher-is-better`` for the
+            improvement axes; anything else means the axis has no quality reading and its
+            sign must not be interpreted as transfer.
 
     Returns:
         The :func:`transfer_coefficient` record, plus ``level``, ``n_paired`` and
@@ -897,7 +920,8 @@ def image_level_transfer(
             ),
         }
 
-    read_x = x_of or (lambda entry: float(entry["restored"]) - float(entry["raw"]))
+    # Improvement, not change: larger is a better frame. See the docstring.
+    read_x = x_of or (lambda entry: float(entry["raw"]) - float(entry["restored"]))
     x = np.asarray([read_x(quality[image_id]) for image_id in image_ids], dtype=np.float64)
     y = np.asarray(list(treatment), dtype=np.float64) - np.asarray(list(reference), dtype=np.float64)
     coefficient = transfer_coefficient(
@@ -915,78 +939,11 @@ def image_level_transfer(
             "n_paired": int(np.sum(np.isfinite(x) & np.isfinite(y))),
             "missing_quality": 0,
             "quality_axis": str(axis),
+            "quality_direction": str(quality_direction),
             "paired_by": "image id",
         }
     )
     return coefficient
-
-
-def two_axis_sign_check(
-    primary: Mapping[str, Any],
-    secondary: Mapping[str, Any] | None,
-    *,
-    primary_name: str = "brisque",
-    secondary_name: str = "lpips-delta",
-) -> dict[str, Any]:
-    """Do the two axes agree about the sign of the transfer coefficient?
-
-    The primary axis measures **quality**; the secondary measures **how much the frame
-    changed**. They are different quantities and there is no reason they must point the same
-    way, so this returns the comparison rather than a verdict.
-
-    Args:
-        primary: A record from :func:`image_level_transfer`.
-        secondary: The same comparison on the other axis, or ``None`` when it was not
-            measured.
-        primary_name: Axis label for the primary.
-        secondary_name: Axis label for the secondary.
-
-    Returns:
-        ``{"primary_slope", "secondary_slope", "agree", "note"}``, where ``agree`` is
-        ``True``, ``False`` or ``None`` when either slope is missing. ``None`` is not
-        agreement: an unmeasured axis has not agreed with anything.
-    """
-    first = primary.get("slope")
-    second = None if secondary is None else secondary.get("slope")
-    if first is None or second is None:
-        missing = [
-            name
-            for name, value in ((primary_name, first), (secondary_name, second))
-            if value is None
-        ]
-        return {
-            "primary_slope": first,
-            "secondary_slope": second,
-            "agree": None,
-            "note": (
-                f"the sign was not compared: no slope on the {', '.join(missing)} axis. "
-                "An axis without a number has not agreed with anything, and it has not "
-                "disagreed either."
-            ),
-        }
-    if float(first) == 0.0 or float(second) == 0.0:
-        # A slope of exactly zero points neither way, so it can neither agree nor disagree.
-        return {
-            "primary_slope": float(first),
-            "secondary_slope": float(second),
-            "agree": None,
-            "note": (
-                "a slope of exactly zero has no sign, so the "
-                f"{primary_name} slope ({float(first):+.5f}) and the {secondary_name} slope "
-                f"({float(second):+.5f}) were not compared for direction."
-            ),
-        }
-    agree = (float(first) > 0) == (float(second) > 0)
-    return {
-        "primary_slope": float(first),
-        "secondary_slope": float(second),
-        "agree": bool(agree),
-        "note": (
-            f"the {primary_name} slope is {float(first):+.5f} and the {secondary_name} slope "
-            f"is {float(second):+.5f}; they "
-            + ("point the same way." if agree else "point in opposite directions.")
-        ),
-    }
 
 
 def correct_across_tables(
@@ -1151,13 +1108,17 @@ def transfer_coefficient(
     min_points: int = 3,
     label: str = "transfer coefficient",
 ) -> dict[str, Any]:
-    """Slope of delta-mAP on delta-LPIPS, with a bootstrap interval.
+    """Slope of delta-mAP on delta-quality, with a bootstrap interval.
 
     The proposal defines the transfer coefficient as "the change in mAP per unit
     change in LPIPS, computed per family and per dataset" and, exactly, as "the slope
     of the regression of delta-mAP on delta-LPIPS across images, with its confidence
-    interval". A coefficient near zero or negative means image quality does not
-    transfer to detection.
+    interval". A coefficient at or below zero means image quality does not transfer to
+    detection **provided the quality axis is oriented so that larger is better**, which
+    every caller here does: the image level passes the BRISQUE improvement
+    (``raw - restored``) and the seed level passes the LPIPS improvement
+    (``input - restored``). On an axis where larger is worse the sign means the opposite,
+    and stating the orientation is the only thing that keeps the sentence true.
 
     LPIPS needs a reference image, and the only dataset that has boxes (ExDark) has no
     references while the only one with references (LOL) has no boxes. The level at
@@ -1244,8 +1205,10 @@ def transfer_coefficient(
         "r": correlation,
         "n": n,
         "note": (
-            "slope of delta-mAP on delta-LPIPS; a coefficient near zero or negative means "
-            "image quality does not transfer to detection"
+            "slope of delta-mAP on delta-quality, with quality oriented so that larger is "
+            "better; a coefficient at or below zero means better quality does not go with "
+            "better detection. The orientation is part of the definition: on an axis where "
+            "larger is worse the same data would give the opposite sign"
         ),
     }
 

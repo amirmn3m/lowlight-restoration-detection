@@ -1472,12 +1472,27 @@ def aggregate_table(
         map50_mean, map50_std = _mean_std([_finite(item["map50"]) for item in group])
         map95_mean, map95_std = _mean_std([_finite(item["map50_95"]) for item in group])
         restore = [_finite(item.get("restore_ms")) for item in group]
+        # Which seeds the mean actually covers. `_mean_std` averages over the values that
+        # exist, so a seed whose metric did not compute silently leaves the average while
+        # staying in the seed list beside it - a mean over two seeds printed as a mean over
+        # three. The list below is the one the mean used, and the seeds it dropped are named.
+        used: dict[str, list[int]] = {}
+        for metric in ("map50", "map50_95"):
+            used[metric] = [int(item["seed"]) for item in group if _finite(item[metric]) is not None]
+            dropped = sorted(set(int(item["seed"]) for item in group) - set(used[metric]))
+            if dropped:
+                duplicates.append(
+                    f"{model} {family}: seed(s) {dropped} have no finite {metric}, so its mean "
+                    f"and standard deviation are over seed(s) {used[metric]}, not over "
+                    f"{[int(item['seed']) for item in group]}"
+                )
         families.append(
             {
                 "model": model,
                 "family": family,
                 "alpha": alpha,
                 "seeds": [int(item["seed"]) for item in group],
+                "seeds_used": used,
                 "map50": {"mean": map50_mean, "std": map50_std,
                           "values": [_finite(item["map50"]) for item in group]},
                 "map50_95": {"mean": map95_mean, "std": map95_std,
@@ -1568,7 +1583,12 @@ def table_markdown(table: dict[str, Any]) -> str:
         for entry in table["families"]:
             if entry["model"] != model or float(entry.get("alpha", 1.0)) != 1.0:
                 continue
-            seeds = ", ".join(str(seed) for seed in entry["seeds"])
+            # The seeds the mean is over, which is the list `_mean_std` used. A seed whose
+            # metric did not compute is not in it, and the count it was dropped from is named.
+            used = (entry.get("seeds_used") or {}).get("map50") or entry["seeds"]
+            seeds = ", ".join(str(seed) for seed in used)
+            if len(used) != len(entry["seeds"]):
+                seeds += f" of {len(entry['seeds'])}"
             lines.append(
                 f"| {model} | {entry['family']} | {seeds} | {_spread(entry['map50'])} | "
                 f"{_spread(entry['map50_95'])} | {entry['images']} |"
@@ -1622,7 +1642,12 @@ def table_markdown(table: dict[str, Any]) -> str:
         for entry in sorted(
             blended, key=lambda item: (item["model"], item["family"], item["alpha"])
         ):
-            seeds = ", ".join(str(seed) for seed in entry["seeds"])
+            # The seeds the mean is over, which is the list `_mean_std` used. A seed whose
+            # metric did not compute is not in it, and the count it was dropped from is named.
+            used = (entry.get("seeds_used") or {}).get("map50") or entry["seeds"]
+            seeds = ", ".join(str(seed) for seed in used)
+            if len(used) != len(entry["seeds"]):
+                seeds += f" of {len(entry['seeds'])}"
             lines.append(
                 f"| {entry['model']} | {entry['family']} | {entry['alpha']:g} | {seeds} | "
                 f"{_spread(entry['map50'])} | {_spread(entry['map50_95'])} | "

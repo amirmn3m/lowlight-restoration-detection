@@ -940,10 +940,15 @@ quietly became zero would be worse than a missing one.
 
 **One pairing function, two axes.** `image_level_transfer` gained `x_of` (how to read the x
 value out of one entry) and `axis` (the name printed in the record). The default is
-`restored - raw`, which is BRISQUE's pair; the secondary axis passes
+`restored - raw` (since D40: `raw - restored`, the improvement); the secondary axis passes
 `lambda entry: entry["change_lpips"]`. The identity checks, the refusals and the bootstrap are
 the same code for both, so the two axes cannot drift apart in how they pair images. The axis
 name travels with the slope, so a LPIPS number cannot appear under a BRISQUE heading.
+
+**Superseded by D41.** The check described below was removed: comparing the signs of a signed
+quality axis and an unsigned amount-of-change axis produced a verdict that tracked the direction
+of the effect rather than transfer. The text is kept as the record of what was built and why it
+did not survive.
 
 **The sign check is a comparison, not a verdict.** `two_axis_sign_check` returns
 `{primary_slope, secondary_slope, agree, note}` where `agree` is `True`, `False`, or `None`
@@ -985,7 +990,7 @@ detector's own `imgsz`.
 now reads every image header and reports a dimension histogram in the data line
 (`640x480 x2400, 1024x768 x94, ...; largest long side 4320 px`), then applies one documented
 rule to it - `recommended_working_size`: take the **modal long side**, round it **up** to a
-multiple of 32, clamp to `[320, 2048]` - and **fails the data gate** when
+multiple of 32, clamp to `[640, 2048]` - and **fails the data gate** when
 `stage3.working_size` is 0, disagrees with that recommendation, or exceeds 2048. The number in
 the config is therefore checkable against the run output, and a run cannot start on a size the
 split does not support.
@@ -1457,7 +1462,10 @@ means the live weights moved violently.
 ### C. The detection collapse is a real result, and the measurement path does not explain it
 
 mAP@0.5 falls from 0.6509 to 0.2586 on yolo26s and from 0.6334 to 0.2418 on yolo11s, paired over 2563 images,
-with a rank-biserial correlation of about -0.9 and the loss supported on every baseline. Restoration did worse
+with a rank-biserial correlation of about -0.9. No row from that run carries a "supported" verdict: the grid is
+one checkpoint per family, so the decision rule's third condition is not evaluable and every row says so. What
+the run measured is the interval, the Holm-adjusted p-value and the effect size; the verdict words came later.
+Restoration did worse
 than no preprocessing, worse than CLAHE, worse than gamma.
 
 Three things in the measurement path could have contributed, and here is how far each one goes:
@@ -1655,3 +1663,82 @@ that lied was the file the paper reads. The path now carries the arm's own name,
 two published families never share a directory. The same pass made a missing row cache a hard
 failure that names the row instead of a warning: a resumed session used to drop both published arms
 from every table and still look complete.
+
+### D39. The seed-level statistics read columns that file does not have
+
+A review of the statistics against the paper's own protocol found five faults and one that was
+worse than a fault: the seed-level half of Stage 4 was reading `results.csv` for fields that only
+exist in the row dicts.
+
+`load_rows` returned the whole file, and `results.csv` holds one line per class and then the
+overall line for every row. So `frame.iloc[0]` was the **bicycle** line, and the numbers read off
+it were one class's AP wearing the dataset's name. It never got that far, because the same file
+has no `seed`, no `restoration_run` and no `map50` at all - its columns are
+`RESULT_COLUMNS`, which calls the metrics `ap50`/`ap50_95`. Three consequences, none of them
+visible in a log line:
+
+* `seeds_per_family` counted `str(None)` once per family, so `one_seed` was **true on every
+  run**. The report's most prominent caveat - "every row measures one checkpoint per family" -
+  was true by accident, and would have stayed true after a three-seed grid, refusing the
+  seed-level coefficient as "not evaluable on a one-seed grid".
+* `seed_level_points` (then inline) read `restoration_run`, got `None` from `stage2_metrics`,
+  found no LPIPS, and skipped every row: `delta_map` was always empty, so the proposal's
+  section 5.5 coefficient could not be fitted at any number of seeds, and at three seeds it
+  would have refused with "0 point(s) is below the 3 a slope is reported for" - a data-shaped
+  message for a code-shaped cause.
+* the documented seed-level fallback did `frame.iloc[0]["map50"]` and raised `KeyError` instead
+  of falling back.
+
+**Gate.** `load_rows` filters to `level == "overall"` once, and the fields that are not in that
+file are read from `stage3.json`'s row dicts (or the `row.json` beside a row's cache) through
+`load_row_records`. The two readings are now functions - `seeds_behind` and `seed_level_points` -
+so they can be tested without a run directory.
+`::test_the_rows_read_from_results_csv_are_the_overall_ones` pins the filter and asserts the
+missing columns; `::test_a_three_seed_grid_produces_the_points_the_seed_level_coefficient_fits`
+builds a nine-point grid and requires a slope and a seed count of three; the one-seed case is
+pinned beside it.
+
+### D40. The transfer coefficient's sign was documented backwards for the axis it is computed on
+
+`image_level_transfer` built its x axis as `restored - raw`, and the note travelling with every
+coefficient read "a coefficient near zero or negative means image quality does not transfer to
+detection". BRISQUE is lower-is-better, so on that axis a **negative** slope is what transfer
+looks like: a better frame moves x down, a better detection moves y up, and the slope is
+negative. The sentence was written for the seed-level LPIPS axis, where larger really is worse,
+and was carried onto the axis the paper's headline coefficient uses.
+
+**Gate.** Every axis is now oriented so larger is better - the image level passes the BRISQUE
+improvement `raw - restored`, the seed level passes the LPIPS improvement `input - restored` -
+the record carries `quality_direction`, the report prints it beside the slope and states the
+reading in one sentence, and `docs/PAPER_NOTES.md` says it too.
+`::test_the_image_level_coefficient_recovers_a_known_slope_and_its_sign_convention` requires a
+**positive** slope from a restorer that improved frames, and requires the mirrored data to give
+the opposite sign; `::test_the_coefficient_says_which_way_its_axis_points` pins the note.
+
+### D41. The two-axis sign check tracked the direction of the effect, not transfer
+
+`two_axis_sign_check` compared the signs of the BRISQUE slope and the LPIPS-delta slope and the
+report read agreement as "consistent with the restorer's change carrying through to detection".
+The two axes do not share an orientation: one is a signed quality change, the other an unsigned
+amount of change. A restorer that **improved** frames gave a negative BRISQUE slope and a
+positive delta-LPIPS slope, which the report printed as disagreement and "not identified by
+these data"; a restorer that **destroyed** frames gave two negative slopes, which the report
+printed as agreement. The verdict was the sign of the effect wearing the name of transfer.
+
+**Gate.** The check is deleted, along with the three branches it drove. Both slopes are printed
+side by side with their orientation named, and one paragraph says why they are not compared.
+`::test_the_report_does_not_read_the_two_axes_as_agreeing_about_transfer` asserts both the
+presence of that paragraph and the absence of the two old claims.
+
+### D42. Three smaller ones, each pinned
+
+* The tie-corrected normal approximation could report a p below the smallest value the sample
+  can produce (0.026 against a floor of 0.031 at six pairs with tied magnitudes), while the
+  module's docstring promised it never would. The floor is now applied on that path too; it
+  cannot change an alpha = 0.05 decision at `min_pairs = 6`, and at 2,563 pairs it is immaterial.
+* `per_image_ap`'s docstring said a frame with no ground truth "can be dropped from a paired
+  test". `paired_test` refuses the whole row on any non-finite difference, which is the
+  behaviour `PAPER_NOTES` describes. The docstring now says that.
+* `aggregate_table` averaged over the seeds whose metric computed while printing every seed in
+  the row. The table now prints the seeds the mean used, names the ones it dropped, and carries
+  `seeds_used` beside `seeds`.
