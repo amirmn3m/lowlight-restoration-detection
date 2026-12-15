@@ -121,3 +121,18 @@ def test_a_working_size_below_the_detector_imgsz_is_refused_with_the_reason() ->
 
     with pytest.raises(ConfigError, match="upscaled straight back"):
         load_config("configs/stage3.yaml", ["stage3.working_size=320"])
+
+
+def test_an_optimiser_or_schedule_the_trainer_does_not_build_is_refused() -> None:
+    """Both names are recorded as the recipe, so both have to be the ones that ran.
+
+    ``src/train.py`` builds ``torch.optim.AdamW`` and a warmup-then-cosine rate whatever
+    the config says. A config naming SGD or a linear schedule used to load, train
+    AdamW/cosine and write the other recipe into the run summary the paper is written from.
+    """
+    with pytest.raises(ConfigError, match="stage2.restoration.optimizer.name"):
+        load_config("configs/stage2.yaml", ["stage2.restoration.optimizer.name=SGD"])
+    with pytest.raises(ConfigError, match="stage2.restoration.optimizer.schedule"):
+        load_config("configs/stage2.yaml", ["stage2.restoration.optimizer.schedule=linear"])
+    shipped = load_config("configs/stage2.yaml").stage2.restoration.optimizer
+    assert (shipped.name, shipped.schedule) == ("AdamW", "cosine")
