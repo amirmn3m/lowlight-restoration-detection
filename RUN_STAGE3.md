@@ -19,8 +19,12 @@ ae(seed=0) on yolo26s: mAP@0.5 <mAP> [<low>, <high>], mAP@0.5:0.95 <mAP95>, row 
 ```
 
 and `outputs/runs/<stamp>_stage3/stage3_table.md` holds the table. Read `stage3_table.md` first: the
-baseline rows on top (when a Stage 1 baseline run exists under `outputs/runs`), then one line per
-family with the mean and the spread over seeds, then the per-seed rows, then the notes.
+control rows on top (`none`, `gamma` and `clahe`, measured by this run itself at the working size),
+then one line per family with the mean and the spread over seeds, then the per-seed rows, then the
+notes. The control rows are this run's own measurement, not a Stage 1 baseline run: a Stage 1 run
+found under `outputs/runs` is compared against them field by field in
+`baseline_reproduction.csv`, and a native-size Stage 1 row is never the same number as a control
+row measured at 640.
 
 ## 2. The whole grid
 
@@ -42,6 +46,13 @@ outputs/runs/<stamp>_stage2-ae/stage3/yolo26s__last/chunks/chunk_00000_00512.npz
 Re-running the same command skips every finished chunk. A session that dies loses at most one chunk.
 `--no-cache` keeps nothing on disk, `--no-resume` recomputes, `--force` re-measures a row that
 already exists, `--cache-dir <path>` keeps the cache somewhere else.
+
+`--baseline-only` runs only the control rows' per-image pass and stops: it needs no Stage 2
+checkpoint, it is chunked and resumable the same way, and it is the pass Stage 4 pairs the
+restoration rows against. Every row records the per-image scores it was scored on and indexes them
+in `per_image.json`, which `scripts/make_per_image_table.py` (one row per frame, arm, seed and
+class) and `scripts/make_frame_list.py` (each row's frames with their sha256) read back from a
+finished run without measuring anything again.
 
 ## 3. The figure
 
@@ -103,6 +114,6 @@ every table and in its `row.json`, so it cannot be mistaken for a result.
 | `skipping <run>: ... does not exist; has this Stage 2 run finished an epoch yet?` | That run has no `last.pt`. Measure a finished one, or use `--checkpoint best` if only `best.pt` exists |
 | `CUDA was requested but PyTorch cannot see a GPU` | `python scripts/check_gpu.py`, then reinstall torch from the CUDA index (README step 2), or pass `--device cpu` |
 | Out of memory during the restoration pass | Lower `stage3.max_restore_pixels` (e.g. `--override stage3.max_restore_pixels=1048576`). It is recorded in every row |
-| The table says `no Stage 1 baseline run found` | Run `scripts/run_baseline.py` once so the table can carry the `none / gamma / CLAHE` rows, or pass `--no-baseline` |
+| `baseline_reproduction.csv` says there was no Stage 1 run to compare against | Expected on a machine that holds no Stage 1 run: the control rows are this run's own measurement and only the comparison is missing. Nothing needs running; do not quote a native-size Stage 1 row as the same number |
 | A row's `metric_cross_check.within_tolerance` is `false` | The row's own mAP disagrees with Ultralytics' metric on the same detections. Do not use that row; the log names the difference |
 | A row took much longer than the estimate | The first row restores every frame; later rows on the same machine reuse nothing, but a re-run does. Check `chunks.reused` in `row.json` |

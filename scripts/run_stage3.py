@@ -176,7 +176,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--no-baseline",
         action="store_true",
-        help="do not put the Stage 1 baseline rows at the top of the table",
+        help=(
+            "do not put the control rows (none, gamma, clahe) at the top of the table. They are "
+            "re-measured by this run at the working size; a Stage 1 run is only a comparison target"
+        ),
     )
     parser.add_argument(
         "--baseline-only",
