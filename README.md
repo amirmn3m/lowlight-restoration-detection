@@ -1204,11 +1204,11 @@ order it appears, with what produces each one, the filename it lands as, and its
 including the questions that are not artifacts at all.
 
 One distinction in that table is easy to get wrong. The baseline lines printed at the top of
-`stage3_table.md` are read from a Stage 1 baseline run's `results.csv`
-(`src/stage3.py::read_baseline_rows`), so they are the native-size rows; the baseline the paired
-statistics compare against is the one Stage 3 re-measured at the working size, which is what
-`per_image.json` holds under `kind: baseline` and what `require_same_geometry` checks. The two must
-not be quoted as the same number.
+`stage3_table.md` are the run's **own** re-measurement of `none` / `gamma` / `clahe` at
+`stage3.working_size`, the same rows it writes to `baseline_reproduction.csv` and the same ones the
+paired statistics compare against; `require_same_geometry` refuses a table that mixes sizes. The
+Stage 1 rows are the native-size ones, they are not the comparison baseline, and nothing in Stage 3
+reads them into the table. The two must not be quoted as the same number.
 
 A new run's files still never enter the tree: `outputs/` is git-ignored, and a results file left
 there would be a number nobody can re-derive from the code beside it. The seven Stage 1 runs of
