@@ -63,5 +63,10 @@ piq==0.8.0
 # no reported number is computed with it. Pinned because a test that skips silently reads as a
 # test that passed; wheels exist for the Windows and Linux builds this project runs on.
 pycocotools==2.0.11
+# scikit-image: the independent implementation SSIM and PSNR are gated against in
+# tests/test_image_metrics.py. Test dependency only: no reported number is computed with it,
+# and the SSIM this project reports is its own (see the module docstring of
+# src/image_metrics.py for which definition that is and how far it sits from this one).
+scikit-image==0.25.2
 
 pytest==9.2.0

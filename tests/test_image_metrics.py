@@ -8,12 +8,14 @@ catch a wrong definition: an identical pair, a known error, and a scale.
 from __future__ import annotations
 
 import math
+import pathlib
 import sys
 
 import numpy as np
 
 import pytest
 import torch
+from PIL import Image
 
 from src.image_metrics import (
     LPIPSMetric,
@@ -203,3 +205,93 @@ def test_ssim_under_fp16_autocast_returns_the_fp32_value() -> None:
         half = ssim_map(prediction, target)
     assert half.dtype == torch.float32
     assert torch.allclose(plain, half, atol=1e-6)
+
+
+# The reference gate. Everything above pins this implementation against itself, a
+# hand-computed case, or a float64 rewrite of the same formula; none of them can catch
+# "the definition in this module is not the published metric". These do: scikit-image
+# implements the published SSIM and PSNR, and the fixture is a real frame rather than
+# random noise, because the size of the gap to a different definition depends on the
+# image.
+#
+# The two definitions, and the sentence a table has to carry:
+#   this project  Wang et al. 2004, 11x11 Gaussian window sigma 1.5, zero padding,
+#                 mean over the full map, data_range 1.0
+#   skimage       same window and sigma when asked for gaussian_weights=True, but it
+#                 crops the border before averaging; its *default* is a 7x7 uniform
+#                 window, which is a different number again.
+# Measured on tests/fixtures/external_frame.png: this module 0.7620 (full map) and
+# 0.7442 (interior), skimage Gaussian 11/1.5 0.7442, skimage default 0.7388. The
+# default differs by 0.023, which is larger than the between-family differences the
+# thesis reports, so the two must never be quoted interchangeably.
+
+FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "external_frame.png"
+
+
+def _fixture_pair() -> tuple[torch.Tensor, torch.Tensor]:
+    """The real fixture frame and a perturbed copy, as (1, 3, H, W) float tensors in [0, 1]."""
+    frame = np.asarray(Image.open(FIXTURE).convert("RGB"), dtype=np.float64) / 255.0
+    noise = np.random.default_rng(0).standard_normal(frame.shape)
+    degraded = np.clip(frame + 0.02 * noise, 0.0, 1.0)
+    to_tensor = lambda array: torch.from_numpy(array).permute(2, 0, 1)[None].float()  # noqa: E731
+    return to_tensor(degraded), to_tensor(frame)
+
+
+def test_ssim_matches_skimage_on_the_same_gaussian_definition() -> None:
+    """The gate: the reported SSIM is the published metric, not a lookalike.
+
+    scikit-image crops the window border before averaging, so the comparison is made on
+    the same interior of this module's map. Agreement there pins the window, the sigma,
+    the constants and the covariance normalisation.
+    """
+    from skimage.metrics import structural_similarity
+
+    prediction, target = _fixture_pair()
+    ours = ssim_map(prediction, target)
+    pad = 5  # (11 - 1) // 2, the border scikit-image drops
+    interior = float(ours[..., pad:-pad, pad:-pad].mean())
+    reference = structural_similarity(
+        target[0].permute(1, 2, 0).numpy().astype(np.float64),
+        prediction[0].permute(1, 2, 0).numpy().astype(np.float64),
+        data_range=1.0,
+        channel_axis=2,
+        gaussian_weights=True,
+        sigma=1.5,
+        use_sample_covariance=False,
+    )
+    assert interior == pytest.approx(reference, abs=1e-5)
+
+
+def test_the_ssim_this_project_reports_is_not_skimages_default() -> None:
+    """The sentence in the module docstring, pinned: the two definitions differ materially.
+
+    If someone replaces this module's SSIM with scikit-image's default, the number in
+    every table moves by about 0.02 without any code looking wrong. This fails first.
+    """
+    from skimage.metrics import structural_similarity
+
+    prediction, target = _fixture_pair()
+    ours = float(ssim(prediction, target).mean())
+    default = structural_similarity(
+        target[0].permute(1, 2, 0).numpy().astype(np.float64),
+        prediction[0].permute(1, 2, 0).numpy().astype(np.float64),
+        data_range=1.0,
+        channel_axis=2,
+    )
+    assert abs(ours - default) > 0.01, (
+        f"this module's SSIM ({ours:.4f}) now matches scikit-image's default ({default:.4f}); "
+        "either the definition changed or the documented difference is stale"
+    )
+
+
+def test_psnr_matches_the_skimage_reference() -> None:
+    from skimage.metrics import peak_signal_noise_ratio
+
+    prediction, target = _fixture_pair()
+    ours = float(psnr(prediction, target).mean())
+    reference = peak_signal_noise_ratio(
+        target[0].permute(1, 2, 0).numpy().astype(np.float64),
+        prediction[0].permute(1, 2, 0).numpy().astype(np.float64),
+        data_range=1.0,
+    )
+    assert ours == pytest.approx(reference, abs=1e-4)

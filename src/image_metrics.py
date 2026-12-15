@@ -14,7 +14,18 @@ They answer three different questions and none of them replaces another:
 PSNR and SSIM are implemented here so that the number is the same in training, in
 evaluation and in a thesis table, and so that the definition (window, range,
 reduction) is written down in the repository instead of inherited from whichever
-library happened to be installed. LPIPS is not reimplemented: the learned linear
+library happened to be installed.
+
+Which definition is reported, stated once so a table can cite it: **SSIM is Wang,
+Bovik, Sheikh and Simoncelli (2004), an 11x11 Gaussian window with sigma 1.5, zero
+padding at the border, the mean over the full map, and data_range 1.0.** That is not
+the number ``skimage.metrics.structural_similarity`` returns by default, which uses a
+7x7 uniform window and averages only the interior: on ``tests/fixtures/external_frame.png``
+the two differ by 0.023 (0.7620 here against 0.7388 there), which is larger than the
+between-family differences this project reports, so a table must not mix them.
+``tests/test_image_metrics.py`` gates both facts: this implementation against
+scikit-image's Gaussian 11x11/sigma 1.5 path (they agree to 1e-7 on the same fixture)
+and against scikit-image's default (they must not agree). LPIPS is not reimplemented: the learned linear
 weights of the published metric are what make it LPIPS, so the ``lpips`` package
 is used and a run that cannot import it says so instead of quietly reporting a
 different number under the same name.

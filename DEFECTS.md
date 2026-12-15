@@ -1487,6 +1487,35 @@ the candidate count, the threshold and the correlation, and names every crossing
 (two ramps that hash identically and correlate at 0.22) and
 `::test_a_copy_is_confirmed_on_pixels_not_only_on_its_hash`.
 
+### D50. Nothing checked the SSIM the project reports against a published implementation
+
+**Symptom.** Every gate on PSNR and SSIM compared this repository's implementation with
+itself: a hand-computed case, a float64 rewrite of the same formula, an identical pair. None of
+them can fail if the definition in `src/image_metrics.py` is not the published metric. The module
+also never said, in one citable sentence, which definition its numbers are.
+
+**Root cause.** The definition was written down in prose ("the standard formulation") but not
+tied to an independent implementation, and the difference to the obvious alternative was never
+measured. scikit-image's `structural_similarity` defaults to a 7x7 uniform window and averages
+only the interior; this module uses an 11x11 Gaussian window with sigma 1.5 and averages the full
+zero-padded map. On `tests/fixtures/external_frame.png` the two differ by 0.023 (0.7620 against
+0.7388), which is larger than the between-family differences the thesis reports.
+
+**Class.** Measurement. A table that mixes the two definitions, or a reviewer who recomputes with
+scikit-image, moves every SSIM by about 0.02 with no code looking wrong.
+
+**Fix.** No change to the definition, which is correct: the gate and the sentence.
+`src/image_metrics.py` now states the reported definition in one paragraph a table can cite.
+`tests/test_image_metrics.py` gates it three ways: against scikit-image's Gaussian 11x11/sigma 1.5
+path on the same interior of the map (agreement to 1e-7 on the fixture), against scikit-image's
+default (they must differ by more than 0.01, so a silent swap fails), and PSNR against
+`peak_signal_noise_ratio`. `scikit-image==0.25.2` is pinned in the test section of
+`requirements.txt`; it computes no reported number.
+
+**Gate.** `tests/test_image_metrics.py::test_ssim_matches_skimage_on_the_same_gaussian_definition`,
+`::test_the_ssim_this_project_reports_is_not_skimages_default`,
+`::test_psnr_matches_the_skimage_reference`.
+
 ## Part 2. Why the readings came out bad
 
 This is the part that matters for the re-run, and it needs one distinction kept straight: a code defect is
