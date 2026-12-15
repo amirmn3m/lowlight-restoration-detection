@@ -100,13 +100,32 @@ def test_training_curves_tolerate_missing_losses(tmp_path: Path) -> None:
 
 
 def test_map50_ci_shorthand_still_works(tmp_path: Path) -> None:
+    """The shorthand has to fold into the panel the explicit keys draw.
+
+    Asserted on the bytes of the two files, because the assertion this test used to make
+    (the call returned something) held with the folding removed: the figure came out
+    without the interval band and the test still passed. Matplotlib writes identical
+    bytes for the same figure on the same machine - two draws of one history hash equal,
+    which is what lets equality be the claim here - so the shorthand's file must match
+    the explicit one and differ from the figure with no band at all.
+    """
     shorthand = {
         "epoch": list(range(1, 6)),
         "map50": [0.1, 0.2, 0.3, 0.35, 0.4],
         "low": [0.05, 0.15, 0.25, 0.3, 0.35],
         "high": [0.15, 0.25, 0.35, 0.4, 0.45],
     }
-    assert plot_training_history(history(), tmp_path / "d.png", map50_ci=shorthand) is not None
+    explicit = {
+        "epoch": list(range(1, 6)),
+        "map50": [0.1, 0.2, 0.3, 0.35, 0.4],
+        "map50_low": [0.05, 0.15, 0.25, 0.3, 0.35],
+        "map50_high": [0.15, 0.25, 0.35, 0.4, 0.45],
+    }
+    from_shorthand = plot_training_history(history(), tmp_path / "d.png", map50_ci=shorthand)
+    from_explicit = plot_training_history(history(), tmp_path / "e.png", metrics=explicit)
+    without_band = plot_training_history(history(), tmp_path / "f.png")
+    assert from_shorthand.read_bytes() == from_explicit.read_bytes()
+    assert from_shorthand.read_bytes() != without_band.read_bytes()
 
 
 def test_confidence_curves_need_data(tmp_path: Path) -> None:
