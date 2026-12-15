@@ -93,6 +93,7 @@ __all__ = [
     "ClassResult",
     "GroundTruthIndex",
     "RESULT_COLUMNS",
+    "results_frame",
     "VariantResult",
     "evaluate_baseline",
     "score_records",
@@ -1257,6 +1258,25 @@ def _markdown_summary(
     return "\n".join(lines)
 
 
+def results_frame(results: Sequence[VariantResult]) -> "pd.DataFrame":
+    """The ``results.csv`` frame for these variants: per-class rows, then the overall row.
+
+    One function builds it, because two callers need the same thing and only one of
+    them is the writer. ``write_results`` writes it; Stage 3's baseline reproduction
+    compares a freshly measured row against the Stage 1 row field by field, and the
+    comparison has to be given the same layout - the overall row alone would compare
+    one line of a per-class table and pass on values it never looked at.
+    """
+    rows: list[dict[str, Any]] = []
+    for result in results:
+        for entry in result.classes:
+            row = entry.as_row(result.model, result.role, result.preprocessing)
+            row["level"] = "class"
+            rows.append(row)
+        rows.append(result.as_row())
+    return pd.DataFrame(rows).reindex(columns=list(RESULT_COLUMNS))
+
+
 def write_results(
     results: Sequence[VariantResult],
     cfg: Config,
@@ -1265,15 +1285,8 @@ def write_results(
     gt_instances: dict[str, int],
 ) -> dict[str, str]:
     """Write the CSV, the JSON, the markdown summary and the figures."""
-    columns = list(RESULT_COLUMNS)
-    rows: list[dict[str, Any]] = []
     strata_rows: list[dict[str, Any]] = []
     for result in results:
-        for entry in result.classes:
-            row = entry.as_row(result.model, result.role, result.preprocessing)
-            row["level"] = "class"
-            rows.append(row)
-        rows.append(result.as_row())
         for kind, strata in result.strata.items():
             for entry in strata:
                 strata_rows.append(
@@ -1292,7 +1305,7 @@ def write_results(
                     }
                 )
 
-    frame = pd.DataFrame(rows).reindex(columns=columns)
+    frame = results_frame(results)
     csv_path = run_dir / "results.csv"
     frame.to_csv(csv_path, index=False)
 

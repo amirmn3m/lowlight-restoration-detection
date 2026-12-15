@@ -1391,6 +1391,32 @@ and they had the looser gate while the restored rows had the tight one. The end-
 the same function keeps a wider, named limit (`END_TO_END_TOLERANCE = 0.10`) because it runs
 Ultralytics' own loader and validator, and that is a different comparison.
 
+### D47. The baseline reproduction compared against a name that did not exist
+
+**Symptom.** None yet: the line is on the path that only runs once Stage 1 rows exist under
+`outputs/runs` and Stage 3 re-measures the same baseline. On that path it raised
+`NameError: name 'frame' is not defined` and the Stage 3 run died before it wrote a table.
+
+**Root cause.** `scripts/run_stage3.py` built the recomputed row as a dictionary, and the
+comparison against the Stage 1 `results.csv` frame was written against `frame`, a variable the
+function had before the entry was turned into a dict. Nothing in the suite exercised the call:
+the comparison function is tested directly, and the script's other tests stub out the baseline
+step.
+
+**Class.** Harness.
+
+**Cost.** Zero so far, because Stage 3 has not run with a Stage 1 row present. It would have cost
+the first baseline reproduction in the grid, after the restoration rows had already been
+measured.
+
+**Fix.** The layout is now built by `src.evaluate.results_frame`, the same function that writes
+`results.csv`, so the comparison sees the per-class rows the Stage 1 file carries instead of the
+overall line alone; `scripts/run_stage3.py::compare_baseline_reproduction` is the one call site.
+
+**Gate.** `tests/test_baseline_reproduction.py`, in particular
+`::test_a_moved_per_class_number_fails_the_comparison` and
+`::test_the_call_site_does_not_reference_an_undefined_frame`.
+
 ## Part 2. Why the readings came out bad
 
 This is the part that matters for the re-run, and it needs one distinction kept straight: a code defect is

@@ -45,7 +45,7 @@ if str(ROOT) not in sys.path:
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
 from src.constants import check_coco_names  # noqa: E402
 from src.external import EXTERNAL_FAMILIES, build_external, weights_cache_dir  # noqa: E402
-from src.evaluate import _load_model, build_ground_truth  # noqa: E402
+from src.evaluate import _load_model, build_ground_truth, results_frame  # noqa: E402
 from src.logging_utils import write_json, write_text  # noqa: E402
 from src.paths import is_inside, record_path  # noqa: E402
 from src.preflight import APPROVED_RECIPE_FINGERPRINT  # noqa: E402
@@ -273,6 +273,16 @@ def _cached_row(path: Path, fingerprint: dict, images: int) -> dict | None:
     if int(row.get("images", -1)) != images:
         return None
     return row
+
+
+def compare_baseline_reproduction(result: Any, stored: Any, *, exact: bool = False) -> dict:
+    """Compare one freshly measured baseline row against the Stage 1 row, field by field.
+
+    The recomputed side is built by :func:`src.evaluate.results_frame`, the same
+    function that writes ``results.csv``, so the comparison sees the per-class rows
+    the Stage 1 file carries and not only the overall line.
+    """
+    return compare_baseline_rows(results_frame([result]), stored, exact=exact)
 
 
 def _stored_baseline_frame(cfg: Any, model_name: str, label: str):
@@ -564,8 +574,14 @@ def main(argv: list[str] | None = None) -> int:
                         "note": "--limit measured a subset, so the numbers are not the split's and were not compared",
                     }
                 else:
-                    comparison = compare_baseline_rows(
-                        frame, stored, exact=bool(args.exact_baseline_check)
+                    # The frame the Stage 1 row is compared against is the one this
+                    # measurement would write, per-class rows and all: `results_frame`
+                    # is the same function `write_results` uses, so the two layouts
+                    # cannot drift apart. This line used to read `frame`, a name that
+                    # does not exist in this scope, so every run that had a Stage 1 row
+                    # to compare against died here with a NameError.
+                    comparison = compare_baseline_reproduction(
+                        result, stored, exact=bool(args.exact_baseline_check)
                     )
                     entry["comparison"] = comparison
                     largest_column, largest_value = next(
