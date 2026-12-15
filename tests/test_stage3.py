@@ -678,6 +678,32 @@ def test_the_table_averages_over_seeds_and_counts_each_seed_once() -> None:
     assert "ae" in table["warnings"][0]
 
 
+def test_the_family_mean_refuses_seeds_trained_on_different_splits() -> None:
+    """A mean over seeds is a mean over one experiment.
+
+    Two seeds trained on different 440/45 splits saw different frames and chose their
+    best epoch on different validation pairs, so averaging them reports a number no
+    seed produced. The split decides the experiment as much as the recipe does, and
+    until the fingerprint was recorded the table could not tell the two apart.
+    """
+    rows = [
+        dict(_row("yolo26s", "ae", 0, 0.30), split_fingerprint="a" * 64),
+        dict(_row("yolo26s", "ae", 1, 0.32), split_fingerprint="b" * 64),
+    ]
+    with pytest.raises(ValueError, match="different train/validation splits"):
+        aggregate_table(rows)
+
+
+def test_the_family_mean_records_the_split_its_seeds_share() -> None:
+    rows = [
+        dict(_row("yolo26s", "ae", 0, 0.30), split_fingerprint="c" * 64),
+        dict(_row("yolo26s", "ae", 1, 0.32), split_fingerprint="c" * 64),
+    ]
+    entry = aggregate_table(rows)["families"][0]
+    assert entry["split_fingerprint"] == "c" * 64
+    assert entry["map50"]["mean"] == pytest.approx(0.31)
+
+
 def test_a_single_seed_has_no_spread() -> None:
     table = aggregate_table([_row("yolo26s", "gan", 0, 0.25)])
     entry = table["families"][0]
