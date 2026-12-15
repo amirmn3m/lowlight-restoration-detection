@@ -17,17 +17,31 @@ neighbouring pixels becomes one bit, giving a 64-bit fingerprint of the *layout 
 light* in the frame. Two encodings of one photo hash within a couple of bits of
 each other; two different photos of the same scene generally do not.
 
-The threshold is a number, not a verdict. :data:`DUPLICATE_THRESHOLD` is 2 of 64
-bits, which is what this dataset was measured at: 12 byte-identical groups hash at
-distance 0, the one re-encoded pair hashes at distance 0 as well, and a pair that
-shares dimensions, object count and every luma statistic (``2015_03854`` /
-``2015_01214``, which a statistic-only rule flags) hashes 27 bits apart, so it is
-correctly not a duplicate. :func:`find_duplicates` takes the threshold as an
-argument and every caller reports the value it used, so a stricter or looser run
-can be compared rather than believed.
+The threshold is a candidate rule, not a verdict. On this dataset a 64-bit hash is
+not enough on its own to call two frames one picture: measured over the 7,363
+ExDark images, 218 pairs sit within 2 of 64 bits of each other, and even at
+distance 0 twelve of the 33 pairs are *different* photographs. They are the
+near-black frames, where every one of the 64 comparisons is noise and thousands of
+distinct pictures collapse onto the same fingerprint. An earlier revision of this
+module reported those collisions as duplicates: it claimed 13 groups and 5 crossing
+a split boundary, where the verified answer is 22 pairs and 7.
+
+So the hash only nominates candidates. :func:`scan_duplicates` confirms each
+candidate pair by comparing pixels: both frames are reduced to a 64x64 greyscale
+thumbnail, each is centred and scaled to unit norm, and the normalised correlation
+between them has to reach :data:`VERIFY_SIMILARITY` (0.99). Measured on the real
+tree, the 22 confirmed pairs score 0.9947 to 1.0, and the highest score among the
+rejected candidates is 0.9896, so the rule separates them with room to spare. The
+one pair that hashes 2 bits apart and is still the same picture
+(``2015_01626.jpg`` / ``2015_04841.JPEG``, a re-encode) is confirmed at 0.9999,
+which is why the candidate threshold stays at 2 rather than 0.
+
+:func:`find_duplicates` still groups on hashes alone, with the threshold as an
+argument, so a stricter or looser run can be compared rather than believed. Every
+caller reports the threshold and the similarity it used.
 
 What this does not catch: a crop, a flip or a colour re-grade of the same frame
-survives neither dHash nor a pixel comparison, and no threshold in this module
+survives neither dHash nor this pixel comparison, and no threshold in this module
 claims to. A group here is "the same picture", not "the same scene".
 """
 
@@ -44,15 +58,31 @@ from src.imaging import open_image
 
 __all__ = [
     "DUPLICATE_THRESHOLD",
+    "VERIFY_SIMILARITY",
+    "VERIFY_SIZE",
     "DuplicateGroup",
+    "DuplicateScan",
+    "candidate_pairs",
     "dhash",
     "find_duplicates",
     "hamming",
     "hash_images",
+    "scan_duplicates",
+    "similarity",
+    "thumbnail",
 ]
 
-#: Bits of a 64-bit dHash two frames may differ by and still count as one picture.
+#: Bits of a 64-bit dHash two frames may differ by and still be worth checking.
+#: This nominates candidates; :data:`VERIFY_SIMILARITY` decides.
 DUPLICATE_THRESHOLD = 2
+
+#: Side of the greyscale thumbnail two candidate frames are compared on.
+VERIFY_SIZE = 64
+
+#: Normalised correlation two candidates must reach to be called one picture.
+#: Measured: every confirmed pair on the real dataset scores at least 0.9947, and
+#: the best rejected candidate scores 0.9896.
+VERIFY_SIMILARITY = 0.99
 
 #: Side of the square hash. 8 gives 64 bits; the width is one more so that every
 #: row yields exactly ``size`` comparisons.
@@ -110,6 +140,46 @@ def hash_images(paths: Iterable[Path]) -> dict[str, int]:
     return {path.name: dhash(path) for path in paths}
 
 
+def candidate_pairs(names: Sequence[str], values: np.ndarray, threshold: int) -> list[tuple[int, int]]:
+    """Index pairs whose hashes are within ``threshold`` bits, ``left < right``.
+
+    Split out of :func:`find_duplicates` because :func:`scan_duplicates` has to see
+    the pairs before they are grouped: it verifies each one and only then unions the
+    survivors.
+    """
+    pairs: list[tuple[int, int]] = []
+    lookup = np.array([bin(value).count("1") for value in range(256)], dtype=np.uint8)
+    for start in range(0, len(names), _CHUNK):
+        block = values[start : start + _CHUNK]
+        differences = np.bitwise_xor(block[:, None], values[None, :])
+        bit_counts = lookup[differences.view(np.uint8).reshape(len(block), len(names), 8)].sum(axis=2)
+        rows, columns = np.where(bit_counts <= threshold)
+        for row, column in zip(rows.tolist(), columns.tolist()):
+            left, right = start + row, column
+            if left < right:
+                pairs.append((left, right))
+    return pairs
+
+
+def thumbnail(path: str | Path, *, size: int = VERIFY_SIZE) -> np.ndarray:
+    """A grey thumbnail of one frame, centred and scaled to unit norm.
+
+    Centring removes a global brightness shift and the unit norm removes a gain, so
+    two encodings of one photo correlate at ~1 whatever their exposure; two
+    different photographs of the same dark scene do not.
+    """
+    with open_image(path, mode="L") as image:
+        grey = np.asarray(image.resize((size, size), _resample()), dtype=np.float64)
+    grey = grey - grey.mean()
+    norm = float(np.linalg.norm(grey))
+    return grey / norm if norm > 1e-9 else grey
+
+
+def similarity(left: np.ndarray, right: np.ndarray) -> float:
+    """Normalised correlation of two :func:`thumbnail` vectors, in ``[-1, 1]``."""
+    return float(np.sum(left * right))
+
+
 def find_duplicates(
     hashes: Mapping[str, int],
     splits: Mapping[str, str] | None = None,
@@ -152,16 +222,8 @@ def find_duplicates(
         if left_root != right_root:
             parent[max(left_root, right_root)] = min(left_root, right_root)
 
-    lookup = np.array([bin(value).count("1") for value in range(256)], dtype=np.uint8)
-    for start in range(0, len(names), _CHUNK):
-        block = values[start : start + _CHUNK]
-        differences = np.bitwise_xor(block[:, None], values[None, :])
-        bit_counts = lookup[differences.view(np.uint8).reshape(len(block), len(names), 8)].sum(axis=2)
-        rows, columns = np.where(bit_counts <= threshold)
-        for row, column in zip(rows.tolist(), columns.tolist()):
-            left, right = start + row, column
-            if left < right:
-                union(left, right)
+    for left, right in candidate_pairs(names, values, threshold):
+        union(left, right)
 
     members: dict[int, list[int]] = {}
     for index in range(len(names)):
@@ -238,3 +300,140 @@ def summarize(groups: Sequence[DuplicateGroup], threshold: int) -> str:
     if crossing:
         detail += ": " + "; ".join(group.describe() for group in crossing[:6])
     return detail
+
+
+@dataclass(frozen=True)
+class DuplicateScan:
+    """What one run of :func:`scan_duplicates` found, with the numbers it used."""
+
+    groups: tuple[DuplicateGroup, ...]
+    threshold: int
+    min_similarity: float
+    candidate_pairs: int
+    confirmed_pairs: int
+
+    @property
+    def crossing(self) -> list[DuplicateGroup]:
+        """Groups whose members do not all live in one split."""
+        return [group for group in self.groups if group.cross_split]
+
+    @property
+    def rejected_pairs(self) -> int:
+        """Candidates the hash nominated and the pixels did not support."""
+        return self.candidate_pairs - self.confirmed_pairs
+
+    def describe(self) -> str:
+        """The sentence a verification report carries: method, numbers, and the pairs."""
+        detail = (
+            f"{self.confirmed_pairs} duplicate pair(s) confirmed out of "
+            f"{self.candidate_pairs} candidate(s) within Hamming <= {self.threshold} of 64 bits "
+            f"and normalised pixel correlation >= {self.min_similarity}; "
+            f"{len(self.crossing)} cross a split boundary"
+        )
+        if self.crossing:
+            detail += ": " + "; ".join(group.describe() for group in self.crossing)
+        return detail
+
+
+def scan_duplicates(
+    paths: Sequence[Path],
+    splits: Mapping[str, str] | None = None,
+    *,
+    threshold: int = DUPLICATE_THRESHOLD,
+    min_similarity: float = VERIFY_SIMILARITY,
+    logger: logging.Logger | None = None,
+) -> DuplicateScan:
+    """Hash every frame, nominate near-hash pairs, then confirm each one on pixels.
+
+    This is the check the pipeline runs. :func:`find_duplicates` alone is not enough
+    on this dataset: near-black frames collide in a 64-bit hash, so twelve of the 33
+    pairs at Hamming 0 are different photographs. A pair is only kept here when the
+    pixels agree as well.
+
+    Args:
+        paths: Image files to scan.
+        splits: File name -> split name, for the cross-split flag. Optional.
+        threshold: Hamming distance that nominates a candidate pair.
+        min_similarity: Normalised correlation two candidates must reach.
+        logger: Optional logger for one line about the scan.
+
+    Returns:
+        The scan, carrying the groups and the numbers it was run with.
+    """
+    if min_similarity <= -1.0 or min_similarity > 1.0:
+        raise ValueError(f"a correlation threshold must be in (-1, 1], got {min_similarity}")
+    hashes = hash_images(paths)
+    names = sorted(hashes)
+    by_name = {path.name: path for path in paths}
+    if len(names) < 2:
+        return DuplicateScan((), threshold, min_similarity, 0, 0)
+
+    values = np.array([hashes[name] for name in names], dtype=np.uint64)
+    pairs = candidate_pairs(names, values, threshold)
+
+    thumbnails: dict[str, np.ndarray] = {}
+
+    def thumb(name: str) -> np.ndarray:
+        if name not in thumbnails:
+            thumbnails[name] = thumbnail(by_name[name])
+        return thumbnails[name]
+
+    parent = list(range(len(names)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    confirmed = 0
+    for left, right in pairs:
+        left_name, right_name = names[left], names[right]
+        if similarity(thumb(left_name), thumb(right_name)) < min_similarity:
+            continue
+        confirmed += 1
+        left_root, right_root = find(left), find(right)
+        if left_root != right_root:
+            parent[max(left_root, right_root)] = min(left_root, right_root)
+
+    members: dict[int, list[int]] = {}
+    for index in range(len(names)):
+        members.setdefault(find(index), []).append(index)
+
+    groups: list[DuplicateGroup] = []
+    for indices in members.values():
+        if len(indices) < 2:
+            continue
+        group_names = [names[index] for index in indices]
+        distance = 0
+        for position, left in enumerate(indices):
+            for right in indices[position + 1 :]:
+                distance = max(distance, hamming(int(values[left]), int(values[right])))
+        groups.append(
+            DuplicateGroup(
+                names=tuple(sorted(group_names)),
+                splits=tuple(sorted({splits[name] for name in group_names}) if splits else ()),
+                max_distance=distance,
+            )
+        )
+    groups.sort(key=lambda group: (-len(group.names), group.names))
+    scan = DuplicateScan(
+        groups=tuple(groups),
+        threshold=threshold,
+        min_similarity=min_similarity,
+        candidate_pairs=len(pairs),
+        confirmed_pairs=confirmed,
+    )
+    if logger is not None:
+        logger.info(
+            "duplicates: %d image(s) hashed, %d candidate pair(s) within %d bit(s), "
+            "%d confirmed at correlation >= %.2f, %d group(s), %d crossing a split",
+            len(names),
+            len(pairs),
+            threshold,
+            confirmed,
+            min_similarity,
+            len(groups),
+            len(scan.crossing),
+        )
+    return scan

@@ -31,12 +31,7 @@ from src.constants import (
     OFFICIAL_TOTAL_BOXES,
     OFFICIAL_TOTAL_IMAGES,
 )
-from src.data.duplicates import (
-    DUPLICATE_THRESHOLD,
-    find_duplicates,
-    hash_images,
-    summarize as summarize_duplicates,
-)
+from src.data.duplicates import DUPLICATE_THRESHOLD, scan_duplicates
 from src.data.exdark_official import compare_sources, load_official_annotations
 from src.data.exdark_to_yolo import (
     SPLITS,
@@ -793,11 +788,12 @@ def verify_duplicates(
 
     A split is only held out if nothing in it is also in training, and the name-level
     checks above cannot see that: ExDark ships the same photo twice under different
-    file names, and four of those pairs cross a split boundary. The check hashes every
-    converted image (:mod:`src.data.duplicates`) and reports the groups, at a stated
-    Hamming threshold, as a warning rather than an error: a duplicate is a property of
-    the dataset, not a reason a run cannot proceed, but the count and the pairs have to
-    reach the report rather than sit in a script nobody runs.
+    file names, and seven of those pairs cross a split boundary. The check hashes every
+    converted image, confirms each near-hash candidate on pixels
+    (:func:`src.data.duplicates.scan_duplicates`) and reports the pairs with the
+    threshold and the correlation it used, as a warning rather than an error: a
+    duplicate is a property of the dataset, not a reason a run cannot proceed, but the
+    count and the pairs have to reach the report rather than sit in a script nobody runs.
     """
     root = cfg.paths.exdark_yolo
     images: list[Path] = []
@@ -815,13 +811,12 @@ def verify_duplicates(
                 severity="info",
             )
         ]
-    groups = find_duplicates(hash_images(images), splits, threshold=threshold, logger=logger)
-    crossing = [group for group in groups if group.cross_split]
+    scan = scan_duplicates(images, splits, threshold=threshold, logger=logger)
     return [
         _check(
             "exdark.duplicates",
-            not crossing,
-            summarize_duplicates(groups, threshold),
+            not scan.crossing,
+            scan.describe(),
             severity="warning",
         )
     ]

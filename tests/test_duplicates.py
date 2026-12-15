@@ -15,11 +15,13 @@ from PIL import Image
 
 from src.data.duplicates import (
     DUPLICATE_THRESHOLD,
+    VERIFY_SIMILARITY,
     DuplicateGroup,
     dhash,
     find_duplicates,
     hamming,
     hash_images,
+    scan_duplicates,
     summarize,
 )
 
@@ -152,3 +154,46 @@ def test_the_summary_names_the_crossing_groups_and_the_threshold():
     assert "2 duplicate group(s)" in line
     assert "1 cross a split boundary" in line
     assert "a.png" in line and "c.png" not in line
+
+
+def _ramp(tmp_path, name: str, *, weight: float, size: tuple[int, int] = (96, 64)):
+    """A ramp that rises along both axes, dominated by one of them.
+
+    Both axes rise, so every comparison dHash makes is "greater" and the fingerprint
+    is the same whatever the weights; the pictures are still different, because one
+    is mostly a horizontal ramp and the other mostly a vertical one. That is the
+    collision the near-black frames in ExDark produce: distance 0, different photos.
+    """
+    width, height = size
+    ys, xs = np.mgrid[0:height, 0:width]
+    values = 10.0 + 120.0 * (weight * xs / (width - 1) + (1.0 - weight) * ys / (height - 1))
+    path = tmp_path / name
+    Image.fromarray(values.astype(np.uint8)).save(path)
+    return path
+
+
+def test_a_hash_collision_between_two_dark_frames_is_not_a_duplicate(tmp_path):
+    """The measured failure of hashes alone: distance 0, different pictures.
+
+    Twelve of the 33 pairs at Hamming 0 in the real dataset are different
+    photographs of near-black scenes. The scan has to reject them on pixels.
+    """
+    first = _ramp(tmp_path, "2015_00001.png", weight=0.9)
+    second = _ramp(tmp_path, "2015_00002.png", weight=0.1)
+    assert hamming(dhash(first), dhash(second)) <= DUPLICATE_THRESHOLD
+    scan = scan_duplicates([first, second])
+    assert scan.candidate_pairs == 1
+    assert scan.confirmed_pairs == 0
+    assert scan.groups == ()
+
+
+def test_a_copy_is_confirmed_on_pixels_not_only_on_its_hash(tmp_path):
+    image = _scene()
+    first = _save(image, tmp_path / "2015_00003.png")
+    second = _save(image, tmp_path / "2015_00004.jpg", quality=40)
+    scan = scan_duplicates([first, second], {"2015_00003.png": "train", "2015_00004.jpg": "val"})
+    assert scan.candidate_pairs >= 1
+    assert scan.confirmed_pairs == 1
+    assert len(scan.groups) == 1
+    assert scan.crossing and scan.crossing[0].splits == ("train", "val")
+    assert str(VERIFY_SIMILARITY) in scan.describe()
