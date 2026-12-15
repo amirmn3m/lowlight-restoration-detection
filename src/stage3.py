@@ -108,7 +108,6 @@ __all__ = [
     "load_arms",
     "load_restoration",
     "measure_row",
-    "read_baseline_rows",
     "reproduce_baseline_row",
     "require_same_geometry",
     "published_checkpoint",
@@ -1719,29 +1718,6 @@ def _recorded_recipe(run_dir: Path) -> str | None:
         if recorded:
             return str(recorded)
     return None
-
-
-def read_baseline_rows(
-    runs_root: Path, models: Sequence[str] | None = None
-) -> list[dict[str, Any]]:
-    """Overall rows of any Stage 1 baseline run under ``runs_root``.
-
-    Read from ``results.csv``, the file a baseline run already wrote, so the
-    headline table carries the baseline rows without a second baseline run. When a
-    variant was measured more than once, the newest file wins.
-    """
-    found: dict[tuple[str, str], dict[str, Any]] = {}
-    for path in sorted(Path(runs_root).glob("*baseline*/results.csv")):
-        frame = pd.read_csv(path)
-        if "level" not in frame:
-            continue
-        for record in frame[frame["level"] == "overall"].to_dict("records"):
-            model = str(record.get("model"))
-            if models and model not in set(models):
-                continue
-            record["source"] = str(path)
-            found[(model, str(record.get("preprocessing")))] = record
-    return list(found.values())
 
 
 def _finite(value: Any) -> float | None:

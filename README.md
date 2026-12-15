@@ -1203,12 +1203,13 @@ of its own, and `docs/PAPER_ARTIFACTS.md` lists every table and figure the paper
 order it appears, with what produces each one, the filename it lands as, and its status today -
 including the questions that are not artifacts at all.
 
-One distinction in that table is easy to get wrong. The baseline lines printed at the top of
-`stage3_table.md` are read from a Stage 1 baseline run's `results.csv`
-(`src/stage3.py::read_baseline_rows`), so they are the native-size rows; the baseline the paired
-statistics compare against is the one Stage 3 re-measured at the working size, which is what
-`per_image.json` holds under `kind: baseline` and what `require_same_geometry` checks. The two must
-not be quoted as the same number.
+One distinction in that table is easy to get wrong. The control lines printed at the top of
+`stage3_table.md` (`none`, `gamma`, `clahe`) are measured by the Stage 3 run itself at the working
+size, and `baseline_reproduction.csv` compares them field by field against a Stage 1 baseline run
+when one is in the tree. A Stage 1 row is the native-size measurement, so it is not the same number
+as a control row at 640 and the two must not be quoted as one; the baseline the paired statistics
+compare against is the Stage 3 run's own, which is what `per_image.json` holds under
+`kind: baseline` and what `require_same_geometry` checks.
 
 A new run's files still never enter the tree: `outputs/` is git-ignored, and a results file left
 there would be a number nobody can re-derive from the code beside it. The seven Stage 1 runs of
