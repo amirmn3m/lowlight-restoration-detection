@@ -14,38 +14,55 @@ It writes `outputs/runs/<stamp>_stage4/stats.md`, `stats.csv` and `stats.json`.
 
 ## 1. What Stage 3 has to have measured first
 
-The paired test needs pairs, and a pair is an image. Stage 3 measures every frame through
+The headline comparison needs one point per training run and nothing else: it reads the rows'
+own metric values, so it runs on any Stage 3 run. What the per-image records buy is the second
+row under each comparison, the descriptive one. Stage 3 measures every frame through
 `_predict_records` and caches the per-image detections behind each row, including the three
 baseline variants (`none`, `gamma`, `clahe`), which it re-measures for exactly this reason.
-That is what `per_image.json` in the Stage 3 run points at. Without it the only paired unit
-left is the seed, and three seeds cannot produce a p-value below 0.25, so the report says
-so instead of printing one.
+That is what `per_image.json` in the Stage 3 run points at.
 
-Do not pass `--no-baseline-per-image` unless you want that fallback.
+Do not pass `--no-baseline-per-image` unless you are willing to lose the image-level rows: the
+report then says which rows have no per-image records, and the headline is unaffected.
 
 ## 2. The comparison
 
-Each restoration family is compared against each baseline: three families by three
-baselines is nine tests per detector, and the family is represented by the mean over its
-seeds per image, so a seed is a replicate of the same treatment rather than a separate
-sample. For each comparison the report gives:
+Each restoration family is compared against each baseline, at two levels, and both are printed
+because they answer different questions.
 
-* the mean paired difference and a percentile bootstrap interval over the images,
-* the Wilcoxon signed-rank test the proposal names (exact to fifteen pairs without ties,
-  normal approximation with tie correction above that),
-* the Holm-Bonferroni adjusted p-value across the whole grid,
-* the matched-pairs rank-biserial correlation and Cohen's dz,
-* a verdict in words.
+**The headline, one point per training run.** The treatment was assigned to a run, so the run is
+the experimental unit: a family's score is compared with a baseline's at each seed, and the
+interval is a percentile bootstrap over those points. With three runs no significance test is
+claimed - the smallest two-sided p three pairs can produce is 0.25 - so the row reports the mean
+per-seed difference and its interval and says in its verdict that no test is claimed.
+
+**The description, one point per image.** The same comparison over the test split's frames, with
+the Wilcoxon signed-rank test the proposal names (exact to fifteen pairs without ties, normal
+approximation with tie correction above that), the matched-pairs rank-biserial correlation and
+Cohen's dz. The images of one arm were all produced by one training run, so they are **not
+independent replicates**: image-to-image spread is not the spread a second training run would
+show. The row is labelled `descriptive` in the table, in its verdict, and in the report, its
+p-value is printed uncorrected, and no claim rests on it.
+
+Every row carries the level of its unit of analysis, its n, the pairs the test actually used,
+the mean difference with its interval, the effect size with its interval and a verdict in words.
+`stats.csv`, `stats.json` and `stats.md` all carry the same `level` column, and `stats.json`
+states the two units once under `unit_of_analysis`.
 
 ## 3. The decision rule
 
-A difference is reported as supported only when all three conditions the proposal sets
-hold: the interval excludes zero, the Holm-adjusted p-value is below 0.05, and the
-difference is larger than the between-seed **standard deviation**. The proposal says "variance",
-and a difference and a variance are not the same quantity, so `src/stats.py::seed_variance_rule`
-compares against the standard deviation and reports both numbers beside the verdict. The report names the first condition
-that failed, so a reader sees why a difference was not reported rather than only that it
+The proposal sets three conditions: the interval excludes zero, the Holm-adjusted p-value is
+below 0.05, and the difference is larger than the between-seed **standard deviation**. One of
+them is a p-value, and at three training runs there is no p-value to apply it to, so no row in
+the report is reported as supported. The rule's third condition is still computed where a
+comparison can carry it - `src/stats.py::seed_variance_rule` compares against the standard
+deviation rather than the variance, because the proposal says "variance" and a difference and a
+variance are not the same quantity - and a row that a condition would have refused names the
+condition it failed, so a reader sees why a difference was not reported rather than only that it
 was not.
+
+No multiplicity correction is applied: the headline rows carry no p-value, and the image-level
+p-values are descriptive, so there is no family of hypothesis tests to correct. The report says
+so in place of a corrected p-value it did not compute.
 
 ## 4. The transfer coefficient
 
@@ -73,7 +90,8 @@ No substitute metric is invented in its place.
 ## 5. What it refuses to say
 
 * A comparison with fewer than six pairs is reported as untestable, with the smallest
-  p-value that sample size could have produced.
+  p-value that sample size could have produced. At the seed level that is every comparison on
+  this design, and the verdict says no significance test is claimed rather than that one failed.
 * A difference inside the between-seed noise is not supported even when the p-value is
   small.
 * A supported difference is a difference on this test split under this protocol, not a
@@ -103,7 +121,8 @@ knows why its stack differs.
 | What you see | What it means |
 | --- | --- |
 | "no Stage 3 run with per_image.json" | Stage 3 has not run, or ran with `--no-cache`; run it again without those flags |
-| every verdict is "untestable: too few pairs" | the per-image records were missing and the analysis fell back to seed means |
+| a comparison has no `descriptive` row | the per-image records were missing for one of its arms; the headline is unaffected and the report names the missing rows |
+| every headline verdict is "no significance test claimed: too few training runs" | the run measured fewer training runs than a test needs; this is the normal three-seed case, not a fault |
 | "transfer coefficient not reported" | fewer than three family-seed points, or the Stage 2 run recorded no LPIPS |
 | the run stops on the baseline reproduction | the split, the labels or the preprocessing in this session differ from the Stage 1 run; the message names the field |
 

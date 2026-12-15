@@ -14,9 +14,12 @@ How it is computed, and from what
     * **Analytic MDE**: ``(z(1 - alpha/2) + z(power)) * sd / sqrt(n)`` on those differences.
       This is the paired-test approximation, and it is the number to quote when the paper
       wants one sentence.
-    * **Wilcoxon MDE**: a bootstrap of the signed-rank test the report actually uses. The
-      observed differences are resampled with replacement, a constant shift is added, and
-      the shift at which the test rejects is found by bisection. The draw matrix is fixed
+    * **Wilcoxon MDE**: a bootstrap of the signed-rank test ``stats.md`` prints for its
+      descriptive image-level rows. The observed differences are resampled with replacement,
+      a constant shift is added, and the shift at which the test rejects is found by
+      bisection. It sizes the per-image estimand: the headline comparison runs at the seed
+      level, where three training runs cannot produce a p-value at all, so an MDE over frames
+      does not transfer to it. The draw matrix is fixed
       before the search, so the simulated power is monotone in the shift and the bisection
       is valid. This one accounts for the zeros a restorer leaves behind and for the shape
       of the difference distribution; the analytic figure assumes only its variance.
@@ -470,6 +473,12 @@ def mde_markdown(
         "the mean per-image difference between a restored frame and the unenhanced baseline "
         "on the same frame, so it is in mAP points on the per-image estimand - not the change "
         "in the dataset's mAP."
+    )
+    lines.append("")
+    lines.append(
+        "This sizes a test over frames, which is the descriptive image-level row in `stats.md`. "
+        "The headline there compares training runs, and with three of them no significance test "
+        "is claimed, so the number below does not size that comparison."
     )
     lines.append("")
     if basis != "measured":
