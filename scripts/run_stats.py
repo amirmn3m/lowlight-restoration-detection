@@ -605,17 +605,25 @@ def markdown_report(
         "draw of a family, and every image of an arm is that one run's output. With three runs no "
         "significance test is claimed: the smallest two-sided p three pairs can produce is 0.25, "
         "so the row reports the difference, its interval and the spread across runs, and its "
-        "verdict says that no test is claimed."
+        "verdict says that no test is claimed. **The interval on a headline row is not a 95% "
+        "interval in the sense the label suggests.** It is a percentile bootstrap over three "
+        "points, so its resampled means take only a handful of distinct values and its real "
+        "coverage falls a long way short of the level it is labelled with: on a design with "
+        "every arm drawn from the same distribution, a headline interval excludes zero in more "
+        "than half of runs. An interval that excludes zero in a headline row is therefore not "
+        "evidence of anything, and the row prints one because the spread between training runs "
+        "is what a reader needs to see, not because it decides anything."
     )
     lines.append("")
     lines.append(
         "**The image-level rows are descriptive, not a second test.** Each row marked "
         "`descriptive` runs the Wilcoxon signed-rank test the proposal names over the test "
-        "images, and those images are **not independent replicates**: one training run produced "
-        "all of them, so image-to-image spread is not the spread a second training run would "
-        "show, and a p-value computed over them counts one run as thousands of pieces of "
-        "evidence. It is printed because it describes the split; it is not corrected for "
-        "multiplicity, and no claim in this report rests on it."
+        "images, on the family's **mean over its seeds** at each image, and those images are "
+        "**not independent replicates**: averaging the seeds shrinks the image-to-image spread "
+        "by roughly the number of seeds, so the spread in this row is neither one run's nor the "
+        "spread a second training run would show, and a p-value computed over the images counts "
+        "the seeds as thousands of pieces of evidence. It is printed because it describes the "
+        "split; it is not corrected for multiplicity, and no claim in this report rests on it."
     )
     lines.append("")
     lines.append(
