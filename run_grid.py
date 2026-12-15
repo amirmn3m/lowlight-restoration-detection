@@ -72,8 +72,6 @@ EPOCHS = 100
 DETECTORS: tuple[str, ...] = ("yolo26s",)
 #: The two published external arms, both part of the frozen grid.
 EXTERNAL: tuple[str, ...] = ("zero_dce", "retinexformer")
-#: The deterministic baselines, measured once each inside the Stage 3 run.
-BASELINE_VARIANTS: tuple[str, ...] = ("none", "gamma", "clahe")
 #: Working size every arm is measured at, from configs/stage3.yaml. Read from the config at
 #: run time; this is only what the report expects to see.
 RUNS = ROOT / "outputs" / "runs"

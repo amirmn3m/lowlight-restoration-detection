@@ -168,12 +168,6 @@ class UNetRestorer(nn.Module):
         self.att6 = gate()
 
         self.head = nn.Conv2d(c1, out_channels, kernel_size=1)
-        self._latent_channels = c3
-
-    @property
-    def latent_channels(self) -> int:
-        """Channels per latent map (the VAE has two maps of this width)."""
-        return self._latent_channels
 
     def encode(self, x: torch.Tensor) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
         """Run the encoder and the bottleneck.
