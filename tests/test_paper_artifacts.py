@@ -703,3 +703,25 @@ def test_an_image_count_that_is_not_whole_is_refused_not_truncated() -> None:
     assert module._whole_number("32.7") is None
     assert module._whole_number("") is None
     assert module._whole_number(None) is None
+
+
+def test_the_newest_run_with_an_index_is_the_one_the_tables_read(tmp_path: Path) -> None:
+    """Three scripts each carried their own copy of this picker; one copy now answers for all.
+
+    The newest directory without a ``per_image.json`` was measured with per-image caching off,
+    and reading it would be reading a run with no per-image data at all.
+    """
+    from src.stage3 import newest_stage3_run
+
+    older = tmp_path / "20261215-010101_stage3"
+    older.mkdir()
+    (older / "per_image.json").write_text("{}", encoding="utf-8")
+    newer_without = tmp_path / "20261215-020202_stage3"
+    newer_without.mkdir()
+    newest = tmp_path / "20261215-030303_stage3"
+    newest.mkdir()
+    (newest / "per_image.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "20261215-040404_stage2-ae").mkdir()
+
+    assert newest_stage3_run(tmp_path) == newest
+    assert newest_stage3_run(tmp_path / "nothing-here") is None

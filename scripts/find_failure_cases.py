@@ -49,7 +49,12 @@ from src.cli import add_config_arguments, finish_run, read_config, start_run  # 
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
 from src.logging_utils import write_csv_table, write_json, write_text  # noqa: E402
 from src.metrics import match_predictions  # noqa: E402
-from src.stage3 import read_cached_records, recorded_cache, require_same_frames  # noqa: E402
+from src.stage3 import (  # noqa: E402
+    newest_stage3_run,
+    read_cached_records,
+    recorded_cache,
+    require_same_frames,
+)
 from src.stats import per_image_ap  # noqa: E402
 
 #: The IoU the lost-detection count is taken at, the headline threshold of the paper.
@@ -90,16 +95,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="how many frames per arm go into the ranked table (default 25)",
     )
     return parser.parse_args(argv)
-
-
-def newest_stage3_run(runs_root: Path) -> Path | None:
-    """The newest Stage 3 run directory that carries a per-image index."""
-    candidates = [
-        path
-        for path in sorted(Path(runs_root).glob("*_stage3"))
-        if (path / "per_image.json").is_file()
-    ]
-    return candidates[-1] if candidates else None
 
 
 def matched_instances(records: Sequence[Any], classes: Sequence[int]) -> np.ndarray:
