@@ -105,6 +105,71 @@ def rows_for_frame(record, entry: dict, frame_scores: dict) -> list[dict]:
     return rows
 
 
+def duplicate_frames(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    """The rows whose frame appears more than once under the same arm and class.
+
+    Two chunks that both hold one frame would put it in the table twice, and every interval a
+    reader recomputes from the CSV would then count it twice with nothing in the file saying
+    so. Returns up to five offending keys, empty when the table is clean.
+    """
+    keys = ["detector", "arm", "seed", "frame", "coco_id"]
+    if frame.empty:
+        return []
+    repeated = frame.duplicated(subset=keys, keep=False)
+    if not bool(repeated.any()):
+        return []
+    return frame.loc[repeated, keys].drop_duplicates().head(5).to_dict("records")
+
+
+class _Refused(Exception):
+    """The run cannot be turned into a table, and the message says why.
+
+    Every way a cache can be absent, short or unreadable raises this and ends in the same
+    place: one sentence in the log, no CSV, exit 2. Before, two of the six shapes were named
+    and the rest came out as tracebacks - a reader on a damaged run is exactly the person who
+    needs the sentence.
+    """
+
+
+def _records_for(entry: dict[str, Any], project_root: Path) -> tuple[str, list[Any]]:
+    """The cached frames of one recorded row, or a refusal naming the row.
+
+    Raises:
+        _Refused: when the row records no cache, the cache is not there, a chunk in it cannot
+            be read, or the frames it holds are fewer than the row measured.
+    """
+    label = f"{entry.get('detector')}/{entry.get('preprocessing')}/seed{entry.get('seed')}"
+    try:
+        cache = recorded_cache(entry, project_root)
+    except KeyError:
+        raise _Refused(
+            f"the per-image record for {label} names no cache, so its frames cannot be found. "
+            "Nothing is written: a table that silently lost frames is worse than no table."
+        ) from None
+    if not cache.is_dir():
+        raise _Refused(
+            f"the per-image records for {label} are not there ({cache}). This table is every "
+            "frame of the run or nothing: a table missing frames would let a reader recompute "
+            "an interval over a sample nobody chose. Restore that row's cache, or point "
+            "--stage3-run at a run whose cache is intact."
+        )
+    try:
+        records = read_cached_records(cache)
+    except (OSError, ValueError) as exc:
+        raise _Refused(
+            f"the cached records for {label} cannot be read ({cache}): {exc}. Nothing is "
+            "written, because a table built from the chunks that did read would be short and "
+            "would not say so."
+        ) from exc
+    expected = int(entry.get("images") or 0)
+    if expected and len(records) != expected:
+        raise _Refused(
+            f"{cache} holds {len(records)} frame(s) but the row measured {expected}. Nothing is "
+            "written: a table that silently lost frames is worse than no table."
+        )
+    return label, records
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     cfg = read_config(args)
@@ -122,7 +187,17 @@ def main(argv: list[str] | None = None) -> int:
         finish_run(context, {"error": "no Stage 3 run"}, ok=False)
         return 2
 
-    index = load_per_image_index(run_dir)
+    try:
+        index = load_per_image_index(run_dir)
+    except (OSError, ValueError) as exc:
+        logger.error(
+            "%s holds a per_image.json that cannot be read (%s). Nothing is written: the rows it "
+            "records are the only account of which frames were measured.",
+            run_dir,
+            exc,
+        )
+        finish_run(context, {"error": "unreadable per_image.json"}, ok=False)
+        return 2
     entries = [entry for entry in index.get("rows") or [] if isinstance(entry, dict)]
     if not entries:
         logger.error("%s records no rows, so there is no per-image data to write", run_dir)
@@ -132,30 +207,11 @@ def main(argv: list[str] | None = None) -> int:
     rows: list[dict] = []
     frames_per_arm: dict[str, int] = {}
     for entry in entries:
-        label = f"{entry.get('detector')}/{entry.get('preprocessing')}/seed{entry.get('seed')}"
-        cache = recorded_cache(entry, cfg.project_root)
-        if not cache.is_dir():
-            logger.error(
-                "the per-image records for %s are not there (%s). This table is every frame of "
-                "the run or nothing: a table missing frames would let a reader recompute an "
-                "interval over a sample nobody chose. Restore that row's cache, or point "
-                "--stage3-run at a run whose cache is intact.",
-                label,
-                cache,
-            )
-            finish_run(context, {"error": f"missing cache for {label}"}, ok=False)
-            return 2
-        records = read_cached_records(cache)
-        expected = int(entry.get("images") or 0)
-        if expected and len(records) != expected:
-            logger.error(
-                "%s holds %d frame(s) but the row measured %d. Nothing is written: a table that "
-                "silently lost frames is worse than no table.",
-                cache,
-                len(records),
-                expected,
-            )
-            finish_run(context, {"error": f"frame count mismatch for {label}"}, ok=False)
+        try:
+            label, records = _records_for(entry, cfg.project_root)
+        except _Refused as refusal:
+            logger.error("%s", refusal)
+            finish_run(context, {"error": str(refusal)}, ok=False)
             return 2
         scores = per_image_scores(records, classes=list(CLASSES))
         for position, record in enumerate(records):
@@ -176,7 +232,17 @@ def main(argv: list[str] | None = None) -> int:
         finish_run(context, {"error": "no scorable frames"}, ok=False)
         return 2
 
-    frame = pd.DataFrame(rows).sort_values(["detector", "arm", "seed", "frame", "coco_id"])
+    frame = pd.DataFrame(rows)
+    repeated = duplicate_frames(frame)
+    if repeated:
+        logger.error(
+            "the cached records hold the same frame more than once, so the table would count it "
+            "twice: %s. Nothing is written. Delete the affected row's cache and re-run it.",
+            repeated,
+        )
+        finish_run(context, {"error": "duplicate frames"}, ok=False)
+        return 2
+    frame = frame.sort_values(["detector", "arm", "seed", "frame", "coco_id"])
     csv_path = write_frame_csv(frame, context.run_dir / "per_image_scores.csv")
     summary = {
         "stage3_run": str(run_dir),
