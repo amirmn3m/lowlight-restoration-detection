@@ -149,6 +149,9 @@ def _overrides(tmp_path: Path) -> list[str]:
         "stage3.amp=false",
         "stage3.metric_cross_check=false",
         "stage3.chunk_images=2",
+        # A synthetic tree cannot carry the committed exclusion list, which names frames of the
+        # real download; the membership check refuses a tree the list does not describe.
+        'data.exdark.exclusions_file=""',
         "evaluation.bootstrap_iterations=20",
         "evaluation.strata_bootstrap_iterations=5",
     ]

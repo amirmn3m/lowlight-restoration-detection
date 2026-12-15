@@ -148,6 +148,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--allow-working-size-mismatch",
+        action="store_true",
+        help=(
+            "start even when stage3.working_size disagrees with the size this split's own "
+            "distribution points at. Off by default: the numbers and the reason are written to "
+            "<runs root>/working_size_override.json when it is passed"
+        ),
+    )
+    parser.add_argument(
         "--no-probe",
         action="store_true",
         help="skip the one-step VRAM probe before training",
@@ -305,7 +314,84 @@ def gate(args: argparse.Namespace) -> str:
         say(f"fingerprint {fingerprint[:16]}...  (the approved recipe, amp off)")
     say(f"data root   {data_root(args)}")
     say(f"runs go to  {runs_root(args)}")
+    _check_working_size(args)
     return str(device)
+
+
+def _check_working_size(args: argparse.Namespace) -> None:
+    """Refuse a working size the split's own distribution does not support.
+
+    The Colab preflight has checked this for a while and this grid did not, so a run started
+    from here could measure at a size the split does not support while the notebook route
+    refused. The rule and the clamp live in :mod:`src.preflight` so both routes use one
+    definition of the recommended size.
+
+    A mismatch can be passed with ``--allow-working-size-mismatch``: the run starts and the
+    two numbers and the reason are written beside the runs, so the gate protects by default
+    without being a dead end on a machine whose data is not the data the rule was written
+    against.
+
+    Raises:
+        StepFailed: when the configured size disagrees with the recommendation and the flag
+            was not given.
+    """
+    from src.config import load_config
+    from src.preflight import dimension_histogram, exdark_images_root, recommended_working_size
+
+    cfg = load_config(ROOT / CONFIG, overrides(args))
+    raw = Path(cfg.paths.exdark_raw)
+    configured = int(cfg.stage3.working_size)
+    if not raw.is_dir():
+        say(f"working size {configured} px  (not checked: no raw ExDark tree)")
+        return
+    histogram = dimension_histogram(exdark_images_root(raw))
+    recommended = recommended_working_size(histogram)
+    if not histogram or not recommended:
+        say(f"working size {configured} px  (no frames to compare it against)")
+        return
+    longest = max(max(width, height) for width, height in histogram)
+    problem = ""
+    if configured > 2048:
+        problem = (
+            f"stage3.working_size is {configured} px, above the 2048 clamp: a frame that large "
+            "has an area above stage3.max_restore_pixels, so the restore path would tile again"
+        )
+    elif configured == 0:
+        problem = (
+            f"stage3.working_size is 0 (native), but the split has frames up to {longest} px and "
+            f"its own distribution points at {recommended} px"
+        )
+    elif configured != recommended:
+        problem = (
+            f"stage3.working_size is {configured} px but this split's own distribution points at "
+            f"{recommended} px (modal long side, rounded up to a multiple of 32, clamped to "
+            "[640, 2048])"
+        )
+    if not problem:
+        say(f"working size {configured} px  (the size this split's distribution points at)")
+        return
+    if getattr(args, "allow_working_size_mismatch", False):
+        record = {
+            "configured_px": configured,
+            "recommended_px": recommended,
+            "longest_source_side_px": int(longest),
+            "frames": int(sum(histogram.values())),
+            "flag": "--allow-working-size-mismatch",
+            "reason": problem,
+        }
+        path = runs_root(args) / "working_size_override.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        say(f"working size {configured} px  ** MISMATCH ALLOWED, recorded in {path} **")
+        say(f"             {problem}")
+        return
+    raise StepFailed(
+        "step 0 (working size)",
+        2,
+        f"{problem}. Nothing was started. Set stage3.working_size to {recommended} px in "
+        "configs/stage3.yaml, or pass --allow-working-size-mismatch to start anyway, which "
+        "records the mismatch and its reason beside the runs and continues.",
+    )
 
 
 # ---------------------------------------------------------------------------------------------
