@@ -80,6 +80,7 @@ from src.image_metrics import (
 )
 from src.logging_utils import (
     copy_config_into_run,
+    replace_file,
     write_json,
     write_json_atomic,
     write_text,
@@ -135,7 +136,7 @@ def save_atomically(saver, path: Path) -> Path:
     temporary = path.with_name(f"{path.name}.{os.getpid()}.part")
     try:
         saver(temporary)
-        os.replace(temporary, path)
+        replace_file(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
     return path

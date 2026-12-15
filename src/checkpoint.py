@@ -31,12 +31,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
 import torch
+from src.logging_utils import replace_file
 
 __all__ = [
     "CHECKPOINT_MANIFEST",
@@ -200,7 +200,7 @@ def record_digest(run_dir: Path | str, name: str, path: Path | str) -> Path:
     entries[str(name)] = {"sha256": digest(target), "bytes": target.stat().st_size}
     temporary = manifest.with_name(manifest.name + ".part")
     temporary.write_text(json.dumps(entries, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, manifest)
+    replace_file(temporary, manifest)
     return manifest
 
 
