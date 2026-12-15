@@ -605,3 +605,29 @@ def test_precision_recall_is_zero_without_ground_truth() -> None:
     records = [record(preds=[(1, 0.9, [0.0, 0.0, 10.0, 10.0])])]
     match = match_predictions(records, [1])
     assert precision_recall_at_best_f1(match, 1) == (0.0, 0.0, 0.0)
+
+
+def test_matched_gt_is_the_iou_05_match_whatever_thresholds_were_asked_for() -> None:
+    """The field is documented as the 0.5 match, so a higher-only run must not change it.
+
+    Reading column 0 of the per-threshold match table made it the *lowest requested*
+    threshold instead: with thresholds (0.75, 0.9) a detection overlapping its object
+    at 0.6 is recorded as unmatched, and any caller that trusted the field would call a
+    real hit a miss.
+    """
+    record = ImageRecord(
+        image_id="one",
+        gt_boxes=np.array([[0.0, 0.0, 10.0, 10.0]]),
+        gt_classes=np.array([0]),
+        # IoU with the object is 0.6: matched at 0.5, not at 0.75.
+        pred_boxes=np.array([[0.0, 0.0, 10.0, 6.0]]),
+        pred_classes=np.array([0]),
+        pred_scores=np.array([0.9]),
+        brightness=0.2,
+        image_area=1000.0,
+    )
+    match = match_predictions([record], [0], thresholds=(0.75, 0.9))
+    assert match.matched_gt[0].tolist() == [0]
+    assert match.true_positive[0].tolist() == [[False, False]]
+    default = match_predictions([record], [0])
+    assert default.matched_gt[0].tolist() == [0]
