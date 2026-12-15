@@ -723,7 +723,10 @@ def training_step(args: argparse.Namespace) -> None:
 
     ok, detail, fix = expected_recipe_check(ROOT, CONFIG)
     if not ok:
-        raise StepFailed("step 3 (recipe)", 2, fix)
+        # `detail` names what actually differs - the fingerprints and the three settings that
+        # moved - and it used to be dropped, so a refusal said what to do without saying what
+        # was wrong.
+        raise StepFailed("step 3 (recipe)", 2, f"{detail}. {fix}")
     recipe = recipe_fingerprint(load_config(ROOT / CONFIG, overrides(args)))
     epochs = 1 if args.smoke else EPOCHS
     runs = runs_root(args)
