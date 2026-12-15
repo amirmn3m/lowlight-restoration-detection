@@ -83,6 +83,16 @@ from src.stats import (  # noqa: E402
 #: Metric columns the report carries, and what they are called in prose.
 METRICS = (("map50", "mAP@0.5"), ("map50_95", "mAP@0.5:0.95"))
 
+#: Fewest training runs a headline row needs before its interval is printed. A percentile
+#: bootstrap over three points takes only a handful of distinct resampled means, so its coverage
+#: is nothing like the 95% its column header names: measured on this repository's own functions
+#: with three runs and 120 images per arm, every arm drawn from the same distribution, 300
+#: resamples and 120 replicates, a three-point interval excluded zero in 55.8% of runs, against a
+#: nominal 5%. Five is where a percentile bootstrap over runs starts to behave, and below it the
+#: row prints the count and no interval rather than a number that has not earned its label.
+MIN_RUNS_FOR_INTERVAL = 5
+
+
 #: Nothing here names a baseline by its rendered label. The labels embed the variant's
 #: parameters ("clahe(clip=2.0, tile=8)"), so a tuple of them is a second copy of the config
 #: that goes stale the moment a clip limit changes, and the comparisons then disappear without
@@ -625,23 +635,21 @@ def markdown_report(
     lines.append(
         "**The headline is the seed-level comparison, and its unit is the training run.** Each "
         "row marked `headline` compares a family with a baseline at one point per seed: the mean "
-        "per-seed paired difference, with an interval over those points. The experimental unit is "
+        "per-seed paired difference. The experimental unit is "
         "the training run, because that is what the treatment was assigned to - a seed is one "
         "draw of a family, and every image of an arm is that one run's output. With three runs no "
         "significance test is claimed: the smallest two-sided p three pairs can produce is 0.25, "
-        "so the row reports the difference, its interval and the spread across runs, and its "
-        "verdict says that no test is claimed. **The interval on a headline row is not a 95% "
-        "interval in the sense the label suggests.** It is a percentile bootstrap over three "
-        "points, so its resampled means take only a handful of distinct values and its real "
-        "coverage falls a long way short of the level it is labelled with: on a design with "
-        "every arm drawn from the same distribution, a headline interval excludes zero in more "
-        "than half of runs. An interval that excludes zero in a headline row is therefore not "
-        "evidence of anything, and the row prints one because the spread between training runs "
-        "is what a reader needs to see, not because it decides anything. The rank-biserial and "
-        "Cohen's dz intervals in the same row are bootstraps over the same three points, so they "
-        "are as wide as the points allow and no wider: with three pairs the rank-biserial can "
-        "only take the values 0, 0.33, 0.67 and 1, and an interval printed as `-1.00 [-1.00, "
-        "-1.00]` is a value, not a range."
+        "so the row reports the difference and the spread across runs, and its verdict says that "
+        "no test is claimed. **Below five runs a headline row prints no "
+        "interval at all**, and the cell says how many runs it has. A percentile bootstrap over "
+        "three points takes only a handful of distinct resampled means, so its coverage is "
+        "nothing like the 95% the column header names: measured on this repository's own "
+        "functions, with every arm drawn from the same distribution, a three-point interval "
+        "excluded zero in 55.8% of runs against a nominal 5%. A number that has not earned its "
+        "label is not printed with a sentence beside it, so the cell names the run count and the "
+        "notes say what would earn it back: five or more training runs. The rank-biserial and "
+        "Cohen's dz intervals in the same row are bootstraps over the same points and are "
+        "withheld on the same rule."
     )
     lines.append("")
     lines.append(
@@ -736,6 +744,10 @@ def markdown_report(
             p_text = "not run" if pd.isna(row["p_value"]) else f"{row['p_value']:.4g}"
             # The effect size gets its interval in the same cell: a point estimate beside a
             # p-value reads as exact, and it is a sample statistic like the mean above it.
+            withheld = (
+                row.get("level", HEADLINE) == HEADLINE
+                and int(row.get("n") or 0) < MIN_RUNS_FOR_INTERVAL
+            )
             if pd.isna(row["rank_biserial"]):
                 effect = "n/a"
             elif pd.isna(row.get("rank_biserial_low")) or pd.isna(row.get("rank_biserial_high")):
@@ -743,6 +755,8 @@ def markdown_report(
                 # estimated - fewer than MIN_PAIRS usable resamples - used to print the bare
                 # point under that header, which reads as an exact effect size, the one thing
                 # the interval exists to prevent. The cell says so instead.
+                effect = f"{row['rank_biserial']:+.2f} (no interval)"
+            elif withheld:
                 effect = f"{row['rank_biserial']:+.2f} (no interval)"
             else:
                 effect = (
@@ -754,6 +768,8 @@ def markdown_report(
             if pd.isna(row.get("cohens_dz")):
                 dz_text = "n/a"
             elif pd.isna(row.get("cohens_dz_low")) or pd.isna(row.get("cohens_dz_high")):
+                dz_text = f"{row['cohens_dz']:+.2f} (no interval)"
+            elif withheld:
                 dz_text = f"{row['cohens_dz']:+.2f} (no interval)"
             else:
                 dz_text = (
@@ -776,6 +792,12 @@ def markdown_report(
             # says why.
             if pd.isna(row["mean_difference"]) or pd.isna(row["ci_low"]) or pd.isna(row["ci_high"]):
                 difference_text, interval_text = "-", "-"
+            elif row.get("level", HEADLINE) == HEADLINE and int(row.get("n") or 0) < MIN_RUNS_FOR_INTERVAL:
+                # A percentile bootstrap over a handful of runs is not the 95% interval the
+                # header names; see MIN_RUNS_FOR_INTERVAL for the measurement. The count goes in
+                # the cell and the notes say what would earn it back.
+                difference_text = f"{row['mean_difference']:+.4f}"
+                interval_text = f"{int(row['n'])} runs: no interval"
             elif int(row.get("n") or 0) <= 1:
                 # A bootstrap over one paired unit returns that unit, so the interval is the
                 # point itself. Printing [+x, +x] under a 95% header reads as a tight interval
