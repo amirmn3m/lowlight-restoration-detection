@@ -1061,7 +1061,7 @@ this section does.
    install took (a kernel still holding the old numpy fails here with the exact fix, not later
    with an unrelated ImportError). It then downloads and caches the data and runs verify,
    convert, the manifest, data card, baseline, benchmark, detection grid and the test suite.
-5. The last cell copies `outputs/runs/` to `My Drive/lowlight-results/`, so the results survive the session.
+5. The last cell copies `outputs/runs/` to the results folder you name in section 2, so the results survive the session.
 
 **What a full run costs.** Measured on this project's own machine where a number is given, and marked as an estimate where it depends on the T4:
 
@@ -1217,10 +1217,14 @@ a record, not an input, and section 16 says where the rest are kept.
 
 ## 16. Where the measured results live
 
-The measured results live in a Google Drive folder `lowlight-results` that belongs to another
-Google account and is shared with Amir, and a frozen copy of the seven Stage 1 runs of
-12 December 2026 is in this repository at `archive/stage1-2026-12-12/` (its README is the
-provenance). The folder holds:
+The results go in one folder in Amir's own Google Drive, and which folder that is comes from the
+notebook's configuration cell (`DRIVE_RESULTS_DIR`, section 2), not from the code: no folder name
+and no folder id is committed, and a session that has not been given the folder stops and names
+that cell instead of guessing one. A folder found by its name or by what is inside it can belong to
+another account that shared it with this one, and its baseline cache may have been measured on a
+different split, which is a wrong number in a table rather than a missing file. A frozen copy of
+the seven Stage 1 runs of 12 December 2026 is in this repository at
+`archive/stage1-2026-12-12/` (its README is the provenance). The folder holds:
 
 | Run | What it holds |
 | --- | --- |
@@ -1248,17 +1252,14 @@ refuses to compute the statistics while the two disagree. So read the 12 Decembe
 Stage 1 record of what the frozen detector does on ExDark, and take the comparison baseline from
 the Stage 3 run.
 
-The same archive is also kept in a shared Drive folder, so a session can read the measured numbers
-without the repository. No id or link for it is recorded here: a Drive id changes whenever the file
-behind it is edited, so a path built on one goes stale, and a published one is reachable by anyone
-who reads this file. The folder is referred to by name, and a session that needs its id takes it
-from `LOWLIGHT_RESULTS_FOLDER_ID` in that session's own environment - a local `.env` is where it
-belongs on a machine, and `.env` is git-ignored for exactly this. The real value is also recorded
-in the private archive folder's own note, so nothing is lost by keeping it out of the tree.
-Nothing in the code resolves a path into that folder - the scripts produce
-their own numbers, and `archive/` is the copy this repository owns. The owning account keeps the
-folder reader-only; the copy under `archive/` is what makes the archive survive whatever happens to
-it, because git history keeps the numbers as they were measured.
+The same numbers are also kept in a Drive folder, so a session can read them without the
+repository. Nothing in this file names that folder, by id or by name: an id changes whenever the
+file behind it is edited and is reachable by anyone who reads this file, and a name is what a
+search matches, and a search cannot tell this project's folder from another account's. The session
+gets it from `DRIVE_RESULTS_DIR` in its own configuration cell, and the code reads nothing outside
+it: the scripts produce their own numbers, and `archive/` is the copy this repository owns. The
+copy under `archive/` is what makes the archive survive whatever happens to the Drive folder,
+because git history keeps the numbers as they were measured.
 
 `tests/test_no_drive_ids.py` refuses Drive ids anywhere in the tree for the reason section 8 gives,
 and it makes no exception for this file.
