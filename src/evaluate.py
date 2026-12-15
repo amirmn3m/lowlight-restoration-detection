@@ -1490,7 +1490,16 @@ def _markdown_summary(
                     if not found or kind not in found.strata:
                         cells.append("n/a")
                         continue
-                    match = found.strata[kind][row["bin"]]
+                    # The bins are a list of rows, one per bin, not a mapping: indexing it
+                    # with the bin label raised TypeError on any run whose strata held a row,
+                    # which is every run over a real split and no smoke run.
+                    match = next(
+                        (entry for entry in found.strata[kind] if entry.get("bin") == row["bin"]),
+                        None,
+                    )
+                    if match is None:
+                        cells.append("n/a")
+                        continue
                     if match["map50"] != match["map50"]:
                         cells.append("n/a")
                     elif match.get("map50_low") != match.get("map50_low"):
