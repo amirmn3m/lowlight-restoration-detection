@@ -30,16 +30,23 @@ stage3:
   # Reuse those chunks on the next attempt.
   resume: true
 
-  # Largest frame, in pixels, restored in a single forward pass. ExDark's test split
-  # holds 69 frames above 4 MP (the largest is 4320x3240, 13,996,800 px). A single
-  # pass over 14 MP needs about 17 GB in fp32 (measured 1.2 GB per megapixel), more
-  # than a 15 GB T4 has. So a frame above this limit is restored at NATIVE
-  # resolution in overlapping 1024 px tiles with 128 px of context, never
-  # downscaled: no frame is resampled and every frame in the split is scored. Tiling is
-  # exact except within the receptive field of a tile seam, which the margin covers, and
-  # tests/test_stage3.py pins bit-equality with a single pass for the shared backbone; a
-  # restorer that reads the whole frame at once is refused rather than tiled. The count of
-  # tiled frames is written into every row. 4 MP = 2048x2048.
+  # Largest frame, in pixels, restored in a single forward pass. A frame above it is
+  # restored at NATIVE resolution in overlapping 1024 px tiles with 128 px of context
+  # rather than downscaled, because a single pass over the raw frames costs about
+  # 1.2 GB per megapixel in fp32: ExDark's largest frame, 4320x3240 (14.0 MP), is
+  # about 17 GB, more than the 16 GB a T4 has. Tiling is exact except within the
+  # receptive field of a tile seam, which the margin covers, and tests/test_stage3.py
+  # pins bit-equality with a single pass for the shared backbone; a restorer that reads
+  # the whole frame at once is refused rather than tiled. The count of tiled frames is
+  # written into every row. 4 MP = 2048x2048.
+  #
+  # AT THE CONFIGURED working_size THIS PATH IS UNREACHABLE, and that is the point of
+  # the two settings together: every frame is downscaled to a long side of at most 640
+  # before it is restored, so the largest frame any restorer sees is 640x640 =
+  # 409,600 px, an order of magnitude below this limit. It is kept for a run that sets
+  # working_size: 0 (native), which preflight refuses unless it is a deliberate choice.
+  # The 69-frames-above-4-MP figure in the old text described the pre-working-size path
+  # on the 2,563-frame official split; neither of those is what a run does now.
   # 0 disables tiling and runs every frame in one pass.
   max_restore_pixels: 4194304
 
