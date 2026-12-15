@@ -111,3 +111,27 @@ def test_the_working_size_gate_can_be_passed_and_records_why(tmp_path, monkeypat
     assert record["recommended_px"] == 800
     assert record["flag"] == "--allow-working-size-mismatch"
     assert "points at 800 px" in record["reason"]
+
+
+def test_the_working_size_is_checked_again_once_the_data_is_on_disk(monkeypatch, tmp_path) -> None:
+    """On a first run the raw tree does not exist at step 0, so step 1 re-checks it.
+
+    He has not run the pipeline: at step 0 there is no raw ExDark tree, the gate says so and
+    skips, and without a second call the working-size gate could never fire on the run that
+    matters. The recorder keeps whether the tree existed at each call, so the assertion is
+    about the order rather than the number of calls.
+    """
+    seen: list[bool] = []
+
+    def record(args: argparse.Namespace) -> None:
+        seen.append((run_grid.data_root(args) / "raw" / "exdark").is_dir())
+
+    monkeypatch.setattr(run_grid, "_check_working_size", record)
+    for name in ("probe_step", "training_step", "test_step", "stats_step", "figures_step"):
+        monkeypatch.setattr(run_grid, name, lambda *a, **k: None)
+    monkeypatch.setattr(run_grid, "stage3_step", lambda args: None)
+    monkeypatch.setattr(run_grid, "summarise", lambda *a, **k: None)
+
+    argv = ["--smoke", "--data-root", str(tmp_path / "data")]
+    assert run_grid.main(argv) == 0
+    assert seen == [False, True], seen
