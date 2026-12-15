@@ -207,9 +207,10 @@ def test_a_detection_outside_the_size_bin_is_ignored_not_counted() -> None:
 def test_ap_matches_pycocotools_when_it_is_installed() -> None:
     """Cross-check the matching and the 101-point AP against the reference.
 
-    pycocotools is not a dependency of the project, so this test is skipped unless
-    it happens to be installed; when it is, a disagreement here means the two are
-    not computing the same quantity.
+    pycocotools is pinned in requirements.txt as a test dependency, so this runs in
+    the project's own environment; a disagreement here means the two are not
+    computing the same quantity. The importorskip stays for a machine that has the
+    project without its test extras: the rest of this file still runs there.
     """
     pytest.importorskip("pycocotools.cocoeval")
     import contextlib

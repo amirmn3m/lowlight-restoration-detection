@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -28,15 +30,52 @@ def test_writable_is_proved_by_a_write_and_leaves_nothing(tmp_path: Path) -> Non
     assert not writable_check(tmp_path / "f.txt".replace("f.txt", "missing"))[0]
 
 
+def _deny_new_files(directory: Path) -> str | None:
+    """Stop this account creating files in ``directory`` the way Windows can.
+
+    A directory's read-only attribute does not refuse new files on Windows, so the
+    denial is an ACL entry: deny this account write-data and append-data, which is
+    the right to create files inside the directory. Returns the account denied, or
+    None when the platform would not take the entry.
+    """
+    account = os.environ.get("USERNAME", "")
+    if not account:
+        return None
+    done = subprocess.run(
+        ["icacls", str(directory), "/deny", f"{account}:(WD,AD)"],
+        capture_output=True,
+        text=True,
+    )
+    return account if done.returncode == 0 else None
+
+
+def _allow_new_files(directory: Path, account: str) -> None:
+    """Undo :func:`_deny_new_files`, so the temporary directory can be removed."""
+    subprocess.run(
+        ["icacls", str(directory), "/remove:d", account], capture_output=True, text=True
+    )
+
+
 def test_a_read_only_directory_fails(tmp_path: Path) -> None:
-    import os
-    if os.geteuid() == 0:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
         pytest.skip("root ignores permissions")
-    tmp_path.chmod(0o500)
+    if os.name != "nt":
+        tmp_path.chmod(0o500)
+        try:
+            assert not writable_check(tmp_path)[0]
+        finally:
+            tmp_path.chmod(0o700)
+        return
+    # Windows has no os.geteuid and no mode bits that refuse a new file, so the
+    # read-only directory is expressed as the ACL entry that does.
+    account = _deny_new_files(tmp_path)
+    if account is None:
+        pytest.skip("icacls would not set a deny entry for this account")
     try:
-        assert not writable_check(tmp_path)[0]
+        writable, detail, _ = writable_check(tmp_path)
     finally:
-        tmp_path.chmod(0o700)
+        _allow_new_files(tmp_path, account)
+    assert not writable, f"a directory that refuses new files was reported writable: {detail}"
 
 
 def test_disk_and_time_budgets(tmp_path: Path) -> None:
