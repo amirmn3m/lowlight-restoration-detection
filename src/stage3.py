@@ -92,6 +92,7 @@ __all__ = [
     "cache_fingerprint",
     "ground_truth_sha256",
     "state_dict_sha256",
+    "detector_weights_digest",
     "collect_baseline_records",
     "collect_records",
     "compare_baseline_rows",
@@ -841,6 +842,31 @@ def state_dict_sha256(state: Mapping[str, Any]) -> str:
     return digest.hexdigest()
 
 
+def detector_weights_digest(weights: str | Path, model: Any) -> tuple[str, str]:
+    """The digest of the detector's weights, and which kind of digest it is.
+
+    A row records the name of the detector it measured with and, until now, nothing about the
+    bytes behind that name: a re-released asset under the same file name would change the
+    measuring instrument silently. A published checkpoint is identified the way it is already
+    verified - by the sha256 of its file, checked against the pinned size and digest before it
+    is loaded - and a checkpoint this project did not pin is identified by hashing the tensors
+    that were actually loaded, which is what ``state_dict_sha256`` is for.
+
+    Args:
+        weights: The detector name or path from the configuration.
+        model: The loaded detector.
+
+    Returns:
+        ``(digest, source)``, where ``source`` says which of the two the digest is.
+    """
+    from src.external import DETECTOR_WEIGHTS
+
+    spec = DETECTOR_WEIGHTS.get(Path(weights).name)
+    if spec is not None:
+        return str(spec.sha256), "published file: byte size and sha256 checked before loading"
+    return state_dict_sha256(model.state_dict()), "loaded tensors"
+
+
 def frames_sha256(gt: "GroundTruthIndex", cfg: Config, logger: Any) -> str:
     """One sha256 over every frame in the split, so a cache cannot outlive the pictures.
 
@@ -1431,12 +1457,19 @@ def measure_row(
         speed=detector_speed,
     )
     check = _metric_cross_check(records, result, cfg, logger) if cross_check else None
+    detector_digest, detector_digest_source = detector_weights_digest(
+        detector_spec.weights, detector
+    )
     row: dict[str, Any] = {
         "stage": "stage3",
         "status": "no_change" if changed_known and changed_frames == 0 else "ok",
         "model": detector_spec.name,
         "role": detector_spec.role,
         "detector_weights": detector_spec.weights,
+        # Which bytes of that file produced this row, and how the digest was taken. A row is
+        # the record of a measurement, and the instrument is half of it.
+        "detector_weights_sha256": detector_digest,
+        "detector_weights_digest_source": detector_digest_source,
         "preprocessing": result.preprocessing,
         "family": restoration.family,
         "seed": restoration.seed,
