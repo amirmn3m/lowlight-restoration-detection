@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -335,6 +336,7 @@ def run_clone_cell(
     url: str | None = None,
     token: str | None = None,
     notebook: str = "colab_stage1.ipynb",
+    commit: str | None = None,
 ) -> dict:
     """Execute the real clone cell in a fresh interpreter, the way a Colab runtime would.
 
@@ -350,6 +352,9 @@ def run_clone_cell(
         token: When given, a fake ``google.colab.userdata`` that returns it, so the private
             repository path (and what it does to ``.git/config``) is exercised end to end.
         notebook: Which notebook's clone cell to execute.
+        commit: When given, the pinned commit in the cell is replaced with this one, so a
+            cell that pins a commit of the real repository can be run against a local test
+            repository.
 
     Returns:
         ``{returncode, stdout, stderr, PROJECT}``: the child's exit status and output, and the
@@ -362,6 +367,10 @@ def run_clone_cell(
         source = source.replace(
             "https://github.com/amirmn3m/lowlight-restoration-detection.git", url, 1
         )
+    if commit is not None:
+        pinned = re.search(r'COMMIT = "([0-9a-f]{40})"', source)
+        assert pinned is not None, "the cell has no pinned commit to replace"
+        source = source.replace(pinned.group(1), commit)
     if token is not None:
         # The cell reads its credential from Colab's secret store. The script's own directory
         # is the first entry on sys.path, so a package written there is what ``import`` finds.
@@ -714,3 +723,107 @@ def test_pip_install_stops_the_cell_when_pip_fails(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(helpers, "subprocess", types.SimpleNamespace(run=failing_run))
     with pytest.raises(RuntimeError, match="could not install"):
         helpers.pip_install(requirements)
+
+
+# --------------------------------------------------------------------------------------
+# The full-grid notebook pins one commit. A pin that is stale is how a session runs code
+# that predates the fixes it is meant to include, and the notebook says nothing about it.
+# --------------------------------------------------------------------------------------
+
+GRID_NOTEBOOK = "colab_full_grid.ipynb"
+
+
+def grid_pin() -> str:
+    """The commit ``colab_full_grid`` checks out, as its code cell states it."""
+    for cell in read_notebook(GRID_NOTEBOOK)["cells"]:
+        match = re.search(r'COMMIT = "([0-9a-f]{40})"', cell_source(cell))
+        if match:
+            return match.group(1)
+    raise AssertionError("the grid notebook has no pinned commit")
+
+
+@needs_git
+def test_the_grid_notebook_pins_a_commit_this_repository_has_and_says_the_same_one_twice() -> None:
+    """A pin nobody can resolve is a run that stops at section 1, and two copies can drift.
+
+    The commit appears in the notebook's prose and in its code. A reader is told which commit
+    the numbers came from, so the two have to be the same string, and the string has to be a
+    commit of this repository rather than a typo, a foreign SHA or one that was force-pushed
+    away.
+    """
+    pin = grid_pin()
+    prose = " ".join(
+        cell_source(cell)
+        for cell in read_notebook(GRID_NOTEBOOK)["cells"]
+        if cell["cell_type"] == "markdown"
+    )
+    assert pin in prose, "the prose does not name the commit the code pins"
+    assert len(re.findall(pin, prose)) == 1, "the prose names more than one commit"
+
+    repository = Path(__file__).resolve().parents[1]
+    resolved = subprocess.run(
+        ["git", "cat-file", "-e", f"{pin}^{{commit}}"],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+    )
+    assert resolved.returncode == 0, f"{pin} is not a commit in this repository"
+    ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", pin, "HEAD"],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+    )
+    assert ancestor.returncode == 0, f"{pin} is not in this branch's history"
+
+
+@needs_git
+def test_the_pinned_commit_carries_the_atomic_rename_the_drive_carry_relies_on() -> None:
+    """The notebook says the pin must be at or after the atomic rename, so the pin is checked.
+
+    ``copy_one`` renames into place on the Drive because the pinned trainer renames its own
+    files into place; on a commit that writes checkpoints in place, the carry can publish a
+    half-written file. That sentence was true of nothing while the pin was 84 commits old.
+    """
+    repository = Path(__file__).resolve().parents[1]
+    pin = grid_pin()
+    source = subprocess.run(
+        ["git", "show", f"{pin}:src/logging_utils.py"],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+    )
+    assert source.returncode == 0, source.stderr
+    assert "def replace_file(" in source.stdout, (
+        "the pinned commit has no atomic replace, so the Drive carry can publish a partial file"
+    )
+
+
+@needs_git
+def test_the_grid_clone_cell_refuses_a_tree_with_local_edits(tmp_path: Path) -> None:
+    """A checkout can succeed and leave a modified file behind, and the run would still claim the pin.
+
+    ``git checkout`` keeps a local edit whose file does not differ between the two commits, so
+    a tree can print the pinned commit and be running something else. The cell now checks.
+    """
+    work = make_repo(tmp_path)
+    (work / "configs" / "stage2_strong_stable.yaml").write_text("stage: stage2\n", encoding="utf-8")
+    (work / "requirements-colab.txt").write_text("torch==2.14.1\n", encoding="utf-8")
+    (work / "run_grid.py").write_text("", encoding="utf-8")
+    (work / "src").mkdir()
+    (work / "src" / "__init__.py").write_text("", encoding="utf-8")
+    git("add", "-A", cwd=work)
+    git("commit", "-qm", "grid files", cwd=work)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    first = run_clone_cell(tmp_path, url=str(work), notebook=GRID_NOTEBOOK, commit=head)
+    assert first["returncode"] == 0, first["stderr"]
+    assert head[:7] in first["stdout"], first["stdout"]
+
+    (first["PROJECT"] / "MARKER").write_text("edited by hand", encoding="utf-8")
+    second = run_clone_cell(tmp_path, url=str(work), notebook=GRID_NOTEBOOK, commit=head)
+
+    assert second["returncode"] != 0
+    assert "differ from" in second["stderr"], second["stderr"]
