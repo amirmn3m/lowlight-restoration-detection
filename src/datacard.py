@@ -327,7 +327,7 @@ def build_exdark_data_card(
             files = files[:limit_per_split]
             logger.info(
                 "%s: data card limited to %d image(s); the label-anomaly count still covers "
-                "every label file in the split",
+                "every label file in the tree, including the frames this card did not measure",
                 split,
                 len(files),
             )
@@ -340,10 +340,13 @@ def build_exdark_data_card(
         # the ground truth and a repeated box is counted twice. Carried in the card so the
         # number sits beside the counts it distorts.
         counted = label_anomalies(labels_dir, range(len(class_names)))
-        # The count is of the split's label files, not of the frames this card measured: it is
-        # read whether or not --limit cut the sample, so it says so beside the number rather
-        # than leaving a reader to attribute it to the frames the card counted.
-        counted["covers"] = "every label file in the split, not only the frames this card measured"
+        # The count is of the label files on disk, not of the frames this card measured: it is
+        # read whether or not --limit cut the sample, and it includes a frame the membership
+        # left out, so it says so beside the number rather than leaving a reader to attribute
+        # it to the frames the card counted.
+        counted["covers"] = (
+            "every label file in the tree, including frames this card did not measure"
+        )
         anomalies[str(split)] = counted
 
     if not image_frames:
