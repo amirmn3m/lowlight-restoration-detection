@@ -10,6 +10,9 @@ list leaves no pair crossing a split boundary.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,6 +33,7 @@ from src.data.exclusions import (
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs" / "stage1.yaml"
 EXCLUSIONS = ROOT / "configs" / "exdark_excluded_images.json"
+CHILD = ROOT / "tests" / "membership_child.py"
 
 #: The ten pairs from DEFECTS.md D49, with each side's split read from the official
 #: imageclasslist.txt (1 = train, 2 = val, 3 = test). D49 recorded four of these with
@@ -264,3 +268,39 @@ def test_the_split_sizes_count_the_membership_and_not_the_download(tmp_path: Pat
 
 def test_counting_a_split_nobody_uses_is_zero_not_a_missing_key() -> None:
     assert count_splits({"a.jpg": "train"}) == {"train": 1, "val": 0, "test": 0}
+
+
+def test_the_membership_is_byte_identical_in_two_fresh_processes(tmp_path: Path) -> None:
+    """Two interpreters, two hash seeds, one membership.
+
+    The in-process tests above cannot see a dependency on the interpreter: a hash order
+    or a filesystem order gives the same answer twice inside one process and a different
+    one on the next machine. That matters here more than anywhere else in the project,
+    because every count, every cache key and every reported number downstream is a count
+    of this membership, and the exclusions were applied to it after the fact - so the
+    official list, the exclusion file, and the order the two are combined in all have to
+    give the same bytes everywhere. The child prints every member, not a summary, so a
+    difference in one frame is visible.
+    """
+    raw = _raw_tree(tmp_path, _classlist())
+    outputs = []
+    for hash_seed in ("0", "1"):
+        environment = dict(os.environ, PYTHONHASHSEED=hash_seed)
+        result = subprocess.run(
+            [sys.executable, str(CHILD), str(raw / "imageclasslist.txt"), str(EXCLUSIONS)],
+            check=True,
+            capture_output=True,
+            env=environment,
+        )
+        outputs.append(result.stdout)
+    assert outputs[0] == outputs[1], (
+        "the ExDark membership came out different in two fresh processes, so the split a "
+        "run trains and measures on depends on something outside its arguments"
+    )
+    produced = json.loads(outputs[0])
+    kept, dropped = split_membership(
+        raw / "imageclasslist.txt", {1: "train", 2: "val", 3: "test"}, Path("/"), str(EXCLUSIONS)
+    )
+    assert produced["members"] == [f"{name}\t{kept[name]}" for name in sorted(kept)]
+    assert produced["sizes"] == count_splits(kept)
+    assert produced["dropped"] == sorted(exclusion.image for exclusion in dropped)
