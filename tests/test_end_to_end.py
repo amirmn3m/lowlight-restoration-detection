@@ -25,6 +25,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from PIL import Image
@@ -34,6 +35,7 @@ from src.constants import COCO80_NAMES, EXDARK_TO_COCO_ID
 from src.evaluate import build_ground_truth
 from src.logging_utils import get_logger
 from src.models.unet import RestorerOutput
+from src.preprocess import describe as describe_preprocess
 from src.stage3 import RestorationCheckpoint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -152,9 +154,56 @@ def _overrides(tmp_path: Path) -> list[str]:
     ]
 
 
+def _write_stage1_row(cfg: Config) -> None:
+    """Plant a Stage 1 ``results.csv`` the way a finished baseline run leaves one.
+
+    Only the columns the reproduction gates on, and deliberately wrong values: the point of
+    the planted row is to make ``main`` enter the comparison, not to agree with it.
+    """
+    directory = Path(cfg.outputs.runs_root) / "20260101-000000_baseline"
+    directory.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for spec in cfg.baseline.models[:1]:
+        for preprocess in cfg.evaluation.preprocessing:
+            for level, name in (("class", "people"), ("overall", "")):
+                rows.append(
+                    {
+                        "model": spec.name,
+                        "preprocessing": describe_preprocess(preprocess),
+                        "level": level,
+                        "class": name,
+                        "ap50": 0.123456,
+                        "ap50_low": 0.1,
+                        "ap50_high": 0.14,
+                        "ap50_95": 0.012345,
+                        "ap50_95_low": 0.01,
+                        "ap50_95_high": 0.02,
+                        "class_ap50": 0.123456,
+                        "class_ap50_95": 0.012345,
+                    }
+                )
+    pd.DataFrame(rows).to_csv(directory / "results.csv", index=False)
+
+
 @pytest.fixture
 def stage3_run(tmp_path: Path, monkeypatch) -> Path:
     """Run ``scripts/run_stage3.py`` end to end and return the run directory it wrote."""
+    return _run_stage3(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def stage3_run_against_stage1(tmp_path: Path, monkeypatch) -> Path:
+    """The same run, with a Stage 1 row planted for every baseline arm to compare against."""
+    return _run_stage3(tmp_path, monkeypatch, stage1_row=True)
+
+
+def _run_stage3(tmp_path: Path, monkeypatch, *, stage1_row: bool = False) -> Path:
+    """Drive ``main`` once, optionally with a Stage 1 row already on disk.
+
+    ``stage1_row`` is what reaches the baseline-reproduction comparison. Without a planted
+    row ``_stored_baseline_frame`` answers None, the branch that reads the recomputed frame
+    is never entered, and a name used there before it was assigned passes the whole suite.
+    """
     import src.quality
 
     run_stage3 = _script("run_stage3")
@@ -194,11 +243,34 @@ def stage3_run(tmp_path: Path, monkeypatch) -> Path:
     argv = ["--config", str(STAGE3_CONFIG)]
     for override in _overrides(tmp_path):
         argv += ["--override", override]
+    if stage1_row:
+        _write_stage1_row(cfg)
+        # The planted row cannot agree with this run, and disagreement is the point: the run
+        # has to report it and carry on rather than stop at the first mismatched arm.
+        argv.append("--allow-baseline-mismatch")
     assert run_stage3.main(argv) == 0
 
     written = sorted((tmp_path / "outputs" / "runs").glob("*_stage3"))
     assert len(written) == 1, written
     return written[0]
+
+
+def test_every_baseline_arm_compares_against_the_stage1_row_it_finds(
+    stage3_run_against_stage1: Path,
+) -> None:
+    """With a Stage 1 row on disk, every baseline arm runs the comparison and reports it.
+
+    The comparison reads the frame this run recomputed. That read used to happen before the
+    name was assigned, so the first arm raised NameError once the per-image pass had already
+    been paid for, and each later arm silently compared the previous arm's frame.
+    """
+    table = json.loads((stage3_run_against_stage1 / "baseline_reproduction.json").read_text(encoding="utf-8"))
+    assert table, "no baseline arm was recorded"
+    for key, entry in table.items():
+        comparison = entry.get("comparison")
+        assert isinstance(comparison, dict), f"{key} recorded no comparison"
+        assert "no Stage 1 run" not in (comparison.get("note") or ""), key
+        assert "matched" in comparison and "within_tolerance" in comparison, key
 
 
 def test_a_stage3_run_writes_the_files_the_next_stage_reads(stage3_run: Path) -> None:
