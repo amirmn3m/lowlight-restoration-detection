@@ -173,8 +173,10 @@ def dimension_histogram(directory: Path, limit: int | None = None) -> dict[tuple
 
     The working size is chosen from this distribution rather than from a round number, so
     the evidence has to be in the run output. The header is read, not the pixels: the size is
-    in the file's first bytes, and reading 2,563 full frames to count them would cost more
-    than the rest of the preflight put together.
+    in the file's first bytes, and decoding the whole download to measure it would cost more
+    than the rest of the preflight put together. The walk covers every image under the root,
+    all 7,363 of them, not one split: the size rule is about the frames a run restores, and
+    the tail of that distribution is in the split, not only in the test set.
 
     Args:
         directory: Root to walk.
