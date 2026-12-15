@@ -117,6 +117,80 @@ def test_baseline_smoke_run_over_twelve_images(smoke_config: Config, tmp_path: P
     assert stored["settings"]["conf"] == smoke_config.baseline.conf
     assert stored["environment"]["gpu"]["available"] in (True, False)
 
+    # summary.md's per-class table, against the numbers this run measured. It is the report a
+    # draft is pasted from, and nothing until now read it end to end.
+    from src.evaluate import ClassResult, VariantResult, _interval_cell, _markdown_summary
+
+    summary = (run_dir / "summary.md").read_text(encoding="utf-8")
+    assert "## Per class" in summary
+    for row in model["per_class"]:
+        assert f"| {row['class']} |" in summary
+        assert _interval_cell(row["ap50"], row["ap50_low"], row["ap50_high"]) in summary
+
+    def rebuilt(rows: list[dict], unannotated: str | None = None) -> VariantResult:
+        """This run's own numbers as the objects the report is rendered from."""
+
+        def kept(row: dict, key: str) -> float:
+            return float("nan") if row["class"] == unannotated else row[key]
+
+        return VariantResult(
+            model=model["model"],
+            role=model["role"],
+            weights=model["weights"],
+            preprocessing=model["preprocessing"],
+            parameters=model["parameters"],
+            gflops=model["gflops"],
+            images=model["images"],
+            instances=model["instances"],
+            map50=model["map50"],
+            map50_95=model["map50_95"],
+            map50_low=model["map50_ci"][0],
+            map50_high=model["map50_ci"][1],
+            map50_95_low=model["map50_95_ci"][0],
+            map50_95_high=model["map50_95_ci"][1],
+            classes=[
+                ClassResult(
+                    exdark_class=row["class"],
+                    coco_class=row["coco_class"],
+                    coco_id=row["coco_id"],
+                    instances=0 if row["class"] == unannotated else row["instances"],
+                    ap50=kept(row, "ap50"),
+                    ap50_95=kept(row, "ap50_95"),
+                    ap50_low=kept(row, "ap50_low"),
+                    ap50_high=kept(row, "ap50_high"),
+                    ap50_95_low=kept(row, "ap50_95_low"),
+                    ap50_95_high=kept(row, "ap50_95_high"),
+                    precision=row["precision"],
+                    precision_low=row["precision_low"],
+                    precision_high=row["precision_high"],
+                    recall=row["recall"],
+                    recall_low=row["recall_low"],
+                    recall_high=row["recall_high"],
+                )
+                for row in rows
+            ],
+            strata=model["strata"],
+            speed=model["speed"],
+        )
+
+    # The smoke tree annotates all twelve classes, so the "no ground truth" cell is exercised
+    # here on this run's own results with one class's ground truth taken away. Printed as
+    # 0.000 it read as a class the detector scored zero on, which is a claim the data does
+    # not support.
+    unannotated = model["per_class"][0]["class"]
+    text = _markdown_summary(
+        [rebuilt(model["per_class"], unannotated)],
+        smoke_config,
+        {**payload["dataset"]["instances_per_class"], unannotated: 0},
+        {"iterations": 10, "confidence": 0.95, "seed": 1, "unit": "image"},
+    )
+    row_text = next(line for line in text.splitlines() if line.startswith(f"| {unannotated} |"))
+    # All four measured columns, not only the two AP columns. The evaluator returns 0.0 for
+    # the precision and recall of a class with no ground truth, so those cells have to be
+    # decided by the ground-truth count and not by the number.
+    assert row_text.count("n/a (no ground truth)") == 4, row_text
+    assert "nan" not in row_text and "0.000" not in row_text, row_text
+
 
 def test_a_class_the_detector_returned_nothing_for_says_so(smoke_config: Config) -> None:
     """Ground truth but no detections: precision has nothing to divide, recall is a real zero.
