@@ -78,7 +78,7 @@ from src.metrics import COCO_IOU_THRESHOLDS, ImageRecord
 from src.paths import record_path, resolve_recorded_path
 from src.preprocess import describe as describe_preprocess
 from src.models import build_restorer, count_parameters
-from src.external import detector_weights_digest, state_dict_sha256
+from src.external import ExternalRestorer, detector_weights_digest, state_dict_sha256
 from src.runtime import resolve_device
 
 __all__ = [
@@ -450,7 +450,15 @@ class RestorerTransform:
         """One forward pass over a BGR region; returns RGB ``float32`` in ``[0, 1]``."""
         height, width = bgr.shape[:2]
         rgb = np.ascontiguousarray(bgr[:, :, ::-1])
-        padded = _pad_to_multiple(rgb, SIZE_MULTIPLE)
+        # The in-house backbones downsample by 8, so their frame has to divide by it. The two
+        # published arms do not: Zero-DCE is seven 3x3 convolutions with no stride and needs
+        # nothing, and Retinexformer pads itself by the factor-4 reflection its own repository
+        # uses. Padding them here gave them up to 7 px of reflected content their authors never
+        # fed them - measured at 0.109 of the range at the edge of a 37x53 frame on Zero-DCE -
+        # and the validation could not see it because its fixture is 96x64.
+        padded = rgb if isinstance(self.model, ExternalRestorer) else _pad_to_multiple(
+            rgb, SIZE_MULTIPLE
+        )
         tensor = (
             torch.from_numpy(padded)
             .permute(2, 0, 1)
@@ -955,6 +963,13 @@ def ground_truth_sha256(gt: "GroundTruthIndex") -> str:
     return digest.hexdigest()
 
 
+#: Which pixel path a chunk was produced by. Bumped whenever the frame a restorer is handed
+#: changes shape or content without the model, the weights or the settings changing: the
+#: external arms stopped being padded to a multiple of 8, which changes their restored pixels,
+#: and without this every chunk cached before that change would still be served as this row's.
+FRAME_PATH_VERSION = 2
+
+
 def cache_fingerprint(
     cfg: Config,
     spec: Any,
@@ -978,6 +993,7 @@ def cache_fingerprint(
     if not gt_sha256:
         raise ValueError("a cache fingerprint needs the hash of the labels it was scored against")
     return {
+        "frame_path": FRAME_PATH_VERSION,
         "weights_sha256": checkpoint.weights_sha256,
         "ground_truth_sha256": gt_sha256,
         # The pixels, not only the labels. A re-converted tree whose labels are unchanged

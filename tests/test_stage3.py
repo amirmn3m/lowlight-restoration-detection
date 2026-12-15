@@ -964,6 +964,27 @@ def test_the_restore_path_hands_the_model_rgb_and_returns_bgr() -> None:
     assert float(tensor[0, 2].mean()) == pytest.approx(10 / 255.0, abs=1e-6), "channel 2 is not B"
 
 
+def test_the_cache_fingerprint_names_the_pixel_path_it_was_measured_on(
+    stage3_config: Config,
+) -> None:
+    """A change to the frame a restorer is handed must not be served from an older cache.
+
+    The published arms stopped being padded to a multiple of eight, which changes their
+    restored pixels without changing the model, the weights or a single detection setting.
+    Without a version in the fingerprint, a resumed row would keep the chunks computed the
+    old way and report them as this row's.
+    """
+    from src.stage3 import FRAME_PATH_VERSION
+
+    spec = stage3_config.baseline.models[0]
+    fingerprint = cache_fingerprint(stage3_config, spec, _info(), 2, gt_sha256="g")
+
+    assert fingerprint["frame_path"] == FRAME_PATH_VERSION
+    # And it is part of what a cache marker is compared against, so an old marker differs.
+    older = {key: value for key, value in fingerprint.items() if key != "frame_path"}
+    assert older != fingerprint
+
+
 # ---------------------------------------------------------------------------
 # the quality axis: the observer, its file, and the cache
 # ---------------------------------------------------------------------------
