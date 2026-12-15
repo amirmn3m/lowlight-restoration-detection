@@ -18,7 +18,7 @@ from typing import Any, Iterable, Sequence
 import yaml
 
 from src.config import Config
-from src.imaging import ImageDecodeError, image_size, open_image
+from src.imaging import ImageDecodeError, image_size, image_size_or_none, open_image
 from src.paths import resolve_recorded_path
 from src.constants import (
     IMAGE_EXTENSIONS,
@@ -103,19 +103,6 @@ def _image_files(directory: Path) -> list[Path]:
         and path.name not in IGNORED_FILENAMES
         and path.suffix.lower() in IMAGE_EXTENSIONS
     ]
-
-
-def _image_size(path: Path) -> tuple[int, int] | None:
-    """Width and height from the image file itself, or None when it cannot be read.
-
-    The authors' annotation files carry boxes but no image size, so any check that
-    needs the dimensions has to take them from the pixels. Reading the header only,
-    never the pixels, keeps this cheap enough to run over the whole dataset.
-    """
-    try:
-        return image_size(path)
-    except ImageDecodeError:
-        return None
 
 
 def verify_lol(cfg: Config, logger: logging.Logger) -> list[Check]:
@@ -319,7 +306,7 @@ def verify_exdark(cfg: Config, logger: logging.Logger, check_official_totals: bo
         width, height = float(record.width), float(record.height)
         if not record.size_known:
             path = by_name.get(file_name.lower())
-            size = _image_size(path) if path is not None else None
+            size = image_size_or_none(path) if path is not None else None
             if size is None:
                 unchecked += len(boxes)
                 continue
