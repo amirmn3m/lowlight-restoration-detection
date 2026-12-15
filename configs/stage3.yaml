@@ -21,8 +21,10 @@ stage3:
 
   # Images per cached chunk. One chunk is the unit of resume: the per-image
   # detections of a finished chunk are written to disk and never recomputed, so a
-  # Colab session that dies loses at most the chunk it was in. 512 puts six chunks
-  # over the 2,563 test images.
+  # Colab session that dies loses at most the chunk it was in. 512 puts five chunks
+  # over the 2,557 test images of the current split (four full chunks and a fifth of
+  # 509), so a session that dies loses at most 512 frames' work. It was six chunks
+  # over the 2,563-frame official split, before the ten duplicate frames left it.
   chunk_images: 512
 
   # Reuse those chunks on the next attempt.
