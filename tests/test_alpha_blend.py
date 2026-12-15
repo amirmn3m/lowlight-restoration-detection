@@ -59,7 +59,6 @@ def _frame(value: int = 40, size: int = 16) -> np.ndarray:
 
 def test_alpha_one_is_the_plain_row_bit_for_bit() -> None:
     """The top of the sweep is the headline row, not a second row that resembles it."""
-    transform = RestorerTransform(_Offset(), "cpu", amp=False)
     image = _frame(40)
     plain = RestorerTransform(_Offset(), "cpu", amp=False)(image)
     blended = BlendTransform(RestorerTransform(_Offset(), "cpu", amp=False), 1.0)(image)
