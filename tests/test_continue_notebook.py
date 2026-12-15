@@ -286,3 +286,51 @@ def test_the_unpack_cell_invalidates_and_the_install_cell_proves_the_loaded_code
     for module in ("src.preflight", "src.stage3", "src.external", "src.data.download"):
         assert module in install, f"the proof does not cover {module}"
     assert cells.index(unpack) < cells.index(install)
+
+
+def test_the_notebook_deletes_a_row_measured_on_another_membership() -> None:
+    """A restored row from another split must be named and deleted, not carried into a table."""
+    cell = next(s for s in _cells() if "discard_rows_not_covering" in s)
+    assert "discard_rows_not_covering(CACHE_ROOT, EXPECTED_FRAMES)" in cell
+    assert "recomputed in section 9, not reused" in cell
+
+
+def test_the_baseline_cache_copy_mirrors_and_does_not_merge(tmp_path: Path) -> None:
+    """A merged copy keeps the old split's last chunk, and the next session recomputes for ever.
+
+    2,563 frames at 512 per chunk ends at 2,563; 2,557 ends at 2,557, so the old last chunk
+    is a file the split no longer reaches. ``dirs_exist_ok`` left it on the Drive, and every
+    later session restored a row covering 2,560 frames, deleted it and ran the baseline again.
+    """
+    import sys
+
+    sys.path.insert(0, str(ROOT / "notebooks"))
+    from colab_helpers import mirror_cache_tree
+
+    source = tmp_path / "cache"
+    target = tmp_path / "drive" / "cache"
+    row = "yolo26s-none"
+    (source / "stage3-baseline" / row).mkdir(parents=True)
+    (source / "stage3-baseline" / row / "chunk_02048_02557.npz").write_bytes(b"new")
+    (target / "stage3-baseline" / row).mkdir(parents=True)
+    (target / "stage3-baseline" / row / "chunk_02048_02557.npz").write_bytes(b"old copy")
+    (target / "stage3-baseline" / row / "chunk_02560_02563.npz").write_bytes(b"old")
+    (target / "stage3-baseline" / row / "fingerprint.json").write_text("{}", encoding="utf-8")
+
+    said: list[str] = []
+    assert mirror_cache_tree(source, target, said.append) == 1
+    copied = target / "stage3-baseline" / row
+    assert sorted(path.name for path in copied.iterdir()) == [
+        "chunk_02048_02557.npz",
+        "fingerprint.json",
+    ]
+    assert (copied / "chunk_02048_02557.npz").read_bytes() == b"new"
+    assert any("removed 1 chunk file" in line for line in said)
+
+
+def test_the_copy_cell_mirrors_the_cache_instead_of_merging_it() -> None:
+    helper = (ROOT / "notebooks" / "colab_helpers.py").read_text(encoding="utf-8")
+    assert "def mirror_cache_tree(" in helper
+    assert 'mirror_cache_tree(cache_source, target / "cache")' in helper
+    cell = next(s for s in _cells() if "mirror_cache_tree" in s)
+    assert 'mirror_cache_tree(CACHE_ROOT, target / "stage3-baseline")' in cell

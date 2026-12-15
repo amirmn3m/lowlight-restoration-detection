@@ -36,6 +36,7 @@ __all__ = [
     "classify_runs",
     "find_results_folder",
     "mark_results_folder",
+    "mirror_cache_tree",
     "newest_resumable",
     "install_opencv_headless",
     "pip_install",
@@ -764,6 +765,43 @@ def mark_results_folder(folder: Path) -> Path:
     return folder
 
 
+def mirror_cache_tree(source: Path, target: Path, log: Callable[[str], None] = print) -> int:
+    """Copy a cache tree so the copy holds what this session holds, and nothing older.
+
+    A plain ``dirs_exist_ok`` copy merges: every file the session no longer has stays in
+    the target. The chunk files are named by the frame range they cover, and a split that
+    loses frames ends its last chunk at a different frame, so the merged copy keeps a
+    chunk the split no longer reaches. The next session restores that row, finds it covers
+    more frames than the split holds, deletes it and recomputes the baseline again - every
+    session, for ever. Only ``chunk_*.npz`` are removed; anything else in the target is
+    left alone.
+
+    Args:
+        source: The session's cache tree, for example ``outputs/cache``.
+        target: Where the Drive copy lives.
+        log: Callable used for the report line.
+
+    Returns:
+        How many stale chunk files were removed.
+    """
+    source, target = Path(source), Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    removed = 0
+    for row in sorted(path for path in source.rglob("*") if path.is_dir()):
+        destination = target / row.relative_to(source)
+        if not destination.is_dir():
+            continue
+        keep = {child.name for child in row.iterdir()}
+        for stale in sorted(destination.glob("chunk_*.npz")):
+            if stale.name not in keep:
+                stale.unlink()
+                removed += 1
+    shutil.copytree(source, target, dirs_exist_ok=True)
+    if removed:
+        log(f"removed {removed} chunk file(s) from {target} that this session no longer has")
+    return removed
+
+
 def copy_results_to_drive(project: Path | None = None, drive: Path | None = None) -> Path:
     """Copy the session's run outputs to the Drive, and say where they went.
 
@@ -797,7 +835,7 @@ def copy_results_to_drive(project: Path | None = None, drive: Path | None = None
     # the first dry run of this notebook found none of them on the Drive. Copy them too.
     cache_source = project / "outputs" / "cache"
     if cache_source.is_dir():
-        shutil.copytree(cache_source, target / "cache", dirs_exist_ok=True)
+        mirror_cache_tree(cache_source, target / "cache")
     archive_source = project / "outputs" / "archive_source.json"
     if archive_source.is_file():
         shutil.copy2(archive_source, target / "archive_source.json")

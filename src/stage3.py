@@ -88,6 +88,7 @@ __all__ = [
     "collect_baseline_records",
     "collect_records",
     "compare_baseline_rows",
+    "count_cached_frames",
     "per_image_index",
     "discover_restoration_runs",
     "load_restoration",
@@ -2155,6 +2156,34 @@ def per_image_index(entries: Sequence[dict[str, Any]]) -> dict[str, Any]:
         ),
         "rows": list(entries),
     }
+
+
+def count_cached_frames(cache_dir: Path) -> int:
+    """How many frames the chunks in one directory hold, without decoding them.
+
+    A row's records are one file per frame range, so the count is the sum of the chunk
+    lengths. Only ``image_id`` is read, which keeps this cheap enough to run before
+    deciding whether a restored cache covers the split at all: the alternative is to
+    decode every detection to learn a number the file headers already say.
+
+    Args:
+        cache_dir: A row's cache directory, holding ``chunk_*.npz``.
+
+    Returns:
+        The number of per-image records the directory holds.
+
+    Raises:
+        FileNotFoundError: when the directory holds no chunk, which means the row was
+            measured with caching off and has no per-image data.
+    """
+    paths = sorted(Path(cache_dir).glob("chunk_*.npz"))
+    if not paths:
+        raise FileNotFoundError(f"no cached chunks in {cache_dir}")
+    total = 0
+    for path in paths:
+        with np.load(path) as chunk:
+            total += int(chunk["image_id"].shape[0])
+    return total
 
 
 def read_cached_records(cache_dir: Path) -> list[ImageRecord]:
