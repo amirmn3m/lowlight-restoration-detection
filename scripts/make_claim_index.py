@@ -49,6 +49,10 @@ NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?")
 NUMERIC_CELL = re.compile(r"[\s\d.,+\-\[\]()%×x/±~]+")
 
 
+#: A bin label such as ``0.00-0.10``: two numbers joined by a dash, naming a range.
+RANGE_LABEL = re.compile(r"\s*[-+]?\d+(?:\.\d+)?\s*[-–]\s*[-+]?\d+(?:\.\d+)?\s*")
+
+
 def tokens_in(cell: str) -> list[str]:
     """The numbers a report cell states, ignoring numbers that are part of a name.
 
@@ -57,6 +61,9 @@ def tokens_in(cell: str) -> list[str]:
     index filled up with the 26 of every detector name.
     """
     if not NUMERIC_CELL.fullmatch(cell) or not any(character.isdigit() for character in cell):
+        return []
+    if RANGE_LABEL.fullmatch(cell):
+        # A stratum's bin label names the range the row covers; it is not a measurement.
         return []
     return NUMBER.findall(cell)
 
@@ -142,15 +149,15 @@ def source_row_key(columns: list[str], cells: list[str]) -> str:
     Long cells are prose - a verdict, a "no interval" note - and including them made a key a
     paragraph long that named nothing extra, so a cell has to be short to be part of the key.
     """
-    # A seed or an epoch is a number and still names the row, so identity columns keep theirs.
-    identity = ("seed", "epoch", "id")
+    # A seed or an epoch is a number and still names the row, so those two columns keep theirs.
+    identity = {"seed", "seeds", "seed ids", "epoch"}
     parts = [
         f"{column}={cell}"
         for column, cell in zip(columns, cells)
         if cell
         and len(cell) <= 48
         and cell not in {"-", "n/a"}
-        and (not NUMBER.fullmatch(cell) or any(word in column.lower() for word in identity))
+        and (not NUMBER.fullmatch(cell) or column.strip().lower() in identity)
     ]
     return " | ".join(parts)
 
@@ -209,8 +216,14 @@ def narrow(column: str, hits: list[str]) -> list[str]:
     if len(hits) <= 1:
         return hits
     words = [word for word in re.split(r"[^a-z0-9]+", column.lower()) if word]
-    kept = [hit for hit in hits if any(word in hit.lower() for word in words)]
-    return kept or hits
+    scored = [(sum(1 for word in words if word in hit.lower()), hit) for hit in hits]
+    best = max(score for score, _ in scored)
+    if not best:
+        return hits
+    # The field that matches the most words of the header wins: ``secondary: best by
+    # validation`` names its own field four times over, while the primary column shares only
+    # the word "epoch" with it.
+    return [hit for score, hit in scored if score == best]
 
 
 def claim(
@@ -313,11 +326,135 @@ def stats_claims(run_dir: Path) -> list[dict[str, Any]]:
     return claims
 
 
+def strata_candidates(variants: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    """One candidate row per bin, holding every variant's number for that bin.
+
+    A stratum table has one row per bin and one column per preprocessing variant, so the row
+    it came from is not a single artifact row: it is the same bin in several of them. Merging
+    them keeps the row scope - the bin - while leaving each column's number to be matched
+    against its own variant, which the column header names.
+    """
+    by_bin: dict[str, dict[str, Any]] = {}
+    for variant in variants:
+        for row in (variant.get("strata") or {}).get(kind) or []:
+            if not isinstance(row, dict) or "lower" not in row:
+                continue
+            key = f"{float(row['lower']):.2f}-{float(row['upper']):.2f}"
+            entry = by_bin.setdefault(key, {"bin": key, "objects": row.get("objects")})
+            entry[str(variant.get("preprocessing"))] = row.get("map50")
+    return list(by_bin.values())
+
+
+def stage1_claims(run_dir: Path) -> list[dict[str, Any]]:
+    """``summary.md`` of a Stage 1 baseline run against its ``results.json``.
+
+    Three kinds of table in that report, and each names its source row differently: the
+    overall table by model and preprocessing, the per-class tables under a
+    ``<model> on <preprocessing>`` heading by class, and the stratum tables by bin with one
+    column per variant. The section heading is what says which of the three a table is.
+    """
+    results = read_json_or_none(run_dir / "results.json")
+    report = run_dir / "summary.md"
+    if not isinstance(results, dict) or not report.is_file():
+        return []
+    models = [item for item in results.get("models") or [] if isinstance(item, dict)]
+    if not models:
+        return []
+    claims: list[dict[str, Any]] = []
+    for parsed in parse_tables(report.read_text(encoding="utf-8")):
+        section = parsed["section"] or ""
+        candidates: list[dict[str, Any]] = []
+        if section == "Overall":
+            candidates = models
+        elif section.startswith("By image brightness - "):
+            model = section.split(" - ", 1)[1]
+            candidates = strata_candidates(
+                [item for item in models if item.get("model") == model], "brightness"
+            )
+        elif section.startswith("By relative object size - "):
+            model = section.split(" - ", 1)[1]
+            candidates = strata_candidates(
+                [item for item in models if item.get("model") == model], "size"
+            )
+        elif " on " in section:
+            model, _, preprocessing = section.partition(" on ")
+            for item in models:
+                if item.get("model") == model and item.get("preprocessing") == preprocessing:
+                    candidates = [entry for entry in item.get("per_class") or [] if isinstance(entry, dict)]
+                    break
+        if not candidates:
+            continue
+        claims.extend(claims_for_table(report.name, parsed, "results.json", candidates))
+    return claims
+
+
+#: The Stage 2 report's three columns, and the field each of them holds.
+STAGE2_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("primary: last epoch", "primary"),
+    ("secondary: best by validation", "best_by_validation"),
+    ("dark frame, no restoration", "input_baseline"),
+)
+
+#: The report's rows, and the field each of them prints.
+STAGE2_METRICS: tuple[tuple[str, str], ...] = (
+    ("PSNR (dB)", "psnr"),
+    ("SSIM", "ssim"),
+    ("LPIPS", "lpips"),
+)
+
+
+def stage2_claims(run_dir: Path) -> list[dict[str, Any]]:
+    """``summary.md`` of a Stage 2 training run against its ``results.json``.
+
+    The report is one table with a row per metric and a column per set of weights, and the
+    artifact holds the same numbers under three nested blocks, so the row a cell came from is
+    the metric: the candidate is built per metric, with each column's field named by the
+    column header, which is also what lets the matcher pick between three columns that can
+    all print the same number.
+    """
+    results = read_json_or_none(run_dir / "results.json")
+    report = run_dir / "summary.md"
+    if not isinstance(results, dict) or not report.is_file():
+        return []
+    if not any(isinstance(results.get(block), dict) for _, block in STAGE2_COLUMNS):
+        return []
+    candidates: list[dict[str, Any]] = []
+    for label, field in STAGE2_METRICS:
+        row: dict[str, Any] = {"metric": label}
+        for column, block in STAGE2_COLUMNS:
+            block_value = results.get(block)
+            if isinstance(block_value, dict):
+                row[column] = block_value.get(field)
+        candidates.append(row)
+    claims: list[dict[str, Any]] = []
+    for parsed in parse_tables(report.read_text(encoding="utf-8")):
+        claims.extend(claims_for_table(report.name, parsed, "results.json", candidates))
+    return claims
+
+
+def results_claims(run_dir: Path) -> list[dict[str, Any]]:
+    """A ``summary.md`` indexed against the ``results.json`` beside it, whichever stage wrote it.
+
+    Both stages write a ``results.json`` and a ``summary.md`` with those names, so the shape of
+    the artifact decides the reader: a Stage 1 run lists its variants under ``models``, a Stage
+    2 run holds three metric blocks.
+    """
+    results = read_json_or_none(run_dir / "results.json")
+    if not isinstance(results, dict):
+        return []
+    if results.get("models"):
+        return stage1_claims(run_dir)
+    if any(isinstance(results.get(block), dict) for _, block in STAGE2_COLUMNS):
+        return stage2_claims(run_dir)
+    return []
+
+
 #: Which reader knows how to index which report. A run directory is tried with each in turn;
 #: a run holds one of these artifacts, not several.
 READERS: tuple[tuple[str, Callable[[Path], list[dict[str, Any]]]], ...] = (
     ("stage3.json", stage3_claims),
     ("stats.json", stats_claims),
+    ("results.json", results_claims),
 )
 
 
