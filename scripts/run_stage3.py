@@ -63,6 +63,7 @@ from src.stage3 import (  # noqa: E402
     compare_baseline_rows,
     discover_restoration_runs,
     load_arms,
+    load_restoration,
     published_checkpoint,
     blend_label,
     measure_row,
@@ -393,7 +394,16 @@ def main(argv: list[str] | None = None) -> int:
         # Every run that was asked for is loaded or the pass stops here: a run that cannot be
         # loaded used to be skipped with a warning, and the table then carried two families
         # where the grid asks for three with nothing in it saying which one was missing.
-        loaded = load_arms(runs, which, device, logger, trusted=args.trust_checkpoint)
+        loaded = load_arms(
+            runs,
+            which,
+            device,
+            logger,
+            trusted=args.trust_checkpoint,
+            # Passed explicitly so a test can stub the loading of one arm without the arm
+            # policy having to be stubbed too.
+            loader=load_restoration,
+        )
     except UnmeasurableArmsError as exc:
         logger.error("%s", exc)
         finish_run(context, {"error": str(exc)}, ok=False)
