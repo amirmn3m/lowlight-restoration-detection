@@ -835,6 +835,62 @@ def state_dict_sha256(state: Mapping[str, Any]) -> str:
     return digest.hexdigest()
 
 
+def frames_sha256(gt: "GroundTruthIndex", cfg: Config, logger: Any) -> str:
+    """One sha256 over every frame in the split, so a cache cannot outlive the pictures.
+
+    The fingerprints cover the labels, the checkpoint and every detector setting, but not
+    the pixels the detections were made on. A tree re-converted from a re-downloaded or
+    re-encoded source keeps its labels byte for byte, so its ground-truth hash is unchanged
+    and the old chunks would be served for frames that were never scored, with nothing in
+    the run saying so.
+
+    The per-frame hashes are computed once per split and kept beside the outputs, and
+    revalidated by a stat digest of the files (name, size, mtime): a re-conversion changes
+    the mtimes and the manifest is rebuilt, while a run over an unchanged tree pays a stat
+    pass per row instead of a second pass over the images.
+
+    Args:
+        gt: The ground truth being measured; its image paths say which directory to hash.
+        cfg: Effective configuration, for where the manifest is kept.
+        logger: Logger; a manifest that had to be rebuilt says so, with the frame count.
+
+    Returns:
+        A sha256 over the frames in name order, or ``""`` when the split has no frames.
+    """
+    import hashlib
+
+    if not gt.image_paths:
+        return ""
+    images_dir = Path(gt.image_paths[0]).parent
+    files = sorted(path for path in images_dir.iterdir() if path.is_file())
+    if not files:
+        return ""
+    stat_digest = hashlib.sha256(
+        "\n".join(
+            f"{path.name}:{path.stat().st_size}:{path.stat().st_mtime_ns}" for path in files
+        ).encode()
+    ).hexdigest()
+    cache_dir = Path(cfg.outputs.runs_root).parent / "cache" / FRAME_MANIFEST_FOLDER
+    cache_path = cache_dir / f"{hashlib.sha256(str(images_dir).encode()).hexdigest()[:12]}.json"
+    stored = read_json_or_none(cache_path)
+    if isinstance(stored, dict) and stored.get("stat_digest") == stat_digest:
+        return str(stored.get("frames_sha256") or "")
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.name.encode())
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+    frames = digest.hexdigest()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(
+        cache_path, {"stat_digest": stat_digest, "frames_sha256": frames, "count": len(files)}
+    )
+    if logger is not None:
+        logger.info("hashed %d frame(s) in %s for the cache fingerprint", len(files), images_dir)
+    return frames
+
+
 def ground_truth_sha256(gt: "GroundTruthIndex") -> str:
     """A sha256 over the labels the rows are scored against: names, boxes, classes.
 
@@ -862,6 +918,7 @@ def cache_fingerprint(
     gt_sha256: str,
     alpha: float = 1.0,
     quality: str | None = None,
+    frames: str = "",
 ) -> dict[str, Any]:
     """Everything that would make an existing chunk wrong if it changed.
 
@@ -876,6 +933,10 @@ def cache_fingerprint(
     return {
         "weights_sha256": checkpoint.weights_sha256,
         "ground_truth_sha256": gt_sha256,
+        # The pixels, not only the labels. A re-converted tree whose labels are unchanged
+        # keeps its ground-truth hash, so without this the old chunks would be served for
+        # frames that were never scored and the row would look measured.
+        "frames_sha256": str(frames),
         "detector": spec.name,
         "weights": spec.weights,
         "imgsz": int(cfg.baseline.imgsz),
@@ -1237,6 +1298,7 @@ def measure_row(
         gt_sha256=ground_truth_sha256(gt),
         alpha=alpha,
         quality=quality.axis if quality is not None else None,
+        frames=frames_sha256(gt, cfg, logger),
     )
     records, speed, chunks = collect_records(
         detector,
@@ -1909,6 +1971,9 @@ def _cell(value: float | None) -> str:
 #: Folder, under `outputs/cache`, holding the per-image baseline detections.
 BASELINE_CACHE_FOLDER = "stage3-baseline"
 
+#: Where the per-frame hashes of a split are kept, so the cost is one pass over the frames.
+FRAME_MANIFEST_FOLDER = "frame-manifest"
+
 
 def baseline_cache_dir(cfg: Config, model_spec: Any, preprocess: PreprocessSpec) -> Path:
     """Where one baseline variant's per-image detections are cached.
@@ -1928,12 +1993,15 @@ def baseline_fingerprint(
     chunk_images: int,
     *,
     gt_sha256: str,
+    frames: str = "",
 ) -> dict[str, Any]:
     """Everything that would make a cached baseline chunk wrong if it changed."""
     if not gt_sha256:
         raise ValueError("a baseline fingerprint needs the hash of the labels")
     return {
         "ground_truth_sha256": gt_sha256,
+        # The pixels, not only the labels; see :func:`cache_fingerprint`.
+        "frames_sha256": str(frames),
         "detector": model_spec.name,
         "weights": model_spec.weights,
         "imgsz": int(cfg.baseline.imgsz),
@@ -1994,7 +2062,14 @@ def collect_baseline_records(
         cache_dir=baseline_cache_dir(cfg, model_spec, preprocess),
         chunk_images=size,
         resume=resume,
-        fingerprint=baseline_fingerprint(cfg, model_spec, preprocess, size, gt_sha256=ground_truth_sha256(gt)),
+        fingerprint=baseline_fingerprint(
+            cfg,
+            model_spec,
+            preprocess,
+            size,
+            gt_sha256=ground_truth_sha256(gt),
+            frames=frames_sha256(gt, cfg, logger),
+        ),
         label=describe_preprocess(preprocess),
         spec=preprocess,
         # The baseline goes through the same resize as a restored row. A baseline measured at
