@@ -503,7 +503,9 @@ def data_step(args: argparse.Namespace) -> None:
         raise StepFailed(
             "the label conversion",
             code,
-            "The boxes could not be converted to YOLO labels. The log names the image and the box.",
+            "The label conversion failed; the error it printed is the last thing above this "
+            "banner. A bad box is named there with its image, and a folder the run cannot write "
+            "to is named there too, which is what a read-only outputs/ looks like.",
         )
     code = child("make_manifest.py", override_flags(args), args=args, step="manifest")
     if code != 0:
