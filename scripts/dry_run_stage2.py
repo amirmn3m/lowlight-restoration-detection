@@ -47,6 +47,7 @@ if str(ROOT) not in sys.path:
 
 import torch  # noqa: E402
 
+from src.checkpoint import load_payload  # noqa: E402
 from src.config import load_config  # noqa: E402
 from src.data.synthetic import build_synthetic_lol  # noqa: E402
 from src.logging_utils import get_logger  # noqa: E402
@@ -235,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
             failures.append(f"{result['family']}: no training figure")
         if not any("fig_samples" in path.name for path in figures):
             failures.append(f"{result['family']}: no sample figure")
-        checkpoint = torch.load(last, map_location="cpu", weights_only=False)
+        checkpoint = load_payload(last, device="cpu")
         for key in ("model", "optimizer", "history", "rng"):
             if key not in checkpoint:
                 failures.append(f"{result['family']}: checkpoint has no {key!r}")

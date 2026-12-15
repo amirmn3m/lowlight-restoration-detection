@@ -49,6 +49,7 @@ import numpy as np
 import pandas as pd
 import torch
 
+from src.checkpoint import load_payload, verify_digest
 from src.config import Config, PreprocessSpec
 from src.constants import EXDARK_TO_COCO_ID
 from src.crosscheck import score_with_ultralytics
@@ -204,6 +205,7 @@ def load_restoration(
     which: str = "last",
     device: str | None = None,
     logger: Any = None,
+    trusted: bool = False,
 ) -> tuple[torch.nn.Module, RestorationCheckpoint]:
     """Rebuild a trained restorer from a Stage 2 run directory.
 
@@ -218,6 +220,9 @@ def load_restoration(
         which: ``last`` (the primary checkpoint) or ``best``.
         device: Override the run's device, e.g. ``cpu``.
         logger: Logger for the one line that says which weights were used.
+        trusted: Allow ``weights_only=False`` for a checkpoint written before the RNG
+            state was stored in plain form. Off by default: a checkpoint is code, and a
+            run directory can arrive from another machine.
 
     Returns:
         The model in evaluation mode and the facts about the checkpoint.
@@ -238,7 +243,8 @@ def load_restoration(
     run_config = read_run_config(run_dir)
     restoration = run_config.stage2.restoration
     resolved = resolve_device(device or run_config.device, logger)
-    checkpoint = torch.load(checkpoint_path, map_location=resolved, weights_only=False)
+    checkpoint = load_payload(checkpoint_path, device=resolved, trusted=trusted)
+    verify_digest(run_dir, checkpoint_path.name, checkpoint_path, logger)
     family = str(checkpoint.get("family"))
     if family not in restoration.families:
         raise ValueError(

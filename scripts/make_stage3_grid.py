@@ -68,6 +68,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--scenes", type=int, default=None, help="number of scenes to draw")
     parser.add_argument("--device", default=None, help="cuda, cuda:0 or cpu")
     parser.add_argument(
+        "--trust-checkpoint",
+        action="store_true",
+        help=(
+            "read a Stage 2 checkpoint with weights_only=False. Only for this project's own "
+            "checkpoints written before the RNG state was stored in plain form (before "
+            "2026-12-15): a checkpoint is a pickle, so this runs whatever the file contains"
+        ),
+    )
+    parser.add_argument(
         "--confidence",
         type=float,
         default=None,
@@ -144,7 +153,9 @@ def main(argv: list[str] | None = None) -> int:
     by_seed: dict[tuple[str, int], tuple[object, object]] = {}
     for run_dir in runs:
         try:
-            model, info = load_restoration(run_dir, which, device, logger)
+            model, info = load_restoration(
+                run_dir, which, device, logger, trusted=args.trust_checkpoint
+            )
         except (FileNotFoundError, ValueError) as exc:
             logger.warning("skipping %s: %s", run_dir, exc)
             continue

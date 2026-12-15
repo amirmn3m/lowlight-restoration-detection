@@ -32,6 +32,7 @@ the two are not scoring the same task.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +55,7 @@ from src.constants import (  # noqa: E402
     EXDARK_TO_COCO_ID,
     check_coco_names,
 )
+from src.external import verified_detector_weights  # noqa: E402
 from src.crosscheck import (  # noqa: E402
     multi_label_nms,
     per_class_difference,
@@ -427,7 +429,16 @@ def _model_size(model: Any, imgsz: int) -> tuple[int | None, float | None]:
 
 
 def _load_model(weights: str) -> Any:
-    """Load a detector, with a clear error when Ultralytics is unavailable."""
+    """Load a detector, with a clear error when Ultralytics is unavailable.
+
+    Two things happen before the file is handed to Ultralytics, both about the same fact: a
+    ``.pt`` file is a pickle, and a bare name is not a source. ``ULTRALYTICS_SAFE_LOAD`` makes
+    its loader read the checkpoint as data, and it is read when the package is imported, so it
+    is set first. A pinned name is then resolved to a file whose size and sha256 are the
+    published ones (src.external.DETECTOR_WEIGHTS), because Ultralytics prefers a file of that
+    name in the working directory over its own download.
+    """
+    os.environ.setdefault("ULTRALYTICS_SAFE_LOAD", "1")
     try:
         from ultralytics import YOLO
     except ImportError as exc:  # pragma: no cover - dependency is pinned
@@ -435,7 +446,8 @@ def _load_model(weights: str) -> Any:
             "ultralytics is not installed. Activate the project virtual environment "
             "and run 'pip install -r requirements.txt'."
         ) from exc
-    return YOLO(weights)
+    verified = verified_detector_weights(weights)
+    return YOLO(str(verified) if verified is not None else weights)
 
 
 def _predict_records(
