@@ -812,6 +812,11 @@ class _Trainer:
             # recipe, or another seed, is not a resume of this run: the optimiser
             # state, the schedule and the augmentation would all disagree with it.
             "recipe_fingerprint": recipe_fingerprint(self.cfg),
+            # Which 440/45 split these weights were trained on. The recipe records the
+            # split file's path and its seed, not the pairs it lists: regenerating the
+            # file, or adding a pair to our485, leaves both unchanged and changes which
+            # frames the run saw and which frames chose its best epoch.
+            "split_fingerprint": self.split.fingerprint(),
             "restoration_config": _plain(self.restoration),
             "metrics": metrics or {},
             # Plain data, not the NumPy tuple: the checkpoint is read back with
@@ -854,6 +859,16 @@ class _Trainer:
             raise ValueError(
                 f"{path} is seed {int(recorded_seed)}, not seed {self.seed}: resuming it would "
                 "report a run of a seed it was not trained with"
+            )
+        recorded_split = payload.get("split_fingerprint")
+        if recorded_split is not None and str(recorded_split) != self.split.fingerprint():
+            raise ValueError(
+                f"{path} was trained on the split {str(recorded_split)[:12]}, and the pairs "
+                f"on disk now split into {self.split.fingerprint()[:12]}. The recipe names "
+                "the split file, not the pairs inside it, so a regenerated file or an added "
+                "pair reaches a resume as the same recipe: continuing would train and "
+                "select on frames this checkpoint never saw. Restore the split it used, or "
+                "train this split fresh instead of resuming"
             )
         recorded_recipe = payload.get("recipe_fingerprint")
         if recorded_recipe != recipe_fingerprint(self.cfg):
