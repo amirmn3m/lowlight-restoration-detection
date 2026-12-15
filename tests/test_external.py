@@ -57,6 +57,10 @@ from src.vendor.zero_dce_model import enhance_net_nopool
 
 ROOT = Path(__file__).resolve().parents[1]
 FRAME_PATH = ROOT / "tests" / "fixtures" / "external_frame.png"
+#: A frame whose sides are not multiples of eight. The even-sized one divides by eight, so it
+#: never reaches the wrapper's padding path - which is how both published arms came to be fed
+#: a padded frame their own recipes do not use, with every check still green.
+FRAME_PATH_ODD = ROOT / "tests" / "fixtures" / "external_frame_odd.png"
 VENDOR_DIR = ROOT / "src" / "vendor"
 
 #: The vendored files are the upstream files, byte for byte. If someone edits one
@@ -79,21 +83,24 @@ TEST_ARCH = {"n_feat": 8, "stage": 1, "num_blocks": (1, 1, 1)}
 # ---------------------------------------------------------------------------
 
 
-def fixed_frame_rgb() -> np.ndarray:
+def fixed_frame_rgb(path: Path = FRAME_PATH) -> np.ndarray:
     """The fixed frame, as the RGB ``uint8`` array a baseline reads."""
-    array = np.asarray(Image.open(FRAME_PATH).convert("RGB"))
-    assert array.shape == (64, 96, 3) and array.dtype == np.uint8
+    array = np.asarray(Image.open(path).convert("RGB"))
+    if path == FRAME_PATH:
+        assert array.shape == (64, 96, 3) and array.dtype == np.uint8
+    else:
+        assert array.shape == (37, 53, 3) and array.dtype == np.uint8
     return array
 
 
-def fixed_frame_bgr() -> np.ndarray:
+def fixed_frame_bgr(path: Path = FRAME_PATH) -> np.ndarray:
     """The same frame the way the detector path hands it to a restorer."""
-    return np.ascontiguousarray(fixed_frame_rgb()[:, :, ::-1])
+    return np.ascontiguousarray(fixed_frame_rgb(path)[:, :, ::-1])
 
 
-def fixed_frame_tensor() -> torch.Tensor:
+def fixed_frame_tensor(path: Path = FRAME_PATH) -> torch.Tensor:
     """The fixed frame as a ``[1, 3, H, W]`` RGB batch in ``[0, 1]``."""
-    array = fixed_frame_rgb().astype(np.float32) / 255.0
+    array = fixed_frame_rgb(path).astype(np.float32) / 255.0
     return torch.from_numpy(array).permute(2, 0, 1).unsqueeze(0).contiguous()
 
 
@@ -207,8 +214,9 @@ def test_zero_dce_returns_the_eight_step_image_not_the_four_step_one(
 
 
 @pytest.mark.parametrize("name", ADAPTER_FIXTURES)
+@pytest.mark.parametrize("frame_path", [FRAME_PATH, FRAME_PATH_ODD], ids=["even", "odd"])
 def test_the_transform_and_the_adapter_agree_about_channel_order(
-    name: str, request: pytest.FixtureRequest
+    name: str, frame_path: Path, request: pytest.FixtureRequest
 ) -> None:
     """A BGR/RGB swap changes every detection number and raises nothing.
 
@@ -222,17 +230,56 @@ def test_the_transform_and_the_adapter_agree_about_channel_order(
         "retinexformer": request.getfixturevalue("retinexformer_weights"),
     }[name]
     reference = (
-        zero_dce_reference(fixed_frame_tensor(), weights)
+        zero_dce_reference(fixed_frame_tensor(frame_path), weights)
         if name == "zero_dce"
-        else retinexformer_reference(fixed_frame_tensor(), weights)
+        else retinexformer_reference(fixed_frame_tensor(frame_path), weights)
     )
-    restored = RestorerTransform(adapter, "cpu", amp=False)(fixed_frame_bgr())
-    assert restored.shape == fixed_frame_bgr().shape and restored.dtype == np.uint8
+    restored = RestorerTransform(adapter, "cpu", amp=False)(fixed_frame_bgr(frame_path))
+    assert restored.shape == fixed_frame_bgr(frame_path).shape and restored.dtype == np.uint8
     expected = np.rint(reference[0].permute(1, 2, 0).numpy() * 255.0).astype(np.int16)
     expected_bgr = expected[:, :, ::-1]
     # One level, because the two sides round independently: the adapter rounds once
     # in RestorerTransform, the reference is rounded here.
     assert int(np.abs(restored.astype(np.int16) - expected_bgr).max()) <= 1
+
+
+def test_a_published_arm_is_not_padded_to_the_in_house_multiple(
+    zero_dce: ZeroDCEAdapter,
+) -> None:
+    """The wrapper pads an in-house backbone's frame to a multiple of eight, and only that.
+
+    Padding a published arm gives it up to seven pixels of reflected content its authors never
+    fed it - 0.109 of the range at the edge of a 37x53 frame - so the arm is no longer the
+    published method. The in-house path keeps the padding because its backbones downsample by
+    eight; this checks both sides of that line on the same frame.
+    """
+    from src.external import ExternalRestorer
+    from src.models.unet import RestorerOutput
+
+    seen: dict[str, tuple[int, int]] = {}
+
+    class Recorder(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> RestorerOutput:
+            seen["in_house"] = (int(x.shape[-2]), int(x.shape[-1]))
+            return RestorerOutput(restored=x)
+
+    frame = fixed_frame_bgr(FRAME_PATH_ODD)
+    RestorerTransform(Recorder(), "cpu", amp=False)(frame)
+    assert seen["in_house"] == (40, 56), "an in-house backbone's frame is padded to a multiple of 8"
+
+    class RecordingAdapter(ExternalRestorer):
+        FAMILY = "zero_dce"
+        WEIGHTS = zero_dce.WEIGHTS
+
+        def _build(self, **options):
+            return zero_dce.net
+
+        def forward(self, x):
+            seen["external"] = (int(x.shape[-2]), int(x.shape[-1]))
+            return zero_dce(x)
+
+    RestorerTransform(RecordingAdapter(zero_dce.weights_path), "cpu", amp=False)(frame)
+    assert seen["external"] == (37, 53), "a published arm gets the frame its recipe expects"
 
 
 # ---------------------------------------------------------------------------

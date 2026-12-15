@@ -687,6 +687,77 @@ def _row(model: str, family: str, seed: int, map50: float, epoch: int = 100) -> 
     }
 
 
+def test_the_table_refuses_a_baseline_measured_at_another_frame_size() -> None:
+    """A restored row at 640 beside a baseline at native size is not one experiment.
+
+    The headline table used to take its baseline lines from the Stage 1 run, which measures
+    at native frame size, and print them above restored rows measured at
+    ``stage3.working_size`` under a note claiming the two had the same width and height.
+    Stage 4 already refused to compute that pairing (``require_same_geometry``); the table
+    now refuses to be built from it, naming both rows.
+    """
+    rows = [{**_row("yolo26s", "ae", 0, 0.30), "working_size": 640}]
+    baseline = [
+        {
+            "model": "yolo26s",
+            "preprocessing": "none",
+            "level": "overall",
+            "class": "ALL",
+            "map50": 0.12,
+            "map50_low": 0.10,
+            "map50_high": 0.14,
+            "map50_95": 0.06,
+            "map50_95_low": 0.05,
+            "map50_95_high": 0.07,
+            "images": 2563,
+        }
+    ]
+
+    with pytest.raises(ValueError, match="different working sizes"):
+        aggregate_table(rows, baseline)
+
+    # And the same two at one size are a table.
+    baseline[0]["working_size"] = 640
+    table = aggregate_table(rows, baseline)
+    assert table["baseline"] and table["families"]
+
+
+def test_the_table_says_when_it_has_no_comparison_baseline() -> None:
+    """Falling back to the Stage 1 rows silently is the same defect the guard prevents."""
+    table = aggregate_table([{**_row("yolo26s", "ae", 0, 0.30), "working_size": 640}], [])
+    text = table_markdown(table)
+
+    assert "no comparison baseline" in text
+    assert "native frame size" in text
+
+
+def test_the_table_describes_the_geometry_it_actually_has() -> None:
+    """With a working size the note must say downscaled, not native: it said native."""
+    rows = [{**_row("yolo26s", "ae", 0, 0.30), "working_size": 640}]
+    baseline = [
+        {
+            "model": "yolo26s",
+            "preprocessing": "none",
+            "level": "overall",
+            "class": "ALL",
+            "map50": 0.12,
+            "map50_low": 0.10,
+            "map50_high": 0.14,
+            "map50_95": 0.06,
+            "map50_95_low": 0.05,
+            "map50_95_high": 0.07,
+            "images": 2563,
+            "working_size": 640,
+        }
+    ]
+
+    text = table_markdown(aggregate_table(rows, baseline))
+
+    assert "downscaled so its long side is at most **640 px**" in text
+    assert "has the native width and height of the raw frame in the baseline row" not in text
+    assert "this run's own re-measurement at that size" in text
+
+
 def test_the_table_averages_over_seeds_and_counts_each_seed_once() -> None:
     rows = [
         _row("yolo26s", "ae", 0, 0.30),
@@ -891,6 +962,27 @@ def test_the_restore_path_hands_the_model_rgb_and_returns_bgr() -> None:
     assert float(tensor.min()) >= 0.0 and float(tensor.max()) <= 1.0
     assert float(tensor[0, 0].mean()) == pytest.approx(250 / 255.0, abs=1e-6), "channel 0 is not R"
     assert float(tensor[0, 2].mean()) == pytest.approx(10 / 255.0, abs=1e-6), "channel 2 is not B"
+
+
+def test_the_cache_fingerprint_names_the_pixel_path_it_was_measured_on(
+    stage3_config: Config,
+) -> None:
+    """A change to the frame a restorer is handed must not be served from an older cache.
+
+    The published arms stopped being padded to a multiple of eight, which changes their
+    restored pixels without changing the model, the weights or a single detection setting.
+    Without a version in the fingerprint, a resumed row would keep the chunks computed the
+    old way and report them as this row's.
+    """
+    from src.stage3 import FRAME_PATH_VERSION
+
+    spec = stage3_config.baseline.models[0]
+    fingerprint = cache_fingerprint(stage3_config, spec, _info(), 2, gt_sha256="g")
+
+    assert fingerprint["frame_path"] == FRAME_PATH_VERSION
+    # And it is part of what a cache marker is compared against, so an old marker differs.
+    older = {key: value for key, value in fingerprint.items() if key != "frame_path"}
+    assert older != fingerprint
 
 
 # ---------------------------------------------------------------------------
@@ -2105,3 +2197,501 @@ def test_load_restoration_refuses_a_checkpoint_name_it_does_not_have(trained_ae_
     empty.mkdir()
     with pytest.raises(FileNotFoundError, match=r"last\.pt does not exist"):
         stage3.load_restoration(empty, "last", device="cpu")
+
+
+def test_every_row_records_the_digest_of_the_detector_it_measured_with(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """A row is a measurement, and the instrument is half of it.
+
+    The row carried the detector's file name and nothing about the bytes behind it, so a
+    re-released asset under the same name would have changed the instrument with the row
+    still looking identical. A published checkpoint is identified by the digest the loader
+    already verifies before loading it; a checkpoint this project did not pin is identified
+    by hashing the tensors that were loaded.
+    """
+    from src.external import DETECTOR_WEIGHTS
+
+    import src.stage3 as stage3
+
+    _stub_brisque(monkeypatch)
+    _, row = stage3.measure_row(
+        cfg=stage3_config,
+        gt=ground_truth,
+        detector=_PerImageDetector(ground_truth),
+        detector_spec=stage3_config.baseline.models[0],
+        restoration=_info(),
+        model=_HalvingRestorer(),
+        device="cpu",
+        logger=get_logger("test-stage3"),
+        row_dir=tmp_path / "row",
+        amp=False,
+        cross_check=False,
+        cache_dir=tmp_path / "cache",
+        chunk_images=2,
+    )
+
+    weights = stage3_config.baseline.models[0].weights
+    pinned = DETECTOR_WEIGHTS.get(Path(weights).name)
+    assert pinned is not None, f"{weights} is expected to be a pinned checkpoint"
+    assert row["detector_weights"] == weights
+    assert row["detector_weights_sha256"] == pinned.sha256
+    assert row["detector_weights_digest_source"].startswith("published file")
+
+
+def test_a_stage1_row_records_the_detectors_digest(
+    monkeypatch: pytest.MonkeyPatch, stage3_config: Config, ground_truth, tmp_path: Path
+) -> None:
+    """Stage 1's rows are the baseline every restored delta is measured against.
+
+    The digest reached Stage 3's rows first and Stage 1's were left naming the detector and
+    nothing else, so the rows a restored number is subtracted from could not say which bytes
+    produced them. Both stages now record it from the model they loaded, and results.json
+    carries it for every variant.
+    """
+    import torch
+
+    import src.evaluate as evaluate
+    from src.config import ModelSpec, PreprocessSpec
+    from src.stage3 import state_dict_sha256
+
+    class Model:
+        def state_dict(self):
+            return {"weight": torch.arange(4, dtype=torch.float32)}
+
+    model = Model()
+    stub = VariantResult(
+        model="my-own",
+        role="primary",
+        weights="my-own.pt",
+        preprocessing="none",
+        parameters=4,
+        gflops=None,
+        images=0,
+        instances=0,
+        map50=0.0,
+        map50_95=0.0,
+    )
+    monkeypatch.setattr(evaluate, "_predict_records", lambda *a, **k: ([], {}))
+    monkeypatch.setattr(evaluate, "score_records", lambda *a, **k: stub)
+
+    result, _ = evaluate._score_variant(
+        ModelSpec(name="my-own", weights="my-own.pt", role="primary"),
+        PreprocessSpec(name="none"),
+        model,
+        stage3_config,
+        ground_truth,
+        "cpu",
+        get_logger("test-stage1-digest"),
+        tmp_path,
+    )
+
+    assert result.weights_sha256 == state_dict_sha256(model.state_dict())
+    assert result.weights_digest_source == "loaded tensors"
+    assert result.as_dict()["weights_sha256"] == result.weights_sha256
+    assert result.as_dict()["weights_digest_source"] == "loaded tensors"
+
+
+def test_an_unpinned_detector_is_identified_by_its_tensors(tmp_path: Path) -> None:
+    """A detector this project did not pin has no published digest, so the tensors are hashed."""
+
+    """A detector this project did not pin has no published digest, so the tensors are hashed."""
+    import torch
+
+    import src.stage3 as stage3
+
+    class Model:
+        def state_dict(self):
+            return {"weight": torch.arange(4, dtype=torch.float32)}
+
+    digest, source = stage3.detector_weights_digest("my-own-weights.pt", Model())
+
+    assert source == "loaded tensors"
+    assert digest == stage3.state_dict_sha256(Model().state_dict())
+    assert len(digest) == 64
+
+
+# --------------------------------------------------------------------------------------
+# The per-image table: the units behind every paired comparison, written out.
+# --------------------------------------------------------------------------------------
+
+
+def _per_image_script():
+    """The script under test, imported by path so its argparse does not run."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "make_per_image_table.py"
+    spec = importlib.util.spec_from_file_location("make_per_image_table", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _refusal_run(tmp_path: Path, monkeypatch, rows: list[dict], cache_dir: Path | None):
+    """A Stage 3 run whose per_image.json names ``rows``, with a config pointed at tmp_path."""
+    import json
+
+    module = _per_image_script()
+    run_dir = tmp_path / "20260101-000000_stage3"
+    run_dir.mkdir()
+    (run_dir / "per_image.json").write_text(
+        json.dumps({"note": "test", "rows": rows}), encoding="utf-8"
+    )
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml",
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}", "device=cpu"],
+    )
+    monkeypatch.setattr(module, "read_config", lambda args: config)
+    return module, run_dir
+
+
+def test_the_table_refuses_every_shape_of_missing_or_unreadable_cache(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Each way a cache can be absent or unreadable ends in the sentence, not a traceback.
+
+    Two shapes were named when this script was written and the rest escaped as exceptions. A
+    reader running it on a damaged run is the one person who needs to be told which row is
+    wrong, so every shape takes the same path: one log line, no CSV, exit 2.
+    """
+    shapes: list[tuple[str, list[dict], str | None, str]] = [
+        (
+            "a row that records no cache at all",
+            [{"detector": "yolo26s", "preprocessing": "none", "seed": 0, "images": 2}],
+            None,
+            "names no cache",
+        ),
+        (
+            "a cache directory that holds no chunk",
+            [
+                {
+                    "detector": "yolo26s",
+                    "preprocessing": "ae(seed=0)",
+                    "seed": 0,
+                    "images": 2,
+                    "cache": "empty_cache",
+                }
+            ],
+            "empty_cache",
+            "cannot be read",
+        ),
+        (
+            "a chunk that is not a readable archive",
+            [
+                {
+                    "detector": "yolo26s",
+                    "preprocessing": "ae(seed=0)",
+                    "seed": 0,
+                    "images": 2,
+                    "cache": "damaged_cache",
+                }
+            ],
+            "damaged_cache",
+            "cannot be read",
+        ),
+    ]
+    for index, (description, rows, cache_name, expected) in enumerate(shapes):
+        case = tmp_path / f"case{index}"
+        case.mkdir()
+        cache = case / cache_name if cache_name else None
+        if cache_name:
+            # The record is read relative to the project root, so name the cache absolutely.
+            for row in rows:
+                row["cache"] = str(cache)
+        module, run_dir = _refusal_run(case, monkeypatch, rows, cache)
+        if cache_name == "damaged_cache":
+            (cache / "chunk_0000.npz").write_bytes(b"not an archive")
+        code = module.main(["--stage3-run", str(run_dir)])
+        assert code == 2, description
+        assert list(case.rglob("per_image_scores.csv")) == [], description
+        log = " ".join(
+            path.read_text(encoding="utf-8", errors="replace") for path in case.rglob("*.log")
+        )
+        assert expected in log, f"{description}: the refusal never reached the log"
+
+
+def test_the_table_refuses_a_per_image_index_it_cannot_read(tmp_path: Path, monkeypatch) -> None:
+    """An unparsable per_image.json is a refusal, not a traceback."""
+    module = _per_image_script()
+    run_dir = tmp_path / "20260101-000000_stage3"
+    run_dir.mkdir()
+    (run_dir / "per_image.json").write_text("{not json", encoding="utf-8")
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml",
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}", "device=cpu"],
+    )
+    monkeypatch.setattr(module, "read_config", lambda args: config)
+
+    assert module.main(["--stage3-run", str(run_dir)]) == 2
+    assert list(tmp_path.rglob("per_image_scores.csv")) == []
+
+
+def test_the_table_refuses_a_frame_that_appears_twice() -> None:
+    """A frame counted twice would double it in every interval recomputed from the CSV."""
+    import pandas as pd
+
+    module = _per_image_script()
+    row = {
+        "detector": "yolo26s",
+        "arm": "ae(seed=0)",
+        "seed": 0,
+        "frame": "2015_00001",
+        "coco_id": 18,
+    }
+    clean = pd.DataFrame([row, {**row, "frame": "2015_00002"}])
+    repeated = pd.DataFrame([row, row, {**row, "frame": "2015_00002"}])
+
+    assert module.duplicate_frames(clean) == []
+    assert module.duplicate_frames(pd.DataFrame()) == []
+    assert module.duplicate_frames(repeated) == [
+        {
+            "detector": "yolo26s",
+            "arm": "ae(seed=0)",
+            "seed": 0,
+            "frame": "2015_00001",
+            "coco_id": 18,
+        }
+    ]
+
+
+# --------------------------------------------------------------------------------------
+# The frame list: which frames a row actually measured, each with its own hash.
+# --------------------------------------------------------------------------------------
+
+
+def _frame_list_script():
+    """The script under test, imported by path so its argparse does not run."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "make_frame_list.py"
+    spec = importlib.util.spec_from_file_location("make_frame_list", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _frame_list_run(tmp_path: Path, monkeypatch, *, drop: str | None = None):
+    """A run whose one row measured three frames of a three-frame split.
+
+    The frames are written in an order that is not their name order, so a list that kept the
+    measurement order instead of sorting would be visible in the test.
+    """
+    import hashlib
+    import json
+
+    import src.stage3 as stage3
+
+    module = _frame_list_script()
+    images_dir = tmp_path / "processed" / "exdark_yolo_coco80" / "images" / "test"
+    images_dir.mkdir(parents=True)
+    contents = {"2015_00002": b"second frame", "2015_00001": b"first frame", "2015_00003": b"third"}
+    for stem, payload in contents.items():
+        (images_dir / f"{stem}.jpg").write_bytes(payload)
+
+    order = ["2015_00002", "2015_00001", "2015_00003"]
+    if drop is not None:
+        order = [*order, drop]
+    records = [
+        ImageRecord(
+            image_id=stem,
+            gt_boxes=np.zeros((0, 4)),
+            gt_classes=np.zeros(0, dtype=int),
+            pred_boxes=np.zeros((0, 4)),
+            pred_classes=np.zeros(0, dtype=int),
+            pred_scores=np.zeros(0),
+            brightness=0.2,
+            image_area=100.0,
+        )
+        for stem in order
+    ]
+    cache = tmp_path / "cache" / "row"
+    cache.mkdir(parents=True)
+    stage3._save_records(cache / "chunk_0000.npz", records)
+
+    run_dir = tmp_path / "outputs" / "runs" / "20260101-000000_stage3"
+    run_dir.mkdir(parents=True)
+    (run_dir / "per_image.json").write_text(
+        json.dumps(
+            {
+                "note": "test",
+                "rows": [
+                    {
+                        "detector": "yolo26s",
+                        "preprocessing": "ae(seed=0)",
+                        "family": "ae",
+                        "seed": 0,
+                        "images": len(order),
+                        "cache": str(cache),
+                        "kind": "restoration",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml",
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}", "device=cpu"],
+    )
+    monkeypatch.setattr(module, "read_config", lambda args: config)
+    digests = {stem: hashlib.sha256(payload).hexdigest() for stem, payload in contents.items()}
+    return module, run_dir, digests
+
+
+def test_the_frame_list_names_every_frame_a_row_measured_with_its_own_hash(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The count and one combined digest are not enough to check membership of a set."""
+    import json
+
+    module, run_dir, digests = _frame_list_run(tmp_path, monkeypatch)
+
+    assert module.main(["--stage3-run", str(run_dir)]) == 0
+
+    written = list((tmp_path / "outputs").rglob("frames.csv"))
+    assert len(written) == 1
+    frame = pd.read_csv(written[0])
+    per_row = frame[frame["row"] == "yolo26s/ae(seed=0)/seed0"]
+    # Sorted by frame, so two runs' lists diff directly, with the measurement order kept.
+    assert list(per_row["frame"]) == ["2015_00001", "2015_00002", "2015_00003"]
+    assert list(per_row["index"]) == [1, 0, 2]
+    for row in per_row.to_dict("records"):
+        assert row["sha256"] == digests[row["frame"]]
+        assert row["bytes"] == len({"2015_00001": b"first frame", "2015_00002": b"second frame", "2015_00003": b"third"}[row["frame"]])
+
+    summary = json.loads(next((tmp_path / "outputs").rglob("frames.json")).read_text(encoding="utf-8"))
+    entry = summary["rows"][0]
+    assert entry["frames_measured"] == 3
+    assert entry["frames_in_split"] == 3
+    assert entry["count_matches_record"] is True
+    assert entry["subset_of_split"] is False
+    # The list's own digest is over what it lists, so it is comparable run to run.
+    assert entry["list_sha256"] == module.list_digest(
+        [
+            {"frame": row["frame"], "sha256": row["sha256"]}
+            for row in per_row.to_dict("records")
+        ]
+    )
+    # And the run's combined digest is kept beside it rather than replaced by it.
+    assert len(summary["frames_sha256"]) == 64
+
+
+def test_the_frame_list_refuses_a_measured_frame_the_split_does_not_hold(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Dropping it would say the row was measured on fewer frames than it was."""
+    module, run_dir, _ = _frame_list_run(tmp_path, monkeypatch, drop="2015_99999")
+
+    assert module.main(["--stage3-run", str(run_dir)]) == 2
+    assert list((tmp_path / "outputs").rglob("frames.csv")) == []
+    log = " ".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in (tmp_path / "outputs").rglob("*.log")
+    )
+    assert "2015_99999" in log
+
+
+def test_the_frame_list_digest_changes_with_a_frame_and_not_with_the_order() -> None:
+    """A digest that moved when the measurement order did would compare nothing."""
+    module = _frame_list_script()
+    first = [
+        {"frame": "a", "sha256": "1" * 64},
+        {"frame": "b", "sha256": "2" * 64},
+    ]
+    reordered = list(reversed(first))
+    changed = [{"frame": "a", "sha256": "1" * 64}, {"frame": "b", "sha256": "3" * 64}]
+
+    assert module.list_digest(first) == module.list_digest(reordered)
+    assert module.list_digest(first) != module.list_digest(changed)
+
+
+def test_a_row_scores_the_frame_with_the_functions_the_paired_tests_use() -> None:
+    """The table and the test cannot disagree: same matcher, same AP, same class set.
+
+    ``stats.md``'s intervals are computed from ``per_image_scores``; if the table reimplemented
+    any of it, a reader recomputing an interval from the CSV would get a different answer from
+    the report and have no way to tell which was right.
+    """
+    from src.metrics import COCO_IOU_THRESHOLDS, match_predictions, score_dataset
+    from src.stats import per_image_scores
+
+    module = _per_image_script()
+    record = ImageRecord(
+        image_id="2015_00000",
+        gt_boxes=np.array([[10.0, 10.0, 40.0, 40.0], [50.0, 12.0, 80.0, 44.0]]),
+        gt_classes=np.array([EXDARK_TO_COCO_ID["people"], EXDARK_TO_COCO_ID["car"]]),
+        pred_boxes=np.array([[11.0, 11.0, 39.0, 39.0], [0.0, 0.0, 5.0, 5.0]]),
+        pred_classes=np.array([EXDARK_TO_COCO_ID["people"], EXDARK_TO_COCO_ID["car"]]),
+        pred_scores=np.array([0.9, 0.4]),
+        brightness=0.31,
+        image_area=64.0 * 48.0,
+    )
+    scores = per_image_scores([record], classes=list(module.CLASSES))
+
+    rows = module.rows_for_frame(
+        record, {"detector": "yolo26s", "preprocessing": "ae(seed=0)", "seed": 0},
+        {"map50": scores["map50"][:1], "map50_95": scores["map50_95"][:1]},
+    )
+
+    match = match_predictions([record], list(module.CLASSES), list(COCO_IOU_THRESHOLDS))
+    scored = score_dataset(match)
+    by_class = {row["class"]: row for row in rows}
+    assert set(by_class) == {"people", "car"}, "only the classes this frame holds"
+    for name, row in by_class.items():
+        coco_id = EXDARK_TO_COCO_ID[name]
+        assert row["ap50"] == float(scored[coco_id][0])
+        assert row["ap50_95"] == float(scored[coco_id][1])
+        assert row["ground_truth"] == 1
+        assert row["matched"] + row["missed"] == row["ground_truth"]
+        # The frame number is the report's own per-image number, not a second computation.
+        assert row["frame_map50"] == float(scores["map50"][0])
+        assert row["frame_map50_95"] == float(scores["map50_95"][0])
+    assert by_class["people"]["matched"] == 1 and by_class["people"]["missed"] == 0
+    assert by_class["car"]["matched"] == 0 and by_class["car"]["missed"] == 1
+
+
+def test_the_table_refuses_a_run_whose_cache_is_missing(tmp_path: Path, monkeypatch) -> None:
+    """A shorter table is the failure that matters: a reader would recompute a wrong interval.
+
+    The whole point of the artifact is that someone else can recompute the interval from it.
+    A run whose cache is gone would produce a table over fewer frames with nothing in it
+    saying so, so the script stops instead and names the row.
+    """
+    import json
+
+    module = _per_image_script()
+    run_dir = tmp_path / "20260101-000000_stage3"
+    run_dir.mkdir()
+    (run_dir / "per_image.json").write_text(
+        json.dumps(
+            {
+                "note": "test",
+                "rows": [
+                    {
+                        "detector": "yolo26s",
+                        "preprocessing": "ae(seed=0)",
+                        "seed": 0,
+                        "images": 2,
+                        "cache": "data/smoke/outputs/runs/gone/stage3/yolo26s__last",
+                        "kind": "restoration",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml",
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}", "device=cpu"],
+    )
+    monkeypatch.setattr(module, "read_config", lambda args: config)
+
+    code = module.main(["--stage3-run", str(run_dir)])
+
+    assert code == 2
+    written = list((tmp_path / "outputs").rglob("per_image_scores.csv"))
+    assert written == [], "a table was written for a run whose records are missing"

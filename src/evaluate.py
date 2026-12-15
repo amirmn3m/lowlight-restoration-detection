@@ -55,7 +55,7 @@ from src.constants import (  # noqa: E402
     EXDARK_TO_COCO_ID,
     check_coco_names,
 )
-from src.external import verified_detector_weights  # noqa: E402
+from src.external import detector_weights_digest, verified_detector_weights  # noqa: E402
 from src.crosscheck import (  # noqa: E402
     multi_label_nms,
     per_class_difference,
@@ -73,7 +73,7 @@ from src.metrics import (  # noqa: E402
     COCO_IOU_THRESHOLDS,
     ImageRecord,
     MatchResult,
-    bootstrap_interval,
+    percentile_of_replicates,
     confidence_curves,
     confusion_matrix,
     dataset_map,
@@ -214,6 +214,13 @@ class VariantResult:
     map50_high: float = float("nan")
     map50_95_low: float = float("nan")
     map50_95_high: float = float("nan")
+    #: The detector's weights by digest: the published file's sha256 when the checkpoint is
+    #: pinned, a hash of the loaded tensors otherwise, and which of the two it is. A row is
+    #: half measurement and half instrument, and the Stage 1 rows are the baseline every
+    #: restored delta is measured against, so the instrument is recorded there too - not only
+    #: on the Stage 3 rows that were fixed first. Empty when no detector was recorded.
+    weights_sha256: str = ""
+    weights_digest_source: str = ""
     classes: list[ClassResult] = field(default_factory=list)
     strata: dict[str, list[dict[str, float]]] = field(default_factory=dict)
     speed: dict[str, float] = field(default_factory=dict)
@@ -250,6 +257,8 @@ class VariantResult:
             "model": self.model,
             "role": self.role,
             "weights": self.weights,
+            "weights_sha256": self.weights_sha256,
+            "weights_digest_source": self.weights_digest_source,
             "preprocessing": self.preprocessing,
             "parameters": self.parameters,
             "gflops": self.gflops,
@@ -919,7 +928,7 @@ def _bootstrap_strata(
             for index, row in enumerate(stratified_scores(match, kind, bins, weights=weights)):
                 samples[index][iteration] = row["map50"]
         for row, values in zip(rows, samples):
-            low, high = bootstrap_interval(values, confidence)
+            low, high = percentile_of_replicates(values, confidence)
             row["map50_low"] = low
             row["map50_high"] = high
             # How many resamples could not score this bin at all, so a thin interval
@@ -1182,10 +1191,10 @@ def score_records(
     classes: list[ClassResult] = []
     for position, name in enumerate(EXDARK_CLASSES):
         coco_id = EXDARK_TO_COCO_ID[name]
-        ap50_low, ap50_high = bootstrap_interval(samples["ap50"][:, position], confidence)
-        ap95_low, ap95_high = bootstrap_interval(samples["ap50_95"][:, position], confidence)
-        precision_low, precision_high = bootstrap_interval(samples["precision"][:, position], confidence)
-        recall_low, recall_high = bootstrap_interval(samples["recall"][:, position], confidence)
+        ap50_low, ap50_high = percentile_of_replicates(samples["ap50"][:, position], confidence)
+        ap95_low, ap95_high = percentile_of_replicates(samples["ap50_95"][:, position], confidence)
+        precision_low, precision_high = percentile_of_replicates(samples["precision"][:, position], confidence)
+        recall_low, recall_high = percentile_of_replicates(samples["recall"][:, position], confidence)
         ap50, ap50_95 = point[coco_id]
         precision, recall, _ = precision_recall_at_best_f1(match, coco_id, 0)
         classes.append(
@@ -1217,8 +1226,8 @@ def score_records(
     ]
     mean_ap50 = _row_means(samples["ap50"], present)
     mean_ap50_95 = _row_means(samples["ap50_95"], present)
-    map50_low, map50_high = bootstrap_interval(mean_ap50, confidence)
-    map95_low, map95_high = bootstrap_interval(mean_ap50_95, confidence)
+    map50_low, map50_high = percentile_of_replicates(mean_ap50, confidence)
+    map95_low, map95_high = percentile_of_replicates(mean_ap50_95, confidence)
 
     strata = _bootstrap_strata(match, cfg, logger)
 
@@ -1327,6 +1336,9 @@ def _score_variant(
         logger=logger,
         run_dir=run_dir,
         speed=speed,
+    )
+    result.weights_sha256, result.weights_digest_source = detector_weights_digest(
+        spec.weights, model
     )
     return result, records
 
@@ -1478,7 +1490,16 @@ def _markdown_summary(
                     if not found or kind not in found.strata:
                         cells.append("n/a")
                         continue
-                    match = found.strata[kind][row["bin"]]
+                    # The bins are a list of rows, one per bin, not a mapping: indexing it
+                    # with the bin label raised TypeError on any run whose strata held a row,
+                    # which is every run over a real split and no smoke run.
+                    match = next(
+                        (entry for entry in found.strata[kind] if entry.get("bin") == row["bin"]),
+                        None,
+                    )
+                    if match is None:
+                        cells.append("n/a")
+                        continue
                     if match["map50"] != match["map50"]:
                         cells.append("n/a")
                     elif match.get("map50_low") != match.get("map50_low"):

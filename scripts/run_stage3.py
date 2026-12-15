@@ -70,7 +70,6 @@ from src.stage3 import (  # noqa: E402
     per_image_index,
     result_frame,
     with_geometry,
-    read_baseline_rows,
     reproduce_baseline_row,
     slice_ground_truth,
     table_markdown,
@@ -261,6 +260,42 @@ def _row_dir(
     else:
         base = args.cache_dir or (run_dir / STAGE3_SUBDIR)
     return base / f"{detector}__{which}{suffix}"
+
+
+def reproduction_baseline_rows(entries: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The baseline lines of the headline table: this run's own re-measurement at working size.
+
+    Built from the entries the per-image baseline pass already wrote, in the layout
+    ``results.csv`` uses, so the table's baseline lines and the CSV agree by construction.
+    The geometry the row was measured at travels with it, which is what lets
+    :func:`src.stage3.aggregate_table` refuse a table that mixes sizes.
+    """
+    rows: list[dict[str, Any]] = []
+    for entry in entries.values():
+        if not entry.get("images"):
+            continue
+        rows.append(
+            {
+                "model": entry.get("detector"),
+                "role": entry.get("role", "baseline"),
+                "preprocessing": entry.get("preprocessing"),
+                "level": "overall",
+                "class": "ALL",
+                # The column names `aggregate_table` reads, which are `results.csv`'s:
+                # ap50, not map50. The entry this comes from uses the row.json names.
+                "ap50": entry.get("map50"),
+                "ap50_low": (entry.get("map50_ci") or [None, None])[0],
+                "ap50_high": (entry.get("map50_ci") or [None, None])[1],
+                "ap50_95": entry.get("map50_95"),
+                "ap50_95_low": (entry.get("map50_95_ci") or [None, None])[0],
+                "ap50_95_high": (entry.get("map50_95_ci") or [None, None])[1],
+                "images": int(entry.get("images") or 0),
+                "working_size": entry.get("working_size"),
+                "frames_downscaled": entry.get("frames_downscaled"),
+                "source": entry.get("cache"),
+            }
+        )
+    return rows
 
 
 def _cached_row(path: Path, fingerprint: dict, images: int) -> dict | None:
@@ -549,6 +584,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 entry: dict[str, Any] = {
                     "detector": spec.name,
+                    # The instrument, by digest: the same two fields a restored row carries.
+                    "detector_weights": spec.weights,
+                    "detector_weights_sha256": result.weights_sha256,
+                    "detector_weights_digest_source": result.weights_digest_source,
                     "preprocessing": label,
                     "images": len(records),
                     "chunks": counts,
@@ -570,6 +609,9 @@ def main(argv: list[str] | None = None) -> int:
                     "map50": float(result.map50),
                     "map50_ci": [float(result.map50_low), float(result.map50_high)],
                     "map50_95": float(result.map50_95),
+                    # The interval beside it, so the table's baseline line can print one for
+                    # both metrics instead of a dash where the run measured a real interval.
+                    "map50_95_ci": [float(result.map50_95_low), float(result.map50_95_high)],
                 }
                 stored = _stored_baseline_frame(cfg, spec.name, label)
                 if stored is None:
@@ -713,16 +755,26 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0 if not missing else 1
 
-    baseline_rows = [] if args.no_baseline else read_baseline_rows(
-        cfg.outputs.runs_root, [row["model"] for row in rows]
-    )
-    if not baseline_rows:
+    # The baseline lines are this run's own re-measurement at `stage3.working_size`, which
+    # is what the statistics pair against. They used to be read from the Stage 1 run, whose
+    # rows were measured at native frame size: the table then printed a baseline above the
+    # restored rows that differs from them in geometry as well as in treatment, under a note
+    # saying the two had the same width and height. Stage 1 is the record of what the frozen
+    # detector does on ExDark, not the comparison baseline.
+    baseline_rows = [] if args.no_baseline else reproduction_baseline_rows(baseline_reproduction)
+    if not baseline_rows and not args.no_baseline:
         logger.warning(
-            "no Stage 1 baseline run found under %s, so the table carries the restoration "
-            "rows only. Run scripts/run_baseline.py, or pass --no-baseline to silence this.",
-            cfg.outputs.runs_root,
+            "no baseline row was re-measured in this run, so the table has no comparison "
+            "baseline and says so. The Stage 1 rows are not a substitute: they were measured "
+            "at native frame size. Re-run without --no-baseline-per-image, or pass "
+            "--baseline-only to measure them."
         )
-    table = aggregate_table(rows, baseline_rows)
+    try:
+        table = aggregate_table(rows, baseline_rows)
+    except ValueError as mismatch:
+        logger.error("%s", mismatch)
+        finish_run(context, {"error": "mixed frame geometry in the table"}, ok=False)
+        return 1
 
     # The row files are already in the baseline table's columns, so the run's
     # results.csv is their concatenation and needs no second formatter.

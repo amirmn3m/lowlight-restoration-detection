@@ -49,19 +49,25 @@ from src.external import (  # noqa: E402
 )
 from src.stage3 import RestorerTransform  # noqa: E402
 
-#: The fixed frame the equality check runs on.
-FRAME_PATH = ROOT / "tests" / "fixtures" / "external_frame.png"
+#: The frames the equality check runs on. Two, because one is not enough: the even-sized frame
+#: divides by eight, so the path where a frame is padded before the forward never runs on it,
+#: and that is exactly how the arms came to be measured with padding their authors do not use.
+FRAME_PATHS = (
+    ROOT / "tests" / "fixtures" / "external_frame.png",
+    ROOT / "tests" / "fixtures" / "external_frame_odd.png",
+)
+FRAME_PATH = FRAME_PATHS[0]
 
 #: The tolerance each adapter's docstring states.
 TOLERANCE = {"zero_dce": 1e-6, "retinexformer": 1e-5}
 
 
-def fixed_frame_rgb() -> np.ndarray:
-    return np.asarray(Image.open(FRAME_PATH).convert("RGB"))
+def fixed_frame_rgb(path: Path = FRAME_PATH) -> np.ndarray:
+    return np.asarray(Image.open(path).convert("RGB"))
 
 
-def fixed_frame_tensor() -> torch.Tensor:
-    array = fixed_frame_rgb().astype(np.float32) / 255.0
+def fixed_frame_tensor(path: Path = FRAME_PATH) -> torch.Tensor:
+    array = fixed_frame_rgb(path).astype(np.float32) / 255.0
     return torch.from_numpy(array).permute(2, 0, 1).unsqueeze(0).contiguous()
 
 
@@ -72,14 +78,51 @@ def reference(family: str, frame: torch.Tensor, weights: Path) -> torch.Tensor:
 
 
 def check_equality(family: str, model, weights: Path) -> tuple[bool, str]:
-    frame = fixed_frame_tensor()
-    with torch.inference_mode():
-        restored = model(frame).restored
-    expected = reference(family, frame, weights)
-    difference = float((restored - expected).abs().max())
+    """The adapter against the method's own recipe, on both fixtures.
+
+    The adapter alone is checked here; the wrapper around it is checked by
+    :func:`check_transform`, which is what catches a frame the wrapper reshapes before the
+    adapter ever sees it.
+    """
     tolerance = TOLERANCE[family]
-    ok = difference <= tolerance
-    return ok, f"max |adapter - reference| = {difference:.3e} (tolerance {tolerance:.0e})"
+    notes: list[str] = []
+    ok = True
+    for path in FRAME_PATHS:
+        frame = fixed_frame_tensor(path)
+        with torch.inference_mode():
+            restored = model(frame).restored
+        expected = reference(family, frame, weights)
+        difference = float((restored - expected).abs().max())
+        ok = ok and difference <= tolerance
+        notes.append(
+            f"{path.stem} {tuple(frame.shape[-2:])}: max |adapter - reference| = "
+            f"{difference:.3e}"
+        )
+    return ok, f"{'; '.join(notes)} (tolerance {tolerance:.0e})"
+
+
+def check_transform(family: str, model, weights: Path) -> tuple[bool, str]:
+    """The whole pixel path the rows use, against the adapter on the frame it was given.
+
+    ``RestorerTransform`` pads an in-house backbone's frame to a multiple of eight. It must
+    not do that to a published arm: the arm's own recipe is the reference, so the wrapper's
+    output has to be the adapter's output rounded to ``uint8`` and back, on a frame whose
+    sides are not multiples of eight.
+    """
+    frame = fixed_frame_tensor(FRAME_PATHS[1])
+    with torch.inference_mode():
+        expected = model(frame).restored.clamp(0.0, 1.0)[0]
+    expected_uint8 = (
+        expected.permute(1, 2, 0).mul(255.0).round().clamp(0, 255).to(torch.uint8).numpy()
+    )
+    image = fixed_frame_rgb(FRAME_PATHS[1])[:, :, ::-1]  # the wrapper takes BGR
+    restored = RestorerTransform(model, "cpu", amp=False, max_pixels=0)(image)
+    difference = int(np.abs(restored.astype(np.int16) - expected_uint8[:, :, ::-1].astype(np.int16)).max())
+    ok = difference <= 1
+    return ok, (
+        f"wrapper vs adapter on {tuple(frame.shape[-2:])}: max |difference| = {difference} "
+        "of 255 (1 allows the rounding order)"
+    )
 
 
 def check_assertions(model) -> tuple[bool, str]:
@@ -176,6 +219,9 @@ def validate(family: str, args: argparse.Namespace) -> bool:
 
     results: list[tuple[str, bool, str]] = []
     results.append(("equality", *check_equality(family, model, weights)))
+    # The wrapper is where the extra padding lived, so it is checked on its own rather than
+    # inferred from the adapter's equality: the adapter was always right.
+    results.append(("pixel path", *check_transform(family, model, weights)))
     results.append(("assertions", *check_assertions(model)))
     results.append(("determinism", *check_determinism(model)))
     results.append(("sizes", *check_sizes(family, model, args.tile_core)))
