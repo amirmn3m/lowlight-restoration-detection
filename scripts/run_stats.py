@@ -792,12 +792,6 @@ def markdown_report(
             # says why.
             if pd.isna(row["mean_difference"]) or pd.isna(row["ci_low"]) or pd.isna(row["ci_high"]):
                 difference_text, interval_text = "-", "-"
-            elif row.get("level", HEADLINE) == HEADLINE and int(row.get("n") or 0) < MIN_RUNS_FOR_INTERVAL:
-                # A percentile bootstrap over a handful of runs is not the 95% interval the
-                # header names; see MIN_RUNS_FOR_INTERVAL for the measurement. The count goes in
-                # the cell and the notes say what would earn it back.
-                difference_text = f"{row['mean_difference']:+.4f}"
-                interval_text = f"{int(row['n'])} runs: no interval"
             elif int(row.get("n") or 0) <= 1:
                 # A bootstrap over one paired unit returns that unit, so the interval is the
                 # point itself. Printing [+x, +x] under a 95% header reads as a tight interval
@@ -805,6 +799,12 @@ def markdown_report(
                 # is in exactly this state.
                 difference_text = f"{row['mean_difference']:+.4f}"
                 interval_text = "single pair: no interval"
+            elif row.get("level", HEADLINE) == HEADLINE and int(row.get("n") or 0) < MIN_RUNS_FOR_INTERVAL:
+                # A percentile bootstrap over a handful of runs is not the 95% interval the
+                # header names; see MIN_RUNS_FOR_INTERVAL for the measurement. The count goes in
+                # the cell and the notes say what would earn it back.
+                difference_text = f"{row['mean_difference']:+.4f}"
+                interval_text = f"{int(row['n'])} runs: no interval"
             else:
                 difference_text = f"{row['mean_difference']:+.4f}"
                 interval_text = f"[{row['ci_low']:+.4f}, {row['ci_high']:+.4f}]"
@@ -854,21 +854,25 @@ def markdown_report(
                 "produced a p-value."
             )
         lines.append("")
+        for row in table.to_dict("records"):
+            if row["why"]:
+                lines.append(f"- **{row['comparison']}**: {row['why']}.")
+        lines.append("")
+    # Once, after every table, not once per table: the same paragraph was printed under each
+    # metric and a two-metric report carried it twice, word for word.
+    if tables:
         lines.append(
             "**used** is the effective n: the pairs the signed-rank test actually used. It "
             "drops pairs whose difference is exactly zero, and a restorer that leaves a "
             "frame unchanged produces those, so this can be smaller than the split. A headline "
             "row prints a dash, because no test is run there and there is no effective n to "
-            "report. The interval is a bootstrap over the paired units - the training runs for "
-            "a headline row, the images for a descriptive one. For a descriptive row it is an "
-            "interval for the **mean per-image difference**, which is the per-image estimand; "
-            "it is not an interval for the change in the dataset's mAP, which is a different "
-            "quantity."
+            "report. An interval is a bootstrap over the paired units - the training runs for a "
+            "headline row, the images for a descriptive one - and a headline row with fewer "
+            f"than {MIN_RUNS_FOR_INTERVAL} runs prints none, with the run count in the cell. For "
+            "a descriptive row the interval is for the **mean per-image difference**, which is "
+            "the per-image estimand; it is not an interval for the change in the dataset's mAP, "
+            "which is a different quantity."
         )
-        lines.append("")
-        for row in table.to_dict("records"):
-            if row["why"]:
-                lines.append(f"- **{row['comparison']}**: {row['why']}.")
         lines.append("")
     lines.append("## The headline drop, dataset level")
     lines.append("")
@@ -1037,7 +1041,8 @@ def markdown_report(
         lines.append("")
         for item in coefficients:
             if item.get("slope") is None:
-                lines.append(f"- **{item['detector']}**: {item['note']}.")
+                note = str(item["note"]).rstrip()
+                lines.append(f"- **{item['detector']}**: {note if note.endswith('.') else note + '.'}")
     else:
         lines.append("No coefficient was computed: no family had both a Stage 3 row and a Stage 2 LPIPS.")
     lines.append("")
