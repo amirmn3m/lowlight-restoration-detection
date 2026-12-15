@@ -142,7 +142,7 @@ def test_a_mirrored_copy_is_not_claimed_as_a_duplicate(tmp_path):
     """The limitation, pinned so it cannot be read as a promise the check does not make."""
     image = _scene()
     original = _save(image, tmp_path / "original.png")
-    mirrored = _save(image.transpose(Image.FLIP_LEFT_RIGHT), tmp_path / "mirrored.png")
+    mirrored = _save(image.transpose(Image.Transpose.FLIP_LEFT_RIGHT), tmp_path / "mirrored.png")
     assert hamming(dhash(original), dhash(mirrored)) > DUPLICATE_THRESHOLD
 
 

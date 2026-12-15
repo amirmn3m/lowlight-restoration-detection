@@ -122,7 +122,7 @@ def _list_images(directory: Path) -> list[Path]:
 def _to_tensor(image: Image.Image, size: int | None) -> torch.Tensor:
     """Convert a PIL image to a float32 ``C x H x W`` tensor in ``[0, 1]``."""
     if size is not None and image.size != (size, size):
-        image = image.resize((size, size), Image.BILINEAR)
+        image = image.resize((size, size), Image.Resampling.BILINEAR)
     array = np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0
     return torch.from_numpy(array).permute(2, 0, 1).contiguous()
 
@@ -241,9 +241,9 @@ def _rotate_pair(
     angle = float(np.clip(angle, -allowed, allowed))
     if abs(angle) < 1e-6:
         return low, high
-    low = low.rotate(angle, resample=Image.BILINEAR, expand=False)
+    low = low.rotate(angle, resample=Image.Resampling.BILINEAR, expand=False)
     if high is not None:
-        high = high.rotate(angle, resample=Image.BILINEAR, expand=False)
+        high = high.rotate(angle, resample=Image.Resampling.BILINEAR, expand=False)
     # The fill-free centre rectangle, in the same box for both frames.
     pad_x = int(math.ceil(height * abs(math.sin(math.radians(angle))) / 2.0)) + 1
     pad_y = int(math.ceil(width * abs(math.sin(math.radians(angle))) / 2.0)) + 1
@@ -267,8 +267,8 @@ def _scale_pair(
     if abs(factor - 1.0) < 1e-6:
         return low, high
     size = (max(1, int(round(width * factor))), max(1, int(round(height * factor))))
-    return low.resize(size, Image.BILINEAR), (
-        high.resize(size, Image.BILINEAR) if high is not None else None
+    return low.resize(size, Image.Resampling.BILINEAR), (
+        high.resize(size, Image.Resampling.BILINEAR) if high is not None else None
     )
 
 
@@ -329,14 +329,14 @@ def _augment_paired(
         if smallest < crop_size:
             factor = crop_size / smallest
             size = (max(crop_size, int(round(low.size[0] * factor))), max(crop_size, int(round(low.size[1] * factor))))
-            low = low.resize(size, Image.BILINEAR)
+            low = low.resize(size, Image.Resampling.BILINEAR)
             if high is not None:
-                high = high.resize(size, Image.BILINEAR)
+                high = high.resize(size, Image.Resampling.BILINEAR)
         low, high = _random_crop(low, high, crop_size, rng)
     if aug.flip > 0 and rng.random() < aug.flip:
-        low = low.transpose(Image.FLIP_LEFT_RIGHT)
+        low = low.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         if high is not None:
-            high = high.transpose(Image.FLIP_LEFT_RIGHT)
+            high = high.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     if aug.brightness > 0 or aug.contrast > 0 or aug.colour > 0:
         low, high = _photometric(low, high, rng, aug)
     return low, high
