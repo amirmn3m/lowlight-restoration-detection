@@ -619,6 +619,16 @@ def convert_exdark_to_yolo(
         for line in lines:
             per_class_boxes[split][int(line.split()[0])] += 1
 
+    # A frame that left its split since the last conversion is still on disk: prune it here, so
+    # that running this again is a complete answer to a tree older than the exclusion list.
+    for split in SPLITS:
+        _prune_stale_frames(
+            out_root / "images" / split,
+            out_root / "labels" / split,
+            {Path(name).stem for name, name_split in classlist.items() if name_split == split},
+            logger,
+        )
+
     data_yaml = write_data_yaml(out_root / "data.yaml", out_root, class_names, SPLITS)
     write_json(out_root / "class_map.json", {str(index): name for index, name in enumerate(class_names)})
 
@@ -664,6 +674,35 @@ def convert_exdark_to_yolo(
             without_boxes[:5],
         )
     return report
+
+
+def _prune_stale_frames(
+    images_dir: Path, labels_dir: Path, stems: set[str], logger: logging.Logger
+) -> list[str]:
+    """Remove frames and labels the membership no longer holds.
+
+    A conversion rebuilds a derived tree, and a frame that has left its split since the last
+    one - the case the exclusions create - is still on disk afterwards: its image is skipped
+    as already present and its label is simply not rewritten, so the tree keeps describing a
+    membership that no longer exists and every reader of it scores a frame that was
+    deliberately dropped. Pruning is what makes "convert again" a complete answer to a stale
+    tree, and the count is logged rather than done in silence.
+    """
+    removed: list[str] = []
+    for directory, suffixes in ((images_dir, IMAGE_EXTENSIONS), (labels_dir, (".txt",))):
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.iterdir()):
+            if path.is_file() and path.suffix.lower() in suffixes and path.stem not in stems:
+                path.unlink()
+                removed.append(path.name)
+    if removed:
+        logger.info(
+            "removed %d file(s) that are no longer members of their split: %s",
+            len(removed),
+            removed[:5],
+        )
+    return removed
 
 
 def build_coco_space_dataset(
@@ -731,6 +770,9 @@ def build_coco_space_dataset(
         for image_path in sorted((yolo_root / "images" / split).iterdir()):
             if image_path.is_file():
                 _materialise(image_path, target_images / image_path.name, cfg.conversion.image_mode)
+        _prune_stale_frames(
+            target_images, target_labels, {path.stem for path in source_labels.glob("*.txt")}, logger
+        )
 
     data_yaml = write_data_yaml(out_root / "data.yaml", out_root, COCO80_NAMES, SPLITS)
     report = {

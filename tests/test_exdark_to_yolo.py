@@ -208,3 +208,37 @@ def test_classlist_parsing_rejects_a_file_listed_twice(tmp_path: Path) -> None:
     )
     with pytest.raises(ConversionError, match="listed twice"):
         load_classlist(path, {1: "train", 2: "val", 3: "test"})
+
+
+def test_reconverting_removes_a_frame_that_left_its_split(config: Config, tmp_path: Path) -> None:
+    """The one-command fix for a tree older than the exclusion list has to actually fix it.
+
+    convert_labels skips an image that is already on disk, so without pruning a frame that
+    left its split survives a --force rebuild and the membership check keeps refusing the
+    tree. Pruning is what makes "convert again" a complete answer.
+    """
+    import dataclasses
+
+    from src.evaluate import build_ground_truth
+
+    convert_exdark_to_yolo(config, LOGGER)
+    build_coco_space_dataset(config, LOGGER)
+    test_images = sorted((config.paths.exdark_coco / "images" / "test").iterdir())
+    dropped = test_images[0].name
+    kept = sorted((config.paths.exdark_coco / "images" / "train").iterdir())[0].name
+    exclusions = tmp_path / "exclusions.json"
+    exclusions.write_text(
+        json.dumps(
+            {"excluded": [{"image": dropped, "split": "test", "duplicate_of": kept, "duplicate_split": "train"}]}
+        ),
+        encoding="utf-8",
+    )
+    exdark = dataclasses.replace(config.data.exdark, exclusions_file=str(exclusions))
+    config = dataclasses.replace(config, data=dataclasses.replace(config.data, exdark=exdark))
+
+    convert_exdark_to_yolo(config, LOGGER, force=True)
+    build_coco_space_dataset(config, LOGGER, force=True)
+
+    assert not (config.paths.exdark_coco / "images" / "test" / dropped).exists()
+    ground_truth = build_ground_truth(config, LOGGER)
+    assert dropped.split(".")[0] not in {path.stem for path in ground_truth.image_paths}
