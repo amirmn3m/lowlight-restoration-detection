@@ -1182,16 +1182,75 @@ def _metric_cross_check(
     metric = score_with_ultralytics(
         records, list(EXDARK_TO_COCO_ID.values()), COCO_IOU_THRESHOLDS
     )
-    difference = abs(float(metric["map50"]) - result.map50)
-    difference_95 = abs(float(metric["map50_95"]) - result.map50_95)
+    own_map50 = float(result.map50)
+    own_map95 = float(result.map50_95)
+    their_map50 = float(metric["map50"])
+    their_map95 = float(metric["map50_95"])
+    # A nan on either side means nothing was compared, and ``nan > tolerance`` is False: the
+    # comparison used to pass such a row silently and record ``within_tolerance`` False with no
+    # reason, so it looked checked and was not. A row that cannot be checked is refused, and the
+    # message says which side had no value rather than blaming the metric.
+    missing = [
+        name
+        for name, value in (
+            ("this row's mAP@0.5", own_map50),
+            ("this row's mAP@0.5:0.95", own_map95),
+            ("Ultralytics' mAP@0.5", their_map50),
+            ("Ultralytics' mAP@0.5:0.95", their_map95),
+        )
+        if not math.isfinite(value)
+    ]
+    if missing:
+        raise RuntimeError(
+            f"the cross-check has nothing to compare: {', '.join(missing)} is not a number. "
+            "A metric with no value usually means no class in this row has a ground-truth "
+            "object to score, so the row is not a measurement and must not be written as one."
+        )
+    # Both aggregates are means over the classes that have ground truth: ours because a class
+    # without one is nan and dropped, Ultralytics' because ap_per_class iterates the unique
+    # classes of its target array. That is why they are comparable at all, and the join below
+    # keeps them that way: a class scored on one side only is named rather than silently
+    # counted as a disagreement.
+    ours = {
+        int(item.coco_id): float(item.ap50) for item in (getattr(result, "classes", None) or [])
+    }
+    theirs = {
+        int(coco_id): float(values[0])
+        for coco_id, values in (metric.get("per_class") or {}).items()
+    }
+    shared = sorted(set(ours) & set(theirs))
+    one_sided = sorted(set(ours) ^ set(theirs))
+    per_class = {
+        coco_id: round(theirs[coco_id] - ours[coco_id], 5)
+        for coco_id in shared
+        if math.isfinite(ours[coco_id]) and math.isfinite(theirs[coco_id])
+    }
+    difference = abs(their_map50 - own_map50)
+    difference_95 = abs(their_map95 - own_map95)
+    if one_sided:
+        # Only possible when the two sides scored different class sets, which the two
+        # definitions above make impossible today. If it ever happens, the aggregates are not
+        # two means of one thing, so they are recomputed over the classes both sides scored
+        # before they are compared.
+        shared_ours = [ours[coco_id] for coco_id in shared if math.isfinite(ours[coco_id])]
+        shared_theirs = [theirs[coco_id] for coco_id in shared if math.isfinite(theirs[coco_id])]
+        if shared_ours and shared_theirs:
+            difference = abs(float(np.mean(shared_theirs)) - float(np.mean(shared_ours)))
+            logger.warning(
+                "the two metrics scored different class sets (%d class(es) on one side only); "
+                "their mAP is compared over the %d class(es) both scored",
+                len(one_sided),
+                len(shared),
+            )
     logger.info(
         "cross-check (%s): own mAP@0.5 %.5f, Ultralytics' metric on the same "
-        "detections %.5f (difference %.6f, tolerance %.3f)",
+        "detections %.5f (difference %.6f, tolerance %.3f, %d class(es) compared)",
         result.preprocessing,
-        result.map50,
-        float(metric["map50"]),
+        own_map50,
+        their_map50,
         difference,
         tolerance,
+        len(shared),
     )
     if difference > tolerance:
         # The configured tolerance is the limit, not a warning level. Warning up to
@@ -1211,13 +1270,18 @@ def _metric_cross_check(
             f"{difference_95:.4f}, above the {tolerance:.3f} tolerance."
         )
     return {
-        "map50": round(float(metric["map50"]), 5),
-        "map50_95": round(float(metric["map50_95"]), 5),
+        "map50": round(their_map50, 5),
+        "map50_95": round(their_map95, 5),
         "difference": round(difference, 6),
         "difference_95": round(difference_95, 6),
         "tolerance": tolerance,
         "within_tolerance": difference <= tolerance,
         "classes_scored": metric.get("classes_scored"),
+        # The join, kept in the row so a reader can see the two metrics were compared on the
+        # same classes rather than on whatever each happened to have.
+        "classes_compared": shared,
+        "classes_one_sided": one_sided,
+        "per_class_difference": per_class,
     }
 
 

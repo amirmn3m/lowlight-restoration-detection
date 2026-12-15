@@ -252,3 +252,64 @@ def test_a_cross_check_inside_the_old_warn_band_now_fails(monkeypatch) -> None:
     )
     check = stage3._metric_cross_check([], result, cfg, get_logger("test-crosscheck"))
     assert check["within_tolerance"] is True
+
+
+def test_a_row_with_no_number_to_compare_is_refused_not_passed(monkeypatch) -> None:
+    """A nan on either side used to pass the check silently.
+
+    ``nan > tolerance`` is False, so a row whose mAP was not a number was written out with
+    ``within_tolerance`` False and no reason: it looked checked and had not been compared with
+    anything. The row is refused instead, and the message names the side that had no value.
+    """
+    from types import SimpleNamespace
+
+    from src import stage3
+    from src.logging_utils import get_logger
+
+    cfg = SimpleNamespace(evaluation=SimpleNamespace(cross_check_tolerance=0.005))
+    result = SimpleNamespace(map50=float("nan"), map50_95=float("nan"), preprocessing="none", classes=[])
+    monkeypatch.setattr(
+        stage3,
+        "score_with_ultralytics",
+        lambda records, classes, thresholds: {"map50": float("nan"), "map50_95": float("nan")},
+    )
+    with pytest.raises(RuntimeError, match="nothing to compare"):
+        stage3._metric_cross_check([], result, cfg, get_logger("test-crosscheck"))
+
+
+def test_a_class_scored_on_one_side_only_is_named_rather_than_compared(monkeypatch) -> None:
+    """The join: the aggregates are compared over the classes both metrics scored.
+
+    A class one side scored and the other did not is not a disagreement, it is a class the two
+    numbers are not both about, so it is excluded from the comparison and named in the row.
+    """
+    from types import SimpleNamespace
+
+    from src import stage3
+    from src.logging_utils import get_logger
+
+    cfg = SimpleNamespace(evaluation=SimpleNamespace(cross_check_tolerance=0.005))
+    result = SimpleNamespace(
+        map50=0.45,
+        map50_95=0.40,
+        preprocessing="none",
+        classes=[
+            SimpleNamespace(coco_id=0, ap50=0.45),
+            SimpleNamespace(coco_id=1, ap50=0.30),
+        ],
+    )
+    monkeypatch.setattr(
+        stage3,
+        "score_with_ultralytics",
+        lambda records, classes, thresholds: {
+            "map50": 0.451,
+            "map50_95": 0.40,
+            "per_class": {0: (0.451, 0.40)},
+            "classes_scored": [0],
+        },
+    )
+    check = stage3._metric_cross_check([], result, cfg, get_logger("test-crosscheck"))
+
+    assert check["classes_compared"] == [0]
+    assert check["classes_one_sided"] == [1]
+    assert check["within_tolerance"] is True
