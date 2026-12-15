@@ -1128,6 +1128,14 @@ their own: the baseline rows they describe are the native-size ones the paper do
 against, and the latency table is machine specific. Training curves and per-row detection figures
 are not missing either - the training and Stage 3 steps write them into their own run directories.
 
+**Four artifacts this table does not list, because the run does not produce them:** the
+capacity table (parameters and MACs), the minimum detectable effect, the failure-case table and
+the compute table. They are built as `scripts/make_capacity_table.py`, `scripts/make_mde.py`,
+`scripts/find_failure_cases.py` and `scripts/make_runtime_table.py`, each writing a run directory
+of its own, and `docs/PAPER_ARTIFACTS.md` lists every table and figure the paper needs in the
+order it appears, with what produces each one, the filename it lands as, and its status today -
+including the questions that are not artifacts at all.
+
 One distinction in that table is easy to get wrong. The baseline lines printed at the top of
 `stage3_table.md` are read from a Stage 1 baseline run's `results.csv`
 (`src/stage3.py::read_baseline_rows`), so they are the native-size rows; the baseline the paired
