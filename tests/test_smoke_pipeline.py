@@ -261,3 +261,42 @@ def test_summary_states_the_cross_check_convention(smoke_config: Config) -> None
     assert "own mAP@0.5 0.6509" in text and "difference 0.00000" in text
     # One line for the model that was cross-checked, none for the variants that were not.
     assert text.count("own mAP@0.5") == 1
+
+
+def test_summary_says_a_class_with_no_ground_truth_has_no_ap(smoke_config: Config) -> None:
+    """A class the split does not annotate has no AP, and the table must not print 0.000.
+
+    mAP now averages over the classes with ground truth, so such a class is left as nan.
+    Printed as 0.000 it read as a class the detector scored zero on, and the header
+    sentence claimed the split annotates every class in the label space.
+    """
+    from src.evaluate import ClassResult, VariantResult, _markdown_summary
+
+    names = list(smoke_config.data.classes)
+    classes = [
+        ClassResult(
+            exdark_class=name,
+            coco_class=name,
+            coco_id=index + 1,
+            instances=10 if index == 0 else 0,
+            ap50=0.65 if index == 0 else float("nan"),
+            ap50_95=0.35 if index == 0 else float("nan"),
+        )
+        for index, name in enumerate(names)
+    ]
+    result = VariantResult(
+        model="yolo26s", role="primary", weights="w.pt", preprocessing="none", parameters=1,
+        gflops=1.0, images=10, instances=10, map50=0.65, map50_95=0.35,
+        classes=classes, strata={},
+    )
+
+    text = _markdown_summary(
+        [result],
+        smoke_config,
+        {name: 10 if index == 0 else 0 for index, name in enumerate(names)},
+        {"iterations": 10, "confidence": 0.95, "seed": 1, "unit": "image"},
+    )
+
+    assert "n/a (no ground truth)" in text
+    assert "annotated objects over 1 class," in text
+    assert "| 0.000 [0.000, 0.000] |" not in text
