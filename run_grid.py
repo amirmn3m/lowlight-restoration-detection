@@ -1257,6 +1257,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         gate(args)
         data_step(args)
+        # The working-size check runs again here because on a first run there is nothing to
+        # check it against at step 0: the raw tree does not exist yet, the gate says so and
+        # skips, and the run that matters is exactly that one. After the download the split is
+        # on disk, so this is the call that can refuse a size the data does not support.
+        _check_working_size(args)
         if not args.no_probe:
             probe_step(args)
         training_step(args)
