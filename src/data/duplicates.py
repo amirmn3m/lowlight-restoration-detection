@@ -19,22 +19,23 @@ each other; two different photos of the same scene generally do not.
 
 The threshold is a candidate rule, not a verdict. On this dataset a 64-bit hash is
 not enough on its own to call two frames one picture: measured over the 7,363
-ExDark images, 218 pairs sit within 2 of 64 bits of each other, and even at
-distance 0 twelve of the 33 pairs are *different* photographs. They are the
+ExDark images, even at distance 0 twelve of the 33 pairs are *different*
+photographs, and a threshold tight enough to exclude those misses real copies -
+three pairs the pixels confirm at 0.999 or better sit 4 and 5 bits apart. They are the
 near-black frames, where every one of the 64 comparisons is noise and thousands of
 distinct pictures collapse onto the same fingerprint. An earlier revision of this
 module reported those collisions as duplicates: it claimed 13 groups and 5 crossing
 a split boundary, where the verified answer is 22 pairs and 7.
 
-So the hash only nominates candidates. :func:`scan_duplicates` confirms each
-candidate pair by comparing pixels: both frames are reduced to a 64x64 greyscale
-thumbnail, each is centred and scaled to unit norm, and the normalised correlation
-between them has to reach :data:`VERIFY_SIMILARITY` (0.99). Measured on the real
-tree, the 22 confirmed pairs score 0.9947 to 1.0, and the highest score among the
-rejected candidates is 0.9896, so the rule separates them with room to spare. The
-one pair that hashes 2 bits apart and is still the same picture
-(``2015_01626.jpg`` / ``2015_04841.JPEG``, a re-encode) is confirmed at 0.9999,
-which is why the candidate threshold stays at 2 rather than 0.
+So the hash only nominates candidates, and the threshold nominates generously.
+:func:`scan_duplicates` confirms each candidate pair by comparing pixels: both
+frames are reduced to a 64x64 greyscale thumbnail, each is centred and scaled to unit
+norm, and the normalised correlation between them has to reach
+:data:`VERIFY_SIMILARITY` (0.99). Measured on the real tree at that correlation, 26
+pairs are one picture and 10 of them cross a split boundary; the widest hash gap
+among them is 5 bits, which is why :data:`DUPLICATE_THRESHOLD` is 8 rather than 2. The hash does the cheap rejection of
+the thousands of dark frames that resemble each other and nothing else; the pixels
+decide.
 
 :func:`find_duplicates` still groups on hashes alone, with the threshold as an
 argument, so a stricter or looser run can be compared rather than believed. Every
@@ -73,8 +74,12 @@ __all__ = [
 ]
 
 #: Bits of a 64-bit dHash two frames may differ by and still be worth checking.
-#: This nominates candidates; :data:`VERIFY_SIMILARITY` decides.
-DUPLICATE_THRESHOLD = 2
+#: This nominates candidates; :data:`VERIFY_SIMILARITY` decides. Measured on the real
+#: tree, the widest gap between two frames the pixels confirm as one picture is 5 bits
+#: (``2015_01506`` / ``2015_01800.JPEG``, correlation 0.9993), so a threshold of 2 was
+#: missing whole copies; 8 leaves a margin and costs only candidates, which the pixel
+#: check then rejects.
+DUPLICATE_THRESHOLD = 8
 
 #: Side of the greyscale thumbnail two candidate frames are compared on.
 VERIFY_SIZE = 64

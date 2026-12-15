@@ -1470,18 +1470,23 @@ number that no run of it produces.
 
 **Cost.** Two costs. The report over-stated leakage, which invites a correction to the thesis
 that is not needed; and because the inflated groups were treated as the answer, nobody noticed
-that the real cross-split count is 7, not 5: `2015_01626` (test) / `2015_04841.JPEG` (val) and
-`2015_04200` (test) / `2015_07203` (val) are duplicates too, and neither is in the five Amir is
-deciding about.
+that the real cross-split count is 10, not 5. Five more pairs cross a split boundary and none of
+them is in the five Amir is deciding about: `2015_01626`/`2015_04841.JPEG`, `2015_04200`/`2015_07203`,
+`2015_00253`/`2015_06378`, `2015_01506`/`2015_01800.JPEG`, `2015_05227`/`2015_05407`.
 
 **Fix.** The hash now only nominates candidates. `src/data/duplicates.py::scan_duplicates`
 confirms each candidate pair on pixels: both frames are reduced to a 64x64 greyscale thumbnail,
 each is centred and scaled to unit norm, and the correlation has to reach `VERIFY_SIMILARITY`
-(0.99). Measured on the real tree: 218 candidates, 22 confirmed (0.9947 to 1.0), the best rejected
-candidate at 0.9896, 7 confirmed pairs crossing a split. The one real duplicate that hashes 2 bits
-apart (`2015_01626` / `2015_04841.JPEG`) is confirmed at 0.9999, which is why the candidate
-threshold stays at 2 rather than dropping to 0. `verify_duplicates` reports the confirmed count,
-the candidate count, the threshold and the correlation, and names every crossing pair.
+(0.99). The candidate threshold moved from 2 to 8 bits for the same reason: three pairs are the
+same photograph at two resolutions, 4 and 5 bits apart, and all three cross a split boundary, so a
+threshold of 2 never looked at them. Measured on the real tree with both changes: 13,478
+candidates, 26 confirmed pairs, 10 crossing a split boundary - `2015_00253`/`2015_06378`
+(train/val), `2015_01506`/`2015_01800.JPEG` (train/test), `2015_01626`/`2015_04841.JPEG`
+(val/test), `2015_01767`/`2015_04798` (val/test), `2015_04079`/`2015_07094` (train/val),
+`2015_04082`/`2015_07095` (train/val), `2015_04200`/`2015_07203` (test/val),
+`2015_05191`/`2015_05374` (train/test), `2015_05227`/`2015_05407` (val/test),
+`2015_06308`/`2015_06550` (train/val). `verify_duplicates` reports the confirmed count, the
+candidate count, the threshold and the correlation, and names every crossing pair.
 
 **Gate.** `tests/test_duplicates.py::test_a_hash_collision_between_two_dark_frames_is_not_a_duplicate`
 (two ramps that hash identically and correlate at 0.22) and
