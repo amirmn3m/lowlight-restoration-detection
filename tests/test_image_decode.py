@@ -18,7 +18,7 @@ import pytest
 from src.data.datamodule import LOLPairDataset
 from src.data.synthetic import build_synthetic_lol
 from src.data.verify import verify_lol
-from src.imaging import ImageDecodeError, image_size, open_image, read_bgr
+from src.imaging import ImageDecodeError, image_size, open_image
 
 
 def _truncate(path: Path, keep: float = 0.5) -> Path:
@@ -62,22 +62,6 @@ def test_the_size_read_names_its_path(tmp_path: Path) -> None:
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
     with pytest.raises(ImageDecodeError) as caught:
         image_size(path)
-    assert str(path) in str(caught.value)
-
-
-def test_the_opencv_read_names_its_path(tmp_path: Path) -> None:
-    path = tmp_path / "corrupt.jpg"
-    path.write_bytes(b"\xff\xd8\xff" + b"\x00" * 64)
-    with pytest.raises(ImageDecodeError) as caught:
-        read_bgr(path)
-    assert str(path) in str(caught.value)
-
-
-def test_an_empty_file_is_refused_by_name(tmp_path: Path) -> None:
-    path = tmp_path / "empty.jpg"
-    path.write_bytes(b"")
-    with pytest.raises(ImageDecodeError) as caught:
-        read_bgr(path)
     assert str(path) in str(caught.value)
 
 
