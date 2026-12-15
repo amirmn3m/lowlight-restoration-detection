@@ -849,6 +849,9 @@ def frames_sha256(gt: "GroundTruthIndex", cfg: Config, logger: Any) -> str:
     the mtimes and the manifest is rebuilt, while a run over an unchanged tree pays a stat
     pass per row instead of a second pass over the images.
 
+    shortcut: a same-size, same-mtime rewrite is not noticed, hash the tree again if you
+    suspect one.
+
     Args:
         gt: The ground truth being measured; its image paths say which directory to hash.
         cfg: Effective configuration, for where the manifest is kept.
