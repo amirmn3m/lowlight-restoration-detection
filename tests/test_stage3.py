@@ -1768,3 +1768,53 @@ def test_a_per_image_index_that_will_not_parse_names_the_file_and_the_fix(
     assert str(run_dir / "per_image.json") in message
     assert "run_stage3.py" in message
     assert "partial write" in message
+
+
+def test_a_label_that_is_not_a_box_is_counted_and_left_out_of_the_ground_truth(
+    stage3_config: Config,
+) -> None:
+    """A nan coordinate, and a box with no extent, entered the ground truth as objects.
+
+    ``float()`` accepts nan and inf, and every comparison with a nan is false, so such a box
+    passed the clip, the range check and the duplicate check untouched: it became a
+    ground-truth object that no detection can ever match, which caps recall with no count
+    anywhere saying why. A width or height of zero or less is the same defect, and the
+    converter already drops those from the authors' annotations. Both are now counted and
+    left out, and the count names the file and line.
+    """
+    _write_split(stage3_config, images=2)
+    labels = stage3_config.paths.exdark_coco / "labels" / stage3_config.baseline.split
+    victim = sorted(labels.glob("*.txt"))[0]
+    victim.write_text("2 nan nan 0.1 0.1\n2 0.5 0.5 0 0\n", encoding="utf-8")
+
+    ground_truth = build_ground_truth(stage3_config, get_logger("test-stage3"))
+
+    # The other frame keeps the two boxes the fixture wrote; this one loses both of its own.
+    assert sum(len(boxes) for boxes in ground_truth.boxes) == 2
+    assert len(ground_truth.boxes[0]) == 0
+    assert ground_truth.anomalies["non_finite"] == 1
+    assert ground_truth.anomalies["degenerate"] == 1
+    assert ground_truth.anomalies["non_finite_files"] == [f"{victim.name}:1"]
+    assert ground_truth.anomalies["degenerate_files"] == [f"{victim.name}:2"]
+    for boxes in ground_truth.boxes:
+        assert np.isfinite(np.asarray(boxes, dtype=float)).all()
+
+
+def test_a_nan_label_is_reported_by_the_data_card_anomaly_count(tmp_path: Path) -> None:
+    """The count that names the file is the one the card, verify_data and Stage 3 all print."""
+    from src.data.exdark_to_yolo import label_anomalies
+
+    labels = tmp_path / "labels"
+    labels.mkdir()
+    (labels / "a.txt").write_text(
+        "2 nan 0.5 0.2 0.2\n2 inf 0.5 0.2 0.2\n2 0.5 0.5 0.0 0.2\n2 0.5 0.5 0.2 0.2\n",
+        encoding="utf-8",
+    )
+
+    found = label_anomalies(labels, [2])
+
+    assert found["non_finite"] == 2
+    assert found["degenerate"] == 1
+    assert found["duplicate"] == 0
+    assert found["non_finite_files"] == ["a.txt:1", "a.txt:2"]
+    assert found["degenerate_files"] == ["a.txt:3"]
