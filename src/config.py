@@ -739,7 +739,7 @@ def _coerce_key(key: Any, hint: Any, where: str) -> Any:
 def _build(cls: type, data: Mapping[str, Any], where: str) -> Any:
     """Build a frozen dataclass from a mapping, rejecting unknown and missing keys."""
     hints = get_type_hints(cls)
-    names = {field.name for field in dataclasses.fields(cls)}
+    names = {spec.name for spec in dataclasses.fields(cls)}
 
     unknown = sorted(set(data) - names)
     if unknown:
@@ -750,11 +750,11 @@ def _build(cls: type, data: Mapping[str, Any], where: str) -> Any:
 
     kwargs: dict[str, Any] = {}
     missing: list[str] = []
-    for field in dataclasses.fields(cls):
-        if field.name in data:
-            kwargs[field.name] = _coerce(data[field.name], hints[field.name], f"{where}.{field.name}")
-        elif field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING:
-            missing.append(field.name)
+    for spec in dataclasses.fields(cls):
+        if spec.name in data:
+            kwargs[spec.name] = _coerce(data[spec.name], hints[spec.name], f"{where}.{spec.name}")
+        elif spec.default is dataclasses.MISSING and spec.default_factory is dataclasses.MISSING:
+            missing.append(spec.name)
         # Fields with defaults are left out and take their declared default.
 
     if missing:
@@ -767,12 +767,12 @@ def _resolve_paths(obj: Any, root: Path) -> Any:
     if not dataclasses.is_dataclass(obj):
         return obj
     changes: dict[str, Any] = {}
-    for field in dataclasses.fields(obj):
-        value = getattr(obj, field.name)
+    for spec in dataclasses.fields(obj):
+        value = getattr(obj, spec.name)
         if isinstance(value, Path):
-            changes[field.name] = value if value.is_absolute() else (root / value).resolve()
+            changes[spec.name] = value if value.is_absolute() else (root / value).resolve()
         elif dataclasses.is_dataclass(value):
-            changes[field.name] = _resolve_paths(value, root)
+            changes[spec.name] = _resolve_paths(value, root)
     return dataclasses.replace(obj, **changes) if changes else obj
 
 
@@ -781,7 +781,7 @@ def _to_plain(value: Any) -> Any:
     if isinstance(value, Path):
         return str(value)
     if dataclasses.is_dataclass(value):
-        return {field.name: _to_plain(getattr(value, field.name)) for field in dataclasses.fields(value)}
+        return {spec.name: _to_plain(getattr(value, spec.name)) for spec in dataclasses.fields(value)}
     if isinstance(value, Mapping):
         return {str(key): _to_plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
