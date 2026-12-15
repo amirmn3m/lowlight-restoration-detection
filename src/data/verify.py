@@ -159,7 +159,9 @@ def verify_lol(cfg: Config, logger: logging.Logger) -> list[Check]:
 
         mismatched: list[str] = []
         unreadable: list[str] = []
+        opened = 0
         for stem in sorted(set(low) & set(high))[:25]:
+            opened += 1
             try:
                 with Image.open(low[stem]) as low_image, Image.open(high[stem]) as high_image:
                     if low_image.size != high_image.size:
@@ -170,7 +172,7 @@ def verify_lol(cfg: Config, logger: logging.Logger) -> list[Check]:
             _check(
                 f"lol.{split}.readable",
                 not mismatched and not unreadable,
-                f"25 pairs opened; {len(mismatched)} size mismatch(es), {len(unreadable)} unreadable",
+                f"{opened} pairs opened; {len(mismatched)} size mismatch(es), {len(unreadable)} unreadable",
             )
         )
 
