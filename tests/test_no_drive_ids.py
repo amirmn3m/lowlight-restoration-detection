@@ -28,6 +28,27 @@ ROOT = Path(__file__).resolve().parents[1]
 #: a SHA-256 is 64 hex characters and cannot match.
 DRIVE_ID = re.compile(r"(?<![A-Za-z0-9_-])1[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])")
 
+#: Directories that hold no source: the repository's own metadata, caches, and the
+#: virtualenv or build tree the documented setup creates inside the project root. ``.venv``
+#: is here because README section 2 makes one there, and a site-packages tree carries other
+#: projects' absolute Windows paths - the gate reads this project, not its dependencies.
+GENERATED_DIRS = {
+    ".git",
+    "__pycache__",
+    ".pytest_cache",
+    ".ipynb_checkpoints",
+    ".venv",
+    "venv",
+    ".tox",
+    ".nox",
+    "build",
+    "dist",
+    "node_modules",
+    ".mypy_cache",
+    ".ruff_cache",
+    "site-packages",
+}
+
 #: Text files worth reading. Everything else is data (a fixture PNG) or a run output.
 TEXT_SUFFIXES = {".py", ".ipynb", ".md", ".yaml", ".yml", ".json", ".txt", ".cfg", ".ini", ""}
 
@@ -46,7 +67,7 @@ def text_files() -> list[Path]:
         if not path.is_file():
             continue
         relative = path.relative_to(ROOT)
-        if any(part in {".git", "__pycache__", ".pytest_cache", ".ipynb_checkpoints"} for part in relative.parts):
+        if any(part in GENERATED_DIRS or part.endswith(".egg-info") for part in relative.parts):
             continue
         if path.suffix.lower() not in TEXT_SUFFIXES:
             continue
