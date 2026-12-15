@@ -43,8 +43,13 @@ split: every number in the thesis is tied to this one.
 ## 2. The Stage 1 baseline rows
 
 **Keep.** Six rows: `none`, `gamma` and `clahe`, at both detectors (yolo26s primary,
-yolo11s reference), measured on the 2,563-frame ExDark test split. These are the numbers
-every restoration result is compared against.
+yolo11s reference), measured on the ExDark test split: the 2,557 frames that membership
+holds once the ten duplicate frames have left their splits
+(`configs/exdark_excluded_images.json`). These are the numbers every restoration result is
+compared against, and a baseline row is comparable with a restored row only when both
+cover the same test frames. So the baseline is measured on the same membership as every
+other row - the split a run uses, not the download's 2,563. Rows measured on the
+2,563-frame download are a different membership and are not used.
 
 **Evidence.** Each row was written through the same `write_results` function the later
 stages use, and its per-image detections are on disk as cached chunks, indexed by
@@ -70,18 +75,24 @@ step has something to restore and the baseline can be skipped.
 Drive into `outputs/cache/stage3-baseline/`, prints what it restored and from where, and
 fails loudly, naming what is missing, when the Drive copy is absent. Section 8 then reads
 the records back off disk and checks three things without touching the detector: every row
-has its records, every row covers the same number of frames, and that number is 2,563. A
-row whose records are missing, unreadable or a different size fails.
+has its records, every row covers the same number of frames, and that number is the frames
+the test split holds, 2,557 - read from the membership the converter and the verifier
+compute, never from the download's 2,563. A row whose records are missing, unreadable or a
+different size fails. A row measured on the 2,563-frame download is one of those: section 7
+deletes it rather than reusing it, because the cache is keyed on the labels it was scored
+against and those are not this membership's, and the baseline is measured once more -
+about 21 minutes on a T4.
 
 **If the restore cannot verify.** Section 9 recomputes the baseline with per-image
 records on, re-checks them, and copies the new cache to the Drive. The notebook prints
 which path it took: `restored`, `recomputed`, or a failure that stops it.
 
 **Untrusted if.** A row has no per-image records (measured with caching off), the record
-counts differ between rows, the count is not 2,563, or a chunk will not load.
+counts differ between rows, the count is not the 2,557 frames the split holds, or a chunk
+will not load.
 
 **Then what.** The notebook stops and says which row failed. The full AP-level re-proof,
-which re-detects all 2,563 frames and compares the fourteen columns against the stored
+which re-detects all 2,557 frames and compares the fourteen columns against the stored
 summary, is available as `scripts/run_stage3.py --exact-baseline-check`; it needs the GPU
 and about the time of a baseline run, so it is offered, not assumed.
 
