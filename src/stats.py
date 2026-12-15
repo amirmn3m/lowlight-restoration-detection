@@ -1173,8 +1173,15 @@ def dataset_level_difference(
     position = 0 if metric == "ap50" else 1
 
     def mean_ap(match: Any, weights: np.ndarray | None = None) -> float:
+        # Only the classes with ground truth, which is the set COCO averages over: a class
+        # nobody annotated has no AP, and its nan (or a zero) would change the estimand the
+        # interval is supposed to describe. Under a resample a class can also be emptied by
+        # the draw, and then it is left out of that draw's mean rather than scored zero.
         scores = score_dataset(match, weights=weights)
-        return float(np.mean([scores[cls][position] for cls in match.classes]))
+        present = [cls for cls in match.classes if match.n_ground_truth[cls] > 0]
+        values = [float(scores[cls][position]) for cls in present]
+        finite = [value for value in values if np.isfinite(value)]
+        return float(np.mean(finite)) if finite else float("nan")
 
     treatment_match = match_predictions(treatment, list(classes), list(thresholds))
     reference_match = match_predictions(reference, list(classes), list(thresholds))

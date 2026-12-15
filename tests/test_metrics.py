@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -10,6 +12,7 @@ from src.metrics import (
     ImageRecord,
     confidence_curves,
     confusion_matrix,
+    dataset_map,
     precision_recall_at_best_f1,
     average_precision,
     bootstrap_interval,
@@ -68,8 +71,14 @@ def test_average_precision_matches_a_hand_computed_case() -> None:
     assert average_precision(scores, flags, 2) == pytest.approx(expected, abs=1e-6)
 
 
-def test_average_precision_is_zero_without_ground_truth() -> None:
-    assert average_precision(np.asarray([0.9]), np.asarray([True]), 0) == 0.0
+def test_average_precision_is_undefined_without_ground_truth() -> None:
+    """A class nobody annotated has no AP, and zero is a number a table would quote.
+
+    COCO leaves such a category out of its mean. Reporting 0.0 made a class the ground
+    truth does not contain count as a class the detector failed, which is how a run over a
+    subset of the label space reported its mAP divided by the whole label space.
+    """
+    assert math.isnan(average_precision(np.asarray([0.9]), np.asarray([True]), 0))
 
 
 def test_perfect_detections_score_one() -> None:
@@ -95,8 +104,29 @@ def test_a_detection_of_the_wrong_class_is_a_false_positive() -> None:
     ]
     match = match_predictions(records, [1, 2])
     scores = score_dataset(match)
+    # Class 1 holds the object and nothing was predicted for it: a real zero.
     assert scores[1][0] == pytest.approx(0.0)
-    assert scores[2][0] == pytest.approx(0.0)
+    # Class 2 holds the prediction and no object: no AP, rather than a zero.
+    assert math.isnan(scores[2][0])
+
+
+def test_map_averages_over_the_classes_with_ground_truth() -> None:
+    """mAP is the mean over the annotated classes, which is the set COCO averages over.
+
+    Two classes in the label space, one annotated: the unannotated class must not be
+    averaged in as a zero. That zero is what made a run over a subset of the label space
+    report mAP / 12 while the cross-check against Ultralytics, which averages over the
+    classes it scored, reported a number twelve times larger.
+    """
+    records = [record(gt=[(1, [0.0, 0.0, 10.0, 10.0])], preds=[(1, 0.9, [0.0, 0.0, 10.0, 10.0])])]
+    match = match_predictions(records, [1, 2])
+    scores = score_dataset(match)
+    assert dataset_map(scores, match, 0) == pytest.approx(1.0)
+    assert dataset_map(scores, match, 1) == pytest.approx(1.0)
+    assert math.isnan(scores[2][0]), "a class with no object was given an AP"
+    # A label space the ground truth does not annotate at all has no mAP to report.
+    empty = match_predictions([record()], [1, 2])
+    assert math.isnan(dataset_map(score_dataset(empty), empty, 0))
 
 
 def test_a_box_below_the_iou_threshold_is_not_a_match() -> None:
