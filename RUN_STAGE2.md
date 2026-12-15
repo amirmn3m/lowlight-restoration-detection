@@ -114,16 +114,18 @@ python scripts/dry_run_stage2.py
 
 ```
 family     params  last-epoch PSNR  input PSNR  best SSIM  epochs  seconds  run dir
-ae      1,560,085      12.21        9.80      0.452       3        3  outputs/runs/...
-vae     1,576,597      12.65        9.80      0.459       3        3  outputs/runs/...
-gan     1,560,085      12.21        9.80      0.452       3        6  outputs/runs/...
+ae      1,560,085      12.82        9.80      0.463       4        3  outputs/runs/...
+vae     1,576,597      12.83        9.80      0.463       4        3  outputs/runs/...
+gan     1,560,085      12.82        9.80      0.463       4        6  outputs/runs/...
 
 all checks passed: forward, loss, backward, checkpoint, resume and figures for ae, vae, gan
 ```
 
 The images are synthetic and the numbers mean nothing. What the run proves is that the forward
 pass, the loss, the backward pass, the checkpoints, the resume and the figures all work on this
-machine.
+machine. The table above is what the dry run actually prints, measured twice on Python 3.11 with
+the pins in `requirements.txt` and identical both times, because the fixture and the seeds are
+fixed: a table that differs from it was measured with different code.
 
 ## 3. One real run
 

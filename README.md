@@ -875,8 +875,8 @@ not repeated here on purpose: it changes whenever a test is added, and a number 
 file went stale exactly that way. `pytest -q` prints it in the last line. The two deselected are
 the tests marked `slow`, which load a real frozen detector and fetch its weights; `-m slow` runs
 them and `-m ""` runs everything. `pytest.ini` deselects the `slow` marker by default, so the plain
-command never downloads weights. The suite is CPU-bound: it takes about three minutes on a single
-CPU core, less on a laptop with more.
+command never downloads weights. The suite is CPU-bound: 711 tests took about four minutes on a
+single CPU core (measured on Python 3.11), less on a laptop with more cores.
 
 The suite covers the label geometry against hand-computed values, the official split, the failure paths that matter (missing image, stem collision, missing LOL pair, out-of-range coordinates), configuration validation, and an end-to-end run over a small synthetic dataset that converts, builds the data card, remaps the labels into COCO space and (in the slow test) evaluates a real frozen detector.
 
