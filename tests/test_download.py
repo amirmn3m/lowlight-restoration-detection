@@ -53,6 +53,7 @@ def _config(tmp_path: Path, *, source: str, archive: Path | None) -> Config:
         "device=cpu",
         "num_workers=0",
         "conversion.sample_count=1",
+        'data.exdark.exclusions_file=""',
         "data.lol.expected_pairs={our485: 1, eval15: 1}",
         f"data.exdark.annotations_source={source}",
         "data.exdark.expected={images: %d, boxes: %d, train_images: 2, val_images: 0, "

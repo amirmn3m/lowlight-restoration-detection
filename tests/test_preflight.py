@@ -159,6 +159,15 @@ def _data_tree(
     (project / "configs").mkdir(parents=True)
     for name in ("base.yaml", "stage1.yaml", "stage2.yaml"):
         shutil.copy(ROOT / "configs" / name, project / "configs" / name)
+    # The tree below holds none of the real duplicate frames, so the committed exclusion
+    # list does not describe it. The gate's own split check is what this fixture tests.
+    stage1 = (project / "configs" / "stage1.yaml").read_text(encoding="utf-8")
+    (project / "configs" / "stage1.yaml").write_text(
+        stage1.replace(
+            "exclusions_file: configs/exdark_excluded_images.json", 'exclusions_file: ""'
+        ),
+        encoding="utf-8",
+    )
 
     buffer = io.BytesIO()
     Image.new("RGB", (2, 2), (10, 20, 30)).save(buffer, format="PNG")

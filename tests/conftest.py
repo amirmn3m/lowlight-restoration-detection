@@ -239,6 +239,7 @@ def config(data_root: Path, exdark_root: Path, lol_root: Path) -> Config:
             "device=cpu",
             "num_workers=0",
             "conversion.sample_count=2",
+            'data.exdark.exclusions_file=""',
             "data.lol.expected_pairs={our485: 3, eval15: 2}",
         ],
     )
@@ -268,6 +269,7 @@ def smoke_config(tmp_path: Path) -> Config:
             "device=cpu",
             "num_workers=0",
             "conversion.sample_count=1",
+            'data.exdark.exclusions_file=""',
             "data.lol.expected_pairs={our485: 1, eval15: 1}",
             "evaluation.bootstrap_iterations=25",
         ],
@@ -398,6 +400,7 @@ def real_exdark_config(tmp_path: Path) -> Config:
             "device=cpu",
             "num_workers=0",
             "conversion.sample_count=1",
+            'data.exdark.exclusions_file=""',
             "data.lol.expected_pairs={our485: 1, eval15: 1}",
             "evaluation.bootstrap_iterations=25",
             "evaluation.strata_bootstrap_iterations=10",

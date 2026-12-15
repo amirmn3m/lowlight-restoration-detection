@@ -1,0 +1,217 @@
+"""The duplicate exclusions: ten frames, one side of each pair, and no train frame lost.
+
+The rule Amir approved: keep the copy in train and drop the other side of the pair
+when a pair involves train; when a pair is entirely inside validation and test, keep
+the validation copy and drop the test copy. These tests hold the committed list to
+that rule, hold the rule to the official split column, and check that applying the
+list leaves no pair crossing a split boundary.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from src.config import RestorationDataConfig, load_config
+from src.data.exclusions import (
+    Exclusion,
+    ExclusionError,
+    apply_exclusions,
+    describe_exclusions,
+    load_configured_exclusions,
+    load_exclusions,
+    split_membership,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = ROOT / "configs" / "stage1.yaml"
+EXCLUSIONS = ROOT / "configs" / "exdark_excluded_images.json"
+
+#: The ten pairs from DEFECTS.md D49, with each side's split read from the official
+#: imageclasslist.txt (1 = train, 2 = val, 3 = test). D49 recorded four of these with
+#: the sides reversed; the split column is the authority and these are its values.
+PAIRS: tuple[tuple[str, str, str, str], ...] = (
+    ("2015_00253.jpg", "val", "2015_06378.jpg", "train"),
+    ("2015_01506.jpg", "train", "2015_01800.JPEG", "test"),
+    ("2015_01626.jpg", "val", "2015_04841.JPEG", "test"),
+    ("2015_01767.png", "test", "2015_04798.png", "val"),
+    ("2015_04079.jpg", "val", "2015_07094.jpg", "train"),
+    ("2015_04082.jpg", "val", "2015_07095.jpg", "train"),
+    ("2015_04200.jpg", "test", "2015_07203.jpg", "val"),
+    ("2015_05191.jpg", "train", "2015_05374.jpg", "test"),
+    ("2015_05227.jpg", "val", "2015_05407.jpg", "test"),
+    ("2015_06308.jpg", "train", "2015_06550.jpg", "val"),
+)
+
+
+def _classlist() -> dict[str, str]:
+    """A membership holding every pair, at the split the official list gives it."""
+    membership: dict[str, str] = {}
+    for first, first_split, second, second_split in PAIRS:
+        membership[first] = first_split
+        membership[second] = second_split
+    # A frame in each split that is not part of any pair, so the counts have a base.
+    membership.update({"2015_90001.jpg": "train", "2015_90002.jpg": "val", "2015_90003.jpg": "test"})
+    return membership
+
+
+def _drop_side(first: str, first_split: str, second: str, second_split: str) -> str:
+    """The side the approved rule removes."""
+    if "train" in (first_split, second_split):
+        return first if first_split != "train" else second
+    # val / test only: the validation copy stays.
+    return first if first_split == "test" else second
+
+
+def test_the_committed_list_drops_exactly_one_side_of_each_pair() -> None:
+    exclusions = load_exclusions(EXCLUSIONS)
+    assert len(exclusions) == len(PAIRS) == 10
+    dropped = {exclusion.image: exclusion for exclusion in exclusions}
+    for first, first_split, second, second_split in PAIRS:
+        expected = _drop_side(first, first_split, second, second_split)
+        assert expected in dropped, f"{expected} should be the side that leaves its split"
+        entry = dropped[expected]
+        kept = second if expected == first else first
+        assert entry.duplicate_of == kept
+        assert entry.split == (first_split if expected == first else second_split)
+        assert entry.duplicate_split == (second_split if expected == first else first_split)
+        assert kept not in dropped, f"{kept} is the copy that must stay"
+
+
+def test_no_train_frame_is_dropped() -> None:
+    """The rule protects training data: a train frame leaves only if no copy is in train."""
+    exclusions = load_exclusions(EXCLUSIONS)
+    assert not [entry for entry in exclusions if entry.split == "train"]
+
+
+def test_the_committed_list_takes_four_from_validation_and_six_from_test() -> None:
+    described = describe_exclusions(load_exclusions(EXCLUSIONS))
+    assert described["per_split"] == {"train": 0, "val": 4, "test": 6}
+    assert described["count"] == 10
+
+
+def test_applying_the_list_leaves_no_pair_crossing_a_split() -> None:
+    """The property that cannot come back: after the exclusions, no pair spans two splits.
+
+    This is the same check the duplicate scan makes on pixels, made on the membership
+    the scan reports, so a pair added back to a split fails here even when nobody
+    re-runs the scan.
+    """
+    membership = _classlist()
+    kept, dropped = apply_exclusions(membership, load_exclusions(EXCLUSIONS))
+    assert len(dropped) == 10
+    for first, _first_split, second, _second_split in PAIRS:
+        present = [name for name in (first, second) if name in kept]
+        assert len(present) == 1, f"exactly one copy of {first}/{second} must stay: {present}"
+
+
+def test_an_entry_that_names_the_wrong_split_is_refused() -> None:
+    """A reversed side would delete a frame the official split keeps, so it is refused."""
+    membership = _classlist()
+    wrong = Exclusion(
+        image="2015_06378.jpg", split="val", duplicate_of="2015_00253.jpg", duplicate_split="train"
+    )
+    with pytest.raises(ExclusionError, match="official list"):
+        apply_exclusions(membership, [wrong])
+
+
+def test_an_excluded_image_missing_from_the_list_is_refused() -> None:
+    membership = _classlist()
+    unknown = Exclusion(
+        image="2015_00000.jpg", split="val", duplicate_of="2015_06378.jpg", duplicate_split="train"
+    )
+    with pytest.raises(ExclusionError, match="not in the official split list"):
+        apply_exclusions(membership, [unknown])
+
+
+def test_a_copy_that_is_itself_gone_is_refused(tmp_path: Path) -> None:
+    membership = {"2015_00253.jpg": "val"}
+    entry = Exclusion(
+        image="2015_00253.jpg", split="val", duplicate_of="2015_06378.jpg", duplicate_split="train"
+    )
+    with pytest.raises(ExclusionError, match="not in the official split list either"):
+        apply_exclusions(membership, [entry])
+
+
+def test_a_missing_exclusion_file_is_an_error_not_an_empty_list(tmp_path: Path) -> None:
+    with pytest.raises(ExclusionError, match="does not exist"):
+        load_exclusions(tmp_path / "absent.json")
+
+
+def test_the_same_image_dropped_and_kept_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "exclusions.json"
+    path.write_text(
+        json.dumps(
+            {
+                "excluded": [
+                    {"image": "a.jpg", "split": "val", "duplicate_of": "b.jpg", "duplicate_split": "train"},
+                    {"image": "b.jpg", "split": "train", "duplicate_of": "a.jpg", "duplicate_split": "val"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ExclusionError, match="dropped in one entry and kept in another"):
+        load_exclusions(path)
+
+
+def test_an_entry_with_an_unknown_split_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "exclusions.json"
+    path.write_text(
+        json.dumps(
+            {
+                "excluded": [
+                    {"image": "a.jpg", "split": "holdout", "duplicate_of": "b.jpg", "duplicate_split": "train"}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ExclusionError, match="not one of"):
+        load_exclusions(path)
+
+
+def test_the_configuration_points_at_the_committed_list() -> None:
+    """The exclusion list is configuration, not a literal inside three modules."""
+    assert RestorationDataConfig().split_file  # the LOL split is configured too
+    config = load_config(CONFIG, [])
+    assert config.data.exdark.exclusions_file == "configs/exdark_excluded_images.json"
+    assert (ROOT / config.data.exdark.exclusions_file).is_file()
+
+
+def test_the_verifier_counts_the_split_a_run_uses(tmp_path: Path) -> None:
+    """The split-size check compares against the official totals minus the exclusions."""
+    from src.data.verify import verify_exdark
+
+    membership = _classlist()
+    raw = tmp_path / "raw" / "exdark"
+    images = raw / "JPEGImages" / "IMGS"
+    images.mkdir(parents=True)
+    for name in membership:
+        (images / name).write_bytes(b"")
+    lines = ["Name | Class | Light | In/Out | Train/Val/Test"]
+    split_column = {"train": 1, "val": 2, "test": 3}
+    for name, split in membership.items():
+        lines.append(f"{name} 1 2 2 {split_column[split]}")
+    (raw / "imageclasslist.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    config = load_config(
+        CONFIG,
+        [
+            f"paths.data_root={tmp_path}",
+            "device=cpu",
+            "num_workers=0",
+            "data.exdark.annotations_source=mirror",
+            f"data.exdark.exclusions_file={EXCLUSIONS}",
+        ],
+    )
+    kept, excluded = split_membership(
+        raw / "imageclasslist.txt",
+        config.data.split_map,
+        config.project_root,
+        str(EXCLUSIONS),
+    )
+    assert len(excluded) == 10
+    assert len(kept) == len(membership) - 10

@@ -32,6 +32,7 @@ from src.constants import (
 )
 from src.data.duplicates import DUPLICATE_THRESHOLD, scan_duplicates
 from src.data.exdark_official import compare_sources, load_official_annotations
+from src.data.exclusions import ExclusionError, split_membership
 from src.data.exdark_to_yolo import (
     SPLITS,
     ConversionError,
@@ -405,10 +406,28 @@ def verify_exdark(cfg: Config, logger: logging.Logger, check_official_totals: bo
     )
 
     try:
-        classlist = load_classlist(raw_root / exdark.classlist_filename, cfg.data.split_map)
-    except ConversionError as exc:
+        classlist, excluded = split_membership(
+            raw_root / exdark.classlist_filename,
+            cfg.data.split_map,
+            cfg.project_root,
+            exdark.exclusions_file,
+        )
+    except (ConversionError, ExclusionError) as exc:
         checks.append(_check("exdark.classlist", False, str(exc)))
         return checks
+    if excluded:
+        # The split sizes and the per-class counts below count the membership a training
+        # run sees, so the frames taken out of a split are subtracted before they are
+        # compared with the published numbers.
+        checks.append(
+            _check(
+                "exdark.excluded_duplicates",
+                True,
+                f"{len(excluded)} frame(s) left their split as duplicates of a frame in "
+                "another split (configs/exdark_excluded_images.json)",
+                severity="info",
+            )
+        )
 
     per_split = {split: 0 for split in SPLITS}
     per_class_images: dict[str, int] = {name: 0 for name in cfg.data.classes}
@@ -424,17 +443,29 @@ def verify_exdark(cfg: Config, logger: logging.Logger, check_official_totals: bo
         if name in per_class_images:
             per_class_images[name] += 1
 
+    # The published totals are the classlist's own counts. The membership a run sees is
+    # those totals minus the frames the exclusion list takes out of a split, so that is
+    # what the checks below compare against.
+    expected_split = dict(OFFICIAL_SPLIT_IMAGES)
+    expected_classes = dict(OFFICIAL_CLASS_IMAGE_COUNTS)
+    for exclusion in excluded:
+        expected_split[exclusion.split] -= 1
+        name = class_of.get(exclusion.image)
+        if name in expected_classes:
+            expected_classes[name] -= 1
+
     if check_official_totals:
         checks.append(
             _check(
                 "exdark.split_sizes",
-                per_split == dict(OFFICIAL_SPLIT_IMAGES),
-                f"{per_split} (official {dict(OFFICIAL_SPLIT_IMAGES)})",
+                per_split == expected_split,
+                f"{per_split} (official {dict(OFFICIAL_SPLIT_IMAGES)}, minus "
+                f"{len(excluded)} duplicate(s): {expected_split})",
             )
         )
         mismatched_classes = {
             name: (per_class_images[name], count)
-            for name, count in OFFICIAL_CLASS_IMAGE_COUNTS.items()
+            for name, count in expected_classes.items()
             if per_class_images.get(name) != count
         }
         checks.append(
