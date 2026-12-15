@@ -70,7 +70,7 @@ Two levels are computed, and they answer different questions.
 
 **Image level, which is where the paper's claim lives.** `src.stats.image_level_transfer`
 regresses the per-image change in detection score on the per-image change in **BRISQUE**, paired
-by image id: one point per image of the 2,563-frame test split, so the coefficient rests on 2,563
+by image id: one point per image of the 2,557-frame test split, so the coefficient rests on 2,557
 pairs rather than on three family means. BRISQUE is the primary axis because it needs no reference
 frame. **LPIPS between the raw and the restored frame is the secondary axis**, labelled as an
 amount of change rather than a quality score, and both slopes are printed. The report says whether

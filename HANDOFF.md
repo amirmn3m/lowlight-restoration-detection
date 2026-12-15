@@ -322,7 +322,7 @@ Order of work (items 1-3 are done; section 1b says what they produced):
    (1 - alpha) * raw` for alpha in 0.25, 0.5, 0.75, 1.0. Turns a binary collapse into a curve
    and separates "this restorer's output is wrong" from "any change to the frame hurts".
 5. **Statistics rebuild**, all of it:
-   - Transfer coefficient and Spearman at the **image** level, not family-by-seed. n = 2,563,
+   - Transfer coefficient and Spearman at the **image** level, not family-by-seed. n = 2,557,
      not 3. x primary is **BRISQUE on the restored frame minus BRISQUE on the raw frame**
      (settled by the user): a no-reference score is the only honest quality measure for a frame
      whose reference we do not have, and BRISQUE is the one a reviewer accepts without argument.

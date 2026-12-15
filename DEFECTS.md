@@ -771,7 +771,7 @@ substitute for it" when the run holds no per-image records
 
 **Still owed:** BRISQUE pinned by implementation and version with a known-value test, the
 second implementation (piq) and the rank correlation between the two over a sample, and the
-image-level transfer coefficient and Spearman at n = 2,563.
+image-level transfer coefficient and Spearman at n = 2,557.
 
 ### D24. The primary quality axis, pinned to an implementation and a number
 
@@ -1929,7 +1929,7 @@ presence of that paragraph and the absence of the two old claims.
 * The tie-corrected normal approximation could report a p below the smallest value the sample
   can produce (0.026 against a floor of 0.031 at six pairs with tied magnitudes), while the
   module's docstring promised it never would. The floor is now applied on that path too; it
-  cannot change an alpha = 0.05 decision at `min_pairs = 6`, and at 2,563 pairs it is immaterial.
+  cannot change an alpha = 0.05 decision at `min_pairs = 6`, and at 2,557 pairs it is immaterial.
 * `per_image_ap`'s docstring said a frame with no ground truth "can be dropped from a paired
   test". `paired_test` refuses the whole row on any non-finite difference, which is the
   behaviour `PAPER_NOTES` describes. The docstring now says that.
