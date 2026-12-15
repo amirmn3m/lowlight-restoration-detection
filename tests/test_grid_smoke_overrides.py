@@ -12,8 +12,6 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import pytest
-
 import run_grid
 from src.config import load_config
 
