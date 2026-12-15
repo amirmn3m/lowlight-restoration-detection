@@ -18,6 +18,7 @@ __all__ = [
     "BASELINE_FOLDER",
     "BASELINE_ROWS",
     "baseline_rows_for",
+    "discard_rows_not_covering",
     "restore_baseline_rows",
     "restore_stage2_runs",
     "scan_for_baseline_rows",
@@ -115,8 +116,65 @@ def restore_baseline_rows(
         destination.mkdir(parents=True, exist_ok=True)
         for chunk in rows[name].glob("chunk_*.npz"):
             shutil.copy2(chunk, destination / chunk.name)
+        # The key as well as the chunks. The cache is keyed on the ground-truth hash, and a
+        # resumed pass discards a row whose key does not match the labels it is about to
+        # score against - which is the only thing that stops a row measured on another
+        # membership from being reused. Copying the chunks alone left the restored cache
+        # with no key, so nothing was compared and nothing was discarded.
+        marker = rows[name] / "fingerprint.json"
+        if marker.is_file():
+            shutil.copy2(marker, destination / marker.name)
         log(f"restored {name} from {rows[name]} ({len(list(destination.glob('chunk_*.npz')))} chunks)")
     return "restored"
+
+
+def discard_rows_not_covering(cache_root: Path, expected_frames: int, log=print) -> list[str]:
+    """Delete the baseline rows whose records do not cover the frames this split holds.
+
+    The cache is keyed on the ground-truth hash, so a row built on another membership is
+    not a row this session may reuse, and :func:`restore_baseline_rows` carries that key
+    with the chunks. This makes the same decision before anything reads the rows, for two
+    reasons: the key is only consulted by a pass that actually resumes, and a session that
+    holds a row of the wrong size should say so when it starts rather than after the
+    twenty-minute recompute it was trying to avoid.
+
+    Args:
+        cache_root: The session's ``outputs/cache/stage3-baseline``.
+        expected_frames: The frames the test split holds, from its membership.
+        log: Callable used for the report lines.
+
+    Returns:
+        The names of the rows whose records were deleted.
+    """
+    from src.stage3 import count_cached_frames
+
+    cache_root = Path(cache_root)
+    if not cache_root.is_dir():
+        return []
+    discarded: list[str] = []
+    for row in sorted(path for path in cache_root.iterdir() if path.is_dir()):
+        chunks = sorted(row.glob("chunk_*.npz"))
+        if not chunks:
+            continue
+        try:
+            covered = count_cached_frames(row)
+            detail = f"{covered} frame(s)"
+        except Exception as exc:  # noqa: BLE001 - an unreadable chunk is a row to recompute
+            covered = -1
+            detail = f"an unreadable set of frames ({exc})"
+        if covered == expected_frames:
+            continue
+        for path in chunks:
+            path.unlink()
+        marker = row / "fingerprint.json"
+        if marker.is_file():
+            marker.unlink()
+        discarded.append(row.name)
+        log(
+            f"{row.name}: its records cover {detail} and this split holds {expected_frames}; "
+            "deleted, not reused"
+        )
+    return discarded
 
 
 #: A Stage 2 run directory is one the trainer produced: it holds the effective config and at
