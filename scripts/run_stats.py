@@ -612,7 +612,11 @@ def markdown_report(
         "every arm drawn from the same distribution, a headline interval excludes zero in more "
         "than half of runs. An interval that excludes zero in a headline row is therefore not "
         "evidence of anything, and the row prints one because the spread between training runs "
-        "is what a reader needs to see, not because it decides anything."
+        "is what a reader needs to see, not because it decides anything. The rank-biserial and "
+        "Cohen's dz intervals in the same row are bootstraps over the same three points, so they "
+        "are as wide as the points allow and no wider: with three pairs the rank-biserial can "
+        "only take the values 0, 0.33, 0.67 and 1, and an interval printed as `-1.00 [-1.00, "
+        "-1.00]` is a value, not a range."
     )
     lines.append("")
     lines.append(
