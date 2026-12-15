@@ -263,3 +263,32 @@ def test_label_anomalies_counts_what_a_run_would_drop_or_double(tmp_path: Path) 
     # The COCO-space tree is written in COCO ids, so the same file is clean when those are
     # the classes the split scores: a range check would call every class above 11 an error.
     assert label_anomalies(labels, [2, 3, 99])["out_of_range"] == 0
+
+
+def test_the_class_map_is_injective_and_names_the_same_coco_id_the_table_uses() -> None:
+    """The map every number depends on: one id per ExDark class, and the id is that class.
+
+    A shifted map would relabel every box in the corpus and the labels would stay
+    self-consistent, so nothing downstream could see it. This pins the two directions
+    against each other and against COCO80_NAMES, which is the only other place the
+    ordering lives.
+    """
+    from src.constants import COCO80_NAMES, EXDARK_CLASSES, EXDARK_TO_COCO, EXDARK_TO_COCO_ID
+
+    assert sorted(EXDARK_TO_COCO) == sorted(EXDARK_CLASSES), "every ExDark class needs a COCO name"
+
+    ids = [EXDARK_TO_COCO_ID[name] for name in EXDARK_CLASSES]
+    assert len(set(ids)) == len(EXDARK_CLASSES), f"two classes share a COCO id: {ids}"
+    assert len(set(EXDARK_TO_COCO.values())) == len(EXDARK_TO_COCO), "two classes share a COCO name"
+
+    for name in EXDARK_CLASSES:
+        coco_id = EXDARK_TO_COCO_ID[name]
+        assert COCO80_NAMES[coco_id] == EXDARK_TO_COCO[name], (
+            f"{name} maps to id {coco_id}, which is {COCO80_NAMES[coco_id]!r} in COCO order, "
+            f"not {EXDARK_TO_COCO[name]!r}"
+        )
+
+    # The reverse map the reports build from the same table must be the exact inverse.
+    reverse = {coco_id: name for name, coco_id in EXDARK_TO_COCO_ID.items()}
+    assert len(reverse) == len(EXDARK_TO_COCO_ID)
+    assert all(reverse[EXDARK_TO_COCO_ID[name]] == name for name in EXDARK_CLASSES)

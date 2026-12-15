@@ -25,7 +25,7 @@ from tqdm import tqdm  # noqa: E402
 
 from src.constants import IMAGE_EXTENSIONS, LIGHTING_TYPES  # noqa: E402
 from src.imaging import open_image  # noqa: E402
-from src.logging_utils import write_json  # noqa: E402
+from src.logging_utils import read_json_or_none, write_json  # noqa: E402
 from src.data.exdark_to_yolo import label_anomalies, load_lighting  # noqa: E402
 from src.data.exclusions import split_membership  # noqa: E402
 from src.plots import (  # noqa: E402
@@ -207,6 +207,55 @@ def _box_centres(yolo_root: Path, logger: logging.Logger) -> np.ndarray | None:
     return np.asarray(centres, dtype=np.float64)
 
 
+def conversion_summary(
+    yolo_root: Path, per_class: pd.DataFrame, class_names: Sequence[str]
+) -> dict[str, Any]:
+    """The conversion's own counts beside the card's, so a lost or relabelled box shows.
+
+    The per-class table the card writes is counted from the converted tree, so it agrees
+    with itself whatever the conversion did. ``conversion_report.json`` holds the counts the
+    converter took from the authors' annotations, and the two are compared here: a
+    difference means a box was dropped, clipped away or written under another class, which
+    no other number in the card would reveal.
+
+    Args:
+        yolo_root: Converted dataset root, where the conversion report sits.
+        per_class: The card's per-class frame, with ``class_name`` and ``boxes``.
+        class_names: Class names in id order.
+
+    Returns:
+        ``{"report": bool, "boxes_total", "clipped_boxes", "dropped_boxes",
+        "per_class_matches", "per_class_differences"}``; ``report`` is false when the tree
+        carries no conversion report, and the comparison is then not claimed.
+    """
+    path = Path(yolo_root) / "conversion_report.json"
+    report = read_json_or_none(path) if path.is_file() else None
+    if not isinstance(report, dict):
+        return {"report": False}
+    per_split = report.get("boxes_per_class") or {}
+    source = {
+        name: int(sum(int(split.get(name) or 0) for split in per_split.values()))
+        for name in class_names
+    }
+    card = {
+        name: int(per_class.loc[per_class["class_name"] == name, "boxes"].sum())
+        for name in class_names
+    }
+    differences = {
+        name: {"card": card[name], "conversion": source[name]}
+        for name in class_names
+        if card[name] != source[name]
+    }
+    return {
+        "report": True,
+        "boxes_total": report.get("boxes_total"),
+        "clipped_boxes": report.get("clipped_boxes"),
+        "dropped_boxes": report.get("dropped_boxes"),
+        "per_class_matches": not differences,
+        "per_class_differences": differences,
+    }
+
+
 def build_exdark_data_card(
     yolo_root: Path,
     out_dir: Path,
@@ -322,6 +371,11 @@ def build_exdark_data_card(
     summary = {
         "dataset": "exdark",
         "measured_images": int(len(images)),
+        # The conversion's own record, kept beside the counts it produced. The per-class table
+        # above is counted from the converted tree, so it agrees with itself by construction;
+        # these numbers come from the authors' annotations at conversion time, and a difference
+        # between the two is the only thing that would show a box lost or relabelled on the way.
+        "conversion": conversion_summary(yolo_root, per_class, class_names),
         "per_split": {
             split: {
                 "measured_images": int((images["split"] == split).sum()),
