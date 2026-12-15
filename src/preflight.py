@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from src.imaging import ImageDecodeError, image_size
+
 __all__ = ["PreflightError", "run_preflight", "expected_recipe_check", "writable_check"]
 
 #: The approved Stage 2 recipe, as one number: the sha256 of the whole Stage 2
@@ -206,11 +208,8 @@ def dimension_histogram(directory: Path, limit: int | None = None) -> dict[tuple
 def _image_size(path: Path) -> tuple[int, int] | None:
     """``(width, height)`` from an image header, or ``None`` when it will not open."""
     try:
-        from PIL import Image
-
-        with Image.open(path) as image:
-            return int(image.width), int(image.height)
-    except Exception:  # noqa: BLE001 - a file that will not open is reported elsewhere
+        return image_size(path)
+    except ImageDecodeError:  # a file that will not open is reported elsewhere
         return None
 
 

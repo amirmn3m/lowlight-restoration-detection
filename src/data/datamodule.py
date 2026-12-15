@@ -32,6 +32,7 @@ from torch.utils.data import DataLoader, Dataset, Sampler
 
 from src.config import Config
 from src.constants import IMAGE_EXTENSIONS, IGNORED_FILENAMES
+from src.imaging import open_image
 
 __all__ = [
     "EpochRandomSampler",
@@ -464,7 +465,9 @@ class LOLPairDataset(Dataset):
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         stem = self.stems[index]
-        with Image.open(self._low_files[stem]) as low_image, Image.open(self._high_files[stem]) as high_image:
+        with open_image(self._low_files[stem], mode="RGB") as low_image, open_image(
+            self._high_files[stem], mode="RGB"
+        ) as high_image:
             low = low_image.convert("RGB")
             high = high_image.convert("RGB")
             if self.crop_size is not None or self.augment:
@@ -521,8 +524,8 @@ class ExDarkImageDataset(Dataset):
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         path = self.files[index]
-        with Image.open(path) as image:
-            picture = image.convert("RGB")
+        with open_image(path, mode="RGB") as image:
+            picture = image
             if self.augment:
                 rng = np.random.default_rng(epoch_seed(self.seed, self.epoch) + index * 7_919)
                 picture, _ = _augment(

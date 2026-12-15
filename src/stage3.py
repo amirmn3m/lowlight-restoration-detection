@@ -51,6 +51,7 @@ import torch
 
 from src.checkpoint import load_payload, verify_digest
 from src.config import Config, PreprocessSpec
+from src.imaging import image_size
 from src.constants import EXDARK_TO_COCO_ID
 from src.crosscheck import score_with_ultralytics
 from src.evaluate import (
@@ -672,8 +673,7 @@ def _source_geometry(gt: Any, start: int, stop: int, working_size: int) -> tuple
     downscaled = 0
     largest = 0.0
     for index in range(start, stop):
-        with Image.open(gt.image_paths[index]) as image:
-            width, height = image.size
+        width, height = image_size(gt.image_paths[index])
         if working_size > 0 and max(width, height) > working_size:
             downscaled += 1
         largest = max(largest, float(width) * float(height))
