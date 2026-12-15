@@ -709,7 +709,7 @@ def complete_stage3_run(runs: Path) -> Path | None:
     """A Stage 3 run that already holds every arm of the grid, newest last.
 
     Reusing it matters: the two published arms cache their per-image records inside the Stage 3
-    run directory, so a second Stage 3 pass would restore and detect 2,563 frames twice over.
+    run directory, so a second Stage 3 pass would restore and detect 2,557 frames twice over.
     A run whose rows are all there but whose per-image records are not is not reusable: Stage 4
     refuses it, so that row has to be measured again.
     """

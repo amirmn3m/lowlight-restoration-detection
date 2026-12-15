@@ -960,7 +960,7 @@ def image_level_transfer(
 
     The proposal defines the coefficient as the slope of the regression of the change in the
     detection score on the change in the quality score. At one point per family per seed it
-    has three points and describes almost nothing; per image it has 2,563, which is the level
+    has three points and describes almost nothing; per image it has 2,557, which is the level
     the sentence in the paper actually claims.
 
     **The pairing is by image identity, not by position.** ``quality`` is keyed by image id, so
