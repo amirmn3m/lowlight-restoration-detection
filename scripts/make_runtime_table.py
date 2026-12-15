@@ -160,6 +160,21 @@ def training_detail(run_dir: Path) -> dict[str, Any]:
     return detail
 
 
+def _whole_number(cell: str) -> int | None:
+    """A CSV cell read as a whole number, or ``None`` when it is not one.
+
+    ``results.csv`` is written by pandas, and an integer column with any empty cell in it - the
+    per-class rows of a measurement table carry no image count - comes back as a float, so the
+    overall row's ``images`` cell reads ``32.0``. ``int("32.0")`` raises, and this table is built
+    from every run directory the grid wrote, so one such cell stopped the compute artifact from
+    being written at all.
+    """
+    try:
+        return int(float(cell))
+    except (TypeError, ValueError):
+        return None
+
+
 def measurement_detail(run_dir: Path) -> dict[str, Any]:
     """Rows, images and comparisons a measurement run produced, from its own files."""
     detail: dict[str, Any] = {}
@@ -178,7 +193,9 @@ def measurement_detail(run_dir: Path) -> dict[str, Any]:
                 if str(row.get("images") or "").strip()
             }
             if len(images) == 1:
-                detail["images_per_row"] = int(images.pop())
+                counted = _whole_number(images.pop())
+                if counted is not None:
+                    detail["images_per_row"] = counted
     stats = read_json(run_dir / "stats.json")
     if stats:
         comparisons = stats.get("comparisons")

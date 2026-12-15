@@ -414,3 +414,35 @@ def test_each_artifact_script_exists_and_has_a_main(name: str) -> None:
     path = SCRIPTS / f"{name}.py"
     assert path.is_file(), f"scripts/{name}.py is missing"
     assert callable(load(name).main)
+
+
+def test_a_results_csv_written_by_pandas_is_read_not_crashed_on(tmp_path: Path) -> None:
+    """The image count arrives as ``32.0``, and the compute table must still be written.
+
+    ``results.csv`` comes out of pandas, and a column of whole numbers with an empty cell in it
+    - the per-class rows carry no image count - is written as a float. ``int("32.0")`` raises,
+    so the first real grid would have stopped the compute artifact at the first run directory
+    it read.
+    """
+    module = load("make_runtime_table")
+    run = write_run(
+        tmp_path,
+        "20261215-010101_stage3",
+        {
+            "stage": "stage3",
+            "started_at": "2026-12-15T01:01:01+02:00",
+            "finished_at": "2026-12-15T01:02:01+02:00",
+            "duration_seconds": 60.0,
+            "device": "cuda",
+            "ok": True,
+        },
+    )
+    (run / "results.csv").write_text(
+        "model,preprocessing,level,class,images,working_size\n"
+        "yolo26s,ae(seed=0),class,people,,640\n"
+        "yolo26s,ae(seed=0),overall,,32.0,640\n",
+        encoding="utf-8",
+    )
+    record = module.run_record(run)
+    assert record["detail"]["rows"] == 1
+    assert record["detail"]["images_per_row"] == 32
