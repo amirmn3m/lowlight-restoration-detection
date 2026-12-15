@@ -446,3 +446,24 @@ def test_a_results_csv_written_by_pandas_is_read_not_crashed_on(tmp_path: Path) 
     record = module.run_record(run)
     assert record["detail"]["rows"] == 1
     assert record["detail"]["images_per_row"] == 32
+
+
+def test_the_scripts_own_run_directory_is_not_a_row_in_its_own_table(tmp_path: Path) -> None:
+    """The table's own run directory is created before the scan and has no ``finished_at``.
+
+    Counting it listed an unfinished run of the table itself, said it never finished, and left
+    the "no run directory held a metadata.json" refusal unreachable, because the list was never
+    empty.
+    """
+    module = load("make_runtime_table")
+    own = write_run(
+        tmp_path,
+        "20261215-040000_runtime",
+        {"stage": "runtime", "started_at": "2026-12-15T04:00:00+02:00", "device": "cpu"},
+    )
+    records, notes = module.collect(tmp_path, None, exclude=own)
+    assert records == []
+    assert notes == []
+    # Without the exclusion it is in the table, which is what the exclusion is for.
+    included, _ = module.collect(tmp_path, None)
+    assert [record["run"] for record in included] == ["20261215-040000_runtime"]
