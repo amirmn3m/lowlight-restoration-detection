@@ -86,6 +86,16 @@ wandb/
 lightning_logs/
 events.out.tfevents.*
 
+# --- Local secrets --------------------------------------------------------
+# A Drive folder id, a token, or any other value that must stay out of a public
+# tree lives in a local .env and is named in the docs by its variable. The code
+# reads none of these by itself; a session exports them. Committed by accident, a
+# .env hands whoever reads this repository a way into an account or a results
+# folder, so the file is ignored here rather than left to a person to remember.
+.env
+.env.*
+!.env.example
+
 # --- The setup log --------------------------------------------------------
 # The bootstrap writes the transcript of its own install here. It names one
 # machine's paths and wheel versions, nothing reads it, and it is the file most
