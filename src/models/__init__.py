@@ -13,8 +13,6 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from torch import nn
-
 from src.models.discriminator import PatchDiscriminator
 from src.models.unet import DEFAULT_CHANNELS, FAMILIES, RestorerOutput, UNetRestorer, count_parameters
 
