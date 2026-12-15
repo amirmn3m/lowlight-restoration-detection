@@ -1,0 +1,64 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "0. Check the GPU",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/check_gpu.py",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "console": "integratedTerminal",
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    },
+    {
+      "name": "1. Full grid (GPU)",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/run_grid.py",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "console": "integratedTerminal",
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    },
+    {
+      "name": "2. Smoke run on the CPU (about 1 minute)",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/run_grid.py",
+      "args": [
+        "--smoke"
+      ],
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "console": "integratedTerminal",
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    },
+    {
+      "name": "3. One family, one seed (AE, seed 0)",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/train_restoration.py",
+      "args": [
+        "--family",
+        "ae",
+        "--seed",
+        "0"
+      ],
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "console": "integratedTerminal",
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    }
+  ]
+}

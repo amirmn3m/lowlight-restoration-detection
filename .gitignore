@@ -105,7 +105,14 @@ htmlcov/
 .ipynb_checkpoints/
 
 # --- Editors and OS -------------------------------------------------------
-.vscode/
+# The VS Code setup is committed on purpose: launch.json, tasks.json, settings.json and
+# extensions.json are the instructions for running this project, not one person's local
+# state. Everything else VS Code writes into .vscode/ (and the .venv it creates) stays out.
+.vscode/*
+!.vscode/launch.json
+!.vscode/tasks.json
+!.vscode/settings.json
+!.vscode/extensions.json
 .idea/
 .DS_Store
 Thumbs.db

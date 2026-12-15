@@ -1,0 +1,166 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Setup: install everything (run once)",
+      "detail": "Runs the nine steps below in order: check Python 3.11, create .venv, PyTorch from the CUDA index, the rest of requirements.txt, one OpenCV (the contrib build), then check the GPU.",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "Setup 1/9: check Python 3.11",
+        "Setup 2/9: create .venv",
+        "Setup 3/9: upgrade pip",
+        "Setup 4/9: PyTorch with CUDA (cu130)",
+        "Setup 5/9: everything else (requirements.txt)",
+        "Setup 6/9: remove every OpenCV distribution",
+        "Setup 7/9: install opencv-contrib last",
+        "Setup 8/9: check cv2.quality is there",
+        "Setup 9/9: check torch sees the GPU"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Setup 1/9: check Python 3.11",
+      "detail": "Stops with a message if 'python' on PATH is not 3.11: requirements.txt pins wheels for it.",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "-c",
+        "import sys; v = '%d.%d.%d' % sys.version_info[:3]; print('python', v); sys.exit('This project needs Python 3.11 (64-bit). The python on PATH is ' + v + '. Install Python 3.11, then run this task again.') if sys.version_info[:2] != (3, 11) else None"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Setup 2/9: create .venv",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "-m",
+        "venv",
+        ".venv"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Setup 3/9: upgrade pip",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "pip",
+        "install",
+        "--upgrade",
+        "pip"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Setup 4/9: PyTorch with CUDA (cu130)",
+      "detail": "The PyPI Windows wheel is CPU-only; this one is the CUDA build the 3060 needs.",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "pip",
+        "install",
+        "torch==2.14.1",
+        "torchvision==0.29.1",
+        "--index-url",
+        "https://download.pytorch.org/whl/cu130"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Setup 5/9: everything else (requirements.txt)",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "pip",
+        "install",
+        "-r",
+        "requirements.txt"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Setup 6/9: remove every OpenCV distribution",
+      "detail": "ultralytics declares opencv-python, so step 5 installs it on top of opencv-contrib-python. Two distributions share one cv2/ directory; all four are removed before the pinned contrib wheel goes back in.",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "pip",
+        "uninstall",
+        "-y",
+        "opencv-python",
+        "opencv-contrib-python",
+        "opencv-python-headless",
+        "opencv-contrib-python-headless"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Setup 7/9: install opencv-contrib last",
+      "detail": "The pinned contrib build, installed last so it is what wrote cv2/.",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "pip",
+        "install",
+        "--force-reinstall",
+        "--no-deps",
+        "opencv-contrib-python==4.14.0.94"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Setup 8/9: check cv2.quality is there",
+      "detail": "BRISQUE lives in cv2.quality, which only the contrib build carries. This prints the OpenCV version and fails if the module is missing.",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-c",
+        "import cv2, cv2.quality; print('opencv', cv2.__version__, 'with cv2.quality')"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Setup 9/9: check torch sees the GPU",
+      "detail": "Prints torch, the CUDA build, the GPU and its VRAM. Exits non-zero if PyTorch cannot see the GPU.",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "scripts\\check_gpu.py"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    }
+  ]
+}

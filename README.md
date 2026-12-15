@@ -27,7 +27,7 @@ Stages 2 to 4 train the three restoration families, measure the detector on thei
 run the paired statistics. Every number in the thesis comes from a run of one of the scripts
 here, and every run records the commit that produced it.
 
-**Clone it.** The repository is private, so sign in to an account that has access first:
+**Clone it.** The repository is public:
 
 ```bash
 git clone https://github.com/amirmn3m/lowlight-restoration-detection.git
@@ -42,7 +42,8 @@ imports it. There is no dependency guard before that point and no fallback: the 
 that is missing is the error you see. `python scripts/check_gpu.py` is the quickest way to prove
 torch and the GPU are there before starting.
 
-One command then runs the whole grid, in order, and is safe to run again after a crash:
+One command then runs the whole grid, in order, and is safe to run again after a crash (in VS
+Code this is one launch configuration: section 0b):
 
 ```bash
 python run_grid.py
@@ -127,6 +128,64 @@ Nothing in the code names a path outside the checkout: the project root is found
 that is running (`Path(__file__).resolve().parents[1]`), and every data and output path is
 resolved from `configs/base.yaml`'s `paths.data_root` and `outputs.root`, which are relative.
 
+## 0b. Running in VS Code (Windows 11)
+
+Steps 1 to 3 are one-time. After them, a run is: open the folder, press F5, pick a
+configuration. The `.vscode/` files are committed, so they are already there after the clone:
+`tasks.json` holds the install, `launch.json` holds the runs, `settings.json` points the editor at
+the project's `.venv`.
+
+**1. Install what VS Code needs.** VS Code, the Python extension (VS Code offers it when the
+folder opens; `.vscode/extensions.json` names it), Python 3.11 64-bit, and an NVIDIA driver -
+`nvidia-smi` must work in a terminal.
+
+**2. Open the folder, not a file.** File > Open Folder, on the clone. Every run needs the project
+root as its working directory, because the configs, the data paths and the run directories are
+all relative to it. Keep the path short, such as `C:\thesis\lowlight-restoration-detection`: the
+converted dataset paths are deep enough to reach the Windows 260-character limit (section 9).
+
+**3. Install the environment.** Terminal > Run Task > **Setup: install everything (run once)**.
+It creates `.venv`, installs PyTorch from the CUDA index, installs the rest of
+`requirements.txt`, leaves exactly one OpenCV in the environment and finishes by printing the
+GPU. It needs internet and about 6 GB of disk, mostly the CUDA wheel, and takes 10 to 20 minutes
+on a normal connection; running it a second time is safe. It runs the commands of section 2, in
+an order that matters in two places: PyTorch comes from the CUDA
+index, because the PyPI Windows wheel is CPU-only and would make every run 20 to 40 times slower
+while still working, and the OpenCV step comes last, because `ultralytics` installs
+`opencv-python` on top of `opencv-contrib-python` and would take `cv2.quality` (BRISQUE) with it.
+If the last task does not end with the GPU's name and "The pipeline can use this GPU.", stop and
+read what it printed.
+
+**4. Run it.** Run and Debug (Ctrl+Shift+D), choose a configuration in the dropdown, press F5
+(Ctrl+F5 runs it without the debugger, which is marginally faster for a long run).
+
+| Configuration | What it does | How long |
+| --- | --- | --- |
+| **0. Check the GPU** | prints Python, torch, the CUDA build, the GPU and its VRAM | seconds |
+| **1. Full grid (GPU)** | the whole pipeline: data, the VRAM probe, three training runs, eval15, the detector rows, the statistics, the figures | several hours on the 3060 |
+| **2. Smoke run on the CPU (about 1 minute)** | proves the plumbing on a synthetic tree, on the CPU, without touching the real data | about a minute |
+| **3. One family, one seed (AE, seed 0)** | one Stage 2 training run: the first real look | one GPU session |
+
+Run **2** once before the full grid: it writes its own tree under `data/smoke` and cannot disturb
+the real data. Every number it produces is meaningless, and it says so; what it proves is that
+the environment, the resume and the run directories work. For a different family in **3**, change
+`ae` to `vae` or `gan` in the configuration's `args`.
+
+The configurations pass the commands of section 3, not variants of them: **1** passes no
+arguments at all (`run_grid.py` defaults to `--device cuda` and stops rather than fall back to
+the CPU), **2** passes `--smoke`, and **3** is `scripts/train_restoration.py --family ae --seed 0`.
+**3** runs the training script and not `run_grid.py` on purpose: `run_grid.py` has no `--family`
+flag and rejects one, because it runs the whole grid; the family and the seed are arguments of
+`scripts/train_restoration.py`.
+
+**5. When a run stops.** Read the `STOPPED:` block: it names the step, the exit status and what
+to do about it. Fix that, then press F5 again with the same configuration. Every step that can
+resume, resumes, and nothing already finished is thrown away.
+
+**6. Where the results are.** `outputs/runs/<timestamp>_<stage>/`, listed in the Explorer pane;
+`run_grid.py` prints the paths of the table, the statistics report and the figures when it
+finishes. Sections 4 and 15 say what each file is.
+
 ---
 
 ## 1. Prerequisites
@@ -145,6 +204,9 @@ Everything is pinned in `requirements.txt`, and in `requirements-colab.txt` for 
 
 ## 2. One-time setup
 
+In VS Code this is one task (**Setup: install everything (run once)**, section 0b). The commands
+below are what it runs, in that order, for anyone working from a terminal.
+
 Run these from the project root in PowerShell.
 
 ```powershell
@@ -160,6 +222,16 @@ pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytor
 
 # 3. everything else
 pip install -r requirements.txt
+
+# 4. one OpenCV, and it is the contrib build. ultralytics declares opencv-python as a
+#    dependency, so step 3 installs that on top of opencv-contrib-python; two distributions
+#    share one cv2/ directory, and whichever wrote last decides whether cv2.quality (BRISQUE)
+#    is there. Remove all of them and reinstall the pinned contrib wheel last.
+pip uninstall -y opencv-python opencv-contrib-python opencv-python-headless opencv-contrib-python-headless
+pip install --force-reinstall --no-deps opencv-contrib-python==4.14.0.94
+
+# and prove it: this prints 4.14.0 and fails if cv2.quality is missing
+python -c "import cv2, cv2.quality; print(cv2.__version__)"
 ```
 
 If PowerShell refuses to activate the environment, run once:
