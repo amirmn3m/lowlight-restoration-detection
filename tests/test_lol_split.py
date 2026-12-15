@@ -231,3 +231,15 @@ def test_a_swapped_pair_is_caught_by_the_check() -> None:
     # and a rewritten fingerprint that does not match the lists is caught on its own
     forged = dict(document, fingerprint="0" * 64)
     assert any("fingerprint" in p for p in check_split_document(forged, stems, seed=7, val_count=9))
+
+
+def test_a_split_half_that_is_not_a_list_is_refused(tmp_path: Path) -> None:
+    """A wrong type is not an empty half.
+
+    ``load_split_file`` reads ``not isinstance(document.get(key), list) or not document[key]``,
+    and no test handed it a non-list, so the type half of that check was never exercised.
+    """
+    path = tmp_path / "split.json"
+    path.write_text(json.dumps({"train": "0001", "val": ["0002"]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="non-empty list of stems"):
+        load_split_file(path)
