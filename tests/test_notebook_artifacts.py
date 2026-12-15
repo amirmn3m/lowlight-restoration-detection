@@ -184,3 +184,94 @@ def test_the_four_scripts_run_where_the_docs_say_they_do() -> None:
     docs = (ROOT / "docs" / "PAPER_ARTIFACTS.md").read_text(encoding="utf-8")
     assert "colab_full_grid.ipynb" in docs
     assert "artifact_step" in docs
+
+
+#: The post-hoc tables: each reads a finished run and writes a run directory of its own. They are
+#: not grid steps, so a hand run is the only way they are produced - and a table nobody can find
+#: is the same as one that does not exist.
+POST_HOC = (
+    ("make_per_image_table.py", "per_image_scores.csv"),
+    ("make_frame_list.py", "frames.csv"),
+    ("make_claim_index.py", "claims.csv"),
+    ("make_restoration_pixel_summary.py", "pixel_summary.csv"),
+)
+
+
+@pytest.mark.parametrize("script,table", POST_HOC)
+def test_the_post_hoc_tables_are_documented_with_their_command(
+    script: str, table: str
+) -> None:
+    """The run notes name the script, the command line and the file it writes."""
+    notes = (ROOT / "RUN_STAGE3.md").read_text(encoding="utf-8")
+    assert f"scripts/{script}" in notes, f"RUN_STAGE3.md does not name {script}"
+    assert table in notes, f"RUN_STAGE3.md does not name the {table} it writes"
+    assert (ROOT / "scripts" / script).is_file()
+
+
+def test_the_post_hoc_scripts_are_not_grid_steps() -> None:
+    """They read what the grid measured; running them inside it would make them part of a run."""
+    grid = (ROOT / "run_grid.py").read_text(encoding="utf-8")
+    for script, _ in POST_HOC:
+        assert script not in grid, f"run_grid.py runs {script}, which is post-hoc analysis"
+
+
+def test_the_zip_cell_packs_the_post_hoc_tables() -> None:
+    """A hand run writes a run directory; the packing cell has to know those file names."""
+    source = cell_with("lowlight-grid-results-")
+    for _, table in POST_HOC:
+        assert f'"{table}"' in source, f"the zip cell does not pack {table}"
+    for companion in ("per_image_scores.json", "frames.json", "claims.json", "pixel_summary.md"):
+        assert f'"{companion}"' in source, f"the zip cell does not pack {companion}"
+
+
+def test_the_zip_cell_carries_the_row_level_files_the_reports_read() -> None:
+    """quality.json is the input behind the transfer coefficient, and it sits four levels down."""
+    source = cell_with("lowlight-grid-results-")
+    assert '"quality.json"' in source, "the zip cell does not pack each row's quality.json"
+    assert "ROW_FILES" in source, "the row-level rule has to be named, not inlined in the condition"
+    assert "baseline_reproduction_" in source, "the per-variant baseline rows do not travel"
+    assert "per_variant" in source
+
+
+def test_the_packing_rule_takes_a_row_file_and_leaves_a_checkpoint(tmp_path: Path) -> None:
+    """Run the notebook's own copy loop: it must reach four levels down and stop at the binaries."""
+    import shutil
+
+    source = cell_with("lowlight-grid-results-")
+    start = source.index("# What each run directory contributes")
+    end = source.index("if STAGE3_RUN is not None:")
+    runs = tmp_path / "runs"
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def touch(relative: str) -> None:
+        path = runs / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+
+    touch("20261215-090000_stage3/stage3.json")
+    touch("20261215-090000_stage3/baseline_reproduction_yolo26s_gamma.csv")
+    touch("20261215-090000_stage3/cache/chunk_0.npz")
+    touch("20261215-090010_stage2-ae/stage3/yolo26s__last/quality.json")
+    touch("20261215-090010_stage2-ae/stage3/yolo26s__last/row.json")
+    touch("20261215-090100_per_image_table/per_image_scores.csv")
+    touch("20261215-090200_frame_list/frames.csv")
+    touch("20261215-090300_claim_index/claims.csv")
+    touch("20261215-090400_pixel-summary/pixel_summary.csv")
+
+    exec(source[start:end], {"RUNS": runs, "OUT": out, "shutil": shutil, "Path": Path})
+    copied = {str(path.relative_to(out)) for path in (out / "runs").rglob("*") if path.is_file()}
+    for wanted in (
+        "runs/20261215-090000_stage3/baseline_reproduction_yolo26s_gamma.csv",
+        "runs/20261215-090010_stage2-ae/stage3/yolo26s__last/quality.json",
+        "runs/20261215-090100_per_image_table/per_image_scores.csv",
+        "runs/20261215-090200_frame_list/frames.csv",
+        "runs/20261215-090300_claim_index/claims.csv",
+        "runs/20261215-090400_pixel-summary/pixel_summary.csv",
+    ):
+        assert wanted in copied, f"the packing cell did not copy {wanted}"
+    for unwanted in (
+        "runs/20261215-090000_stage3/cache/chunk_0.npz",
+        "runs/20261215-090010_stage2-ae/stage3/yolo26s__last/row.json",
+    ):
+        assert unwanted not in copied, f"the packing cell copied {unwanted}"

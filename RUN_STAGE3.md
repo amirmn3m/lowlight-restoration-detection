@@ -64,7 +64,26 @@ The same scenes raw, raw with the detector's boxes, and restored with the boxes,
 family and seed. It reads the same deterministic scene sample the Stage 1 grid uses, so the two
 figures line up.
 
-## 4. A smoke test, on any machine, in a minute
+## 4. The four tables a reader rebuilds afterwards
+
+These read a finished run and write a run directory of their own. None of them is a step in
+`run_grid.py`, and none of them measures anything: they exist so a reader can check a number
+instead of taking it. Run them once the grid has finished, from the project root.
+
+| what it writes | the command | what it is for |
+| --- | --- | --- |
+| `<stamp>_per_image_table/per_image_scores.csv` | `python scripts/make_per_image_table.py --stage3-run outputs/runs/<stamp>_stage3` | one row per frame, detector, arm, seed and class, scored with the report's own functions, so an interval can be recomputed in a spreadsheet |
+| `<stamp>_frame_list/frames.csv` | `python scripts/make_frame_list.py --stage3-run outputs/runs/<stamp>_stage3` | each row's frames with their sha256, so membership can be diffed between two runs instead of trusted |
+| `<stamp>_claim_index/claims.csv` | `python scripts/make_claim_index.py --run outputs/runs/<stamp>_stage4` | for every number a report prints, the artifact, row and field it came from; a number that matches nothing is listed as `unmatched` rather than dropped |
+| `<stamp>_pixel-summary/pixel_summary.csv` | `python scripts/make_restoration_pixel_summary.py` | what each arm did to the pixels - luminance shift, share of pixels moved, the same over dark pixels - so two arms that are different treatments stop looking alike |
+
+All four take the shared `--config` and `--override` flags. Each refuses rather than shortening its
+table: a cache that is missing, unreadable or holds a different number of frames stops the run,
+because a shorter table is a sample nobody chose. The first three need only the Stage 3 or Stage 4
+run directory; the pixel summary re-reads the checkpoints, so it needs the Stage 2 runs on disk and
+a GPU (`--allow-cpu` to do it anyway).
+
+## 5. A smoke test, on any machine, in a minute
 
 ```powershell
 python scripts/dry_run_stage2.py --epochs 1 --keep                # tiny throwaway checkpoints
