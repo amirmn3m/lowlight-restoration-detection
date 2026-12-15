@@ -10,6 +10,7 @@ list leaves no pair crossing a split boundary.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from src.config import RestorationDataConfig, load_config
+from src.config import Config, RestorationDataConfig, load_config
 from src.data.exclusions import (
     Exclusion,
     ExclusionError,
@@ -25,7 +26,6 @@ from src.data.exclusions import (
     configured_split_sizes,
     count_splits,
     describe_exclusions,
-    load_configured_exclusions,
     load_exclusions,
     split_membership,
 )
@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs" / "stage1.yaml"
 EXCLUSIONS = ROOT / "configs" / "exdark_excluded_images.json"
 CHILD = ROOT / "tests" / "membership_child.py"
+LOGGER = logging.getLogger("tests.test_exclusions")
 
 #: The ten pairs from DEFECTS.md D49, with each side's split read from the official
 #: imageclasslist.txt (1 = train, 2 = val, 3 = test). D49 recorded four of these with
@@ -202,31 +203,56 @@ def _raw_tree(tmp_path: Path, membership: dict[str, str]) -> Path:
     return raw
 
 
-def test_the_verifier_counts_the_split_a_run_uses(tmp_path: Path) -> None:
-    """The split-size check compares against the official totals minus the exclusions."""
-    from src.data.verify import verify_exdark
+def test_the_verifier_counts_the_split_a_run_uses(tmp_path: Path, smoke_config: Config) -> None:
+    """The split-size check compares against the official totals minus the exclusions.
 
-    membership = _classlist()
-    raw = _raw_tree(tmp_path, membership)
+    The check this holds is ``exdark.split_sizes``: it compared a run's membership with the
+    download's own totals, which the ten excluded frames made every correct run fail. The
+    fixture takes one validation frame out of its split, so the expectation the verifier
+    prints has to be the official validation count minus one, and has to say why.
+    """
+    from src.data.verify import OFFICIAL_SPLIT_IMAGES, verify_exdark
 
+    exclusions = tmp_path / "one_duplicate.json"
+    exclusions.write_text(
+        json.dumps(
+            {
+                "excluded": [
+                    {
+                        "image": "2015_10003.jpg",
+                        "split": "val",
+                        "duplicate_of": "2015_10001.jpg",
+                        "duplicate_split": "train",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
     config = load_config(
         CONFIG,
         [
-            f"paths.data_root={tmp_path}",
+            f"paths.data_root={smoke_config.paths.data_root}",
             "device=cpu",
             "num_workers=0",
-            "data.exdark.annotations_source=mirror",
-            f"data.exdark.exclusions_file={EXCLUSIONS}",
+            "conversion.sample_count=1",
+            f"data.exdark.exclusions_file={exclusions}",
+            "data.lol.expected_pairs={our485: 1, eval15: 1}",
+            "evaluation.bootstrap_iterations=25",
         ],
     )
-    kept, excluded = split_membership(
-        raw / "imageclasslist.txt",
-        config.data.split_map,
-        config.project_root,
-        str(EXCLUSIONS),
-    )
-    assert len(excluded) == 10
-    assert len(kept) == len(membership) - 10
+    checks = {
+        check.name: check
+        for check in verify_exdark(config, LOGGER, check_official_totals=True)
+    }
+    sizes = checks["exdark.split_sizes"]
+    expected = dict(OFFICIAL_SPLIT_IMAGES)
+    expected["val"] -= 1
+    assert "minus 1 duplicate(s)" in sizes.detail
+    assert str(expected) in sizes.detail
+    # The fixture is sixteen frames, so the count cannot match the published totals. What
+    # this holds is the expectation the count is compared against, which is the fault.
+    assert sizes.ok is False
 
 
 def test_the_split_sizes_count_the_membership_and_not_the_download(tmp_path: Path) -> None:
