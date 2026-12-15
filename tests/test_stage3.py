@@ -687,6 +687,77 @@ def _row(model: str, family: str, seed: int, map50: float, epoch: int = 100) -> 
     }
 
 
+def test_the_table_refuses_a_baseline_measured_at_another_frame_size() -> None:
+    """A restored row at 640 beside a baseline at native size is not one experiment.
+
+    The headline table used to take its baseline lines from the Stage 1 run, which measures
+    at native frame size, and print them above restored rows measured at
+    ``stage3.working_size`` under a note claiming the two had the same width and height.
+    Stage 4 already refused to compute that pairing (``require_same_geometry``); the table
+    now refuses to be built from it, naming both rows.
+    """
+    rows = [{**_row("yolo26s", "ae", 0, 0.30), "working_size": 640}]
+    baseline = [
+        {
+            "model": "yolo26s",
+            "preprocessing": "none",
+            "level": "overall",
+            "class": "ALL",
+            "map50": 0.12,
+            "map50_low": 0.10,
+            "map50_high": 0.14,
+            "map50_95": 0.06,
+            "map50_95_low": 0.05,
+            "map50_95_high": 0.07,
+            "images": 2563,
+        }
+    ]
+
+    with pytest.raises(ValueError, match="different working sizes"):
+        aggregate_table(rows, baseline)
+
+    # And the same two at one size are a table.
+    baseline[0]["working_size"] = 640
+    table = aggregate_table(rows, baseline)
+    assert table["baseline"] and table["families"]
+
+
+def test_the_table_says_when_it_has_no_comparison_baseline() -> None:
+    """Falling back to the Stage 1 rows silently is the same defect the guard prevents."""
+    table = aggregate_table([{**_row("yolo26s", "ae", 0, 0.30), "working_size": 640}], [])
+    text = table_markdown(table)
+
+    assert "no comparison baseline" in text
+    assert "native frame size" in text
+
+
+def test_the_table_describes_the_geometry_it_actually_has() -> None:
+    """With a working size the note must say downscaled, not native: it said native."""
+    rows = [{**_row("yolo26s", "ae", 0, 0.30), "working_size": 640}]
+    baseline = [
+        {
+            "model": "yolo26s",
+            "preprocessing": "none",
+            "level": "overall",
+            "class": "ALL",
+            "map50": 0.12,
+            "map50_low": 0.10,
+            "map50_high": 0.14,
+            "map50_95": 0.06,
+            "map50_95_low": 0.05,
+            "map50_95_high": 0.07,
+            "images": 2563,
+            "working_size": 640,
+        }
+    ]
+
+    text = table_markdown(aggregate_table(rows, baseline))
+
+    assert "downscaled so its long side is at most **640 px**" in text
+    assert "has the native width and height of the raw frame in the baseline row" not in text
+    assert "this run's own re-measurement at that size" in text
+
+
 def test_the_table_averages_over_seeds_and_counts_each_seed_once() -> None:
     rows = [
         _row("yolo26s", "ae", 0, 0.30),
