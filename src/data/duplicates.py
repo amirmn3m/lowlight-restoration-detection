@@ -340,11 +340,6 @@ class DuplicateScan:
         """Groups whose members do not all live in one split."""
         return [group for group in self.groups if group.cross_split]
 
-    @property
-    def rejected_pairs(self) -> int:
-        """Candidates the hash nominated and the pixels did not support."""
-        return self.candidate_pairs - self.confirmed_pairs
-
     def describe(self) -> str:
         """The sentence a verification report carries: method, numbers, and the pairs."""
         detail = (

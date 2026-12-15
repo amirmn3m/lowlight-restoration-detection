@@ -68,10 +68,6 @@ class ModelEMA:
             else:
                 value.copy_(source)
 
-    def copy_to(self, model: nn.Module) -> None:
-        """Overwrite ``model``'s weights with the averaged ones."""
-        model.load_state_dict(self.module.state_dict())
-
     def state_dict(self) -> dict:
         """Everything needed to resume the average."""
         return {"module": self.module.state_dict(), "decay": self.decay, "updates": self.updates}

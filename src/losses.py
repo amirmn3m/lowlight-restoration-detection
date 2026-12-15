@@ -44,7 +44,7 @@ Two notes on choices a reader would otherwise have to guess:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Mapping, Sequence
+from typing import Sequence
 
 import torch
 import torch.nn.functional as F
@@ -363,7 +363,3 @@ class RestorationObjective(nn.Module):
         # individual terms explain it.
         terms = {"loss": float(total.detach()), **terms}
         return LossBreakdown(total=total, terms=terms)
-
-    def as_mapping(self) -> Mapping[str, float]:
-        """The weights, for logging."""
-        return dict(self.weights)
