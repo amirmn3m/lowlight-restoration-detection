@@ -502,8 +502,10 @@ def data_check(project: Path) -> tuple[bool, str, str]:
             problems.append(
                 f"stage3.working_size is {configured} px but this split's own distribution "
                 f"points at {recommended} px (modal long side, rounded up to a multiple of 32, "
-                "clamped to [640, 2048]). Either set it to the recommended size or record why "
-                "not - the row will carry whichever number is configured"
+                "clamped to [640, 2048]). Either set it to the recommended size, or change the "
+                "rule itself (recommended_working_size in src/preflight.py) if the split has "
+                "changed: there is no override key, so this gate keeps failing until the two "
+                "numbers agree"
             )
     # Instance areas, counted the way the published ExDark numbers are counted: COCO's
     # thresholds on boxes scaled to the frame the detector is shown. Printed beside the
