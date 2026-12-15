@@ -68,7 +68,7 @@ from src.evaluate_restoration import (
 )
 from src.logging_utils import read_json_or_none, write_json, write_json_atomic
 from src.metrics import COCO_IOU_THRESHOLDS, ImageRecord
-from src.paths import record_path
+from src.paths import record_path, resolve_recorded_path
 from src.preprocess import describe as describe_preprocess
 from src.models import build_restorer, count_parameters
 from src.runtime import resolve_device
@@ -2277,6 +2277,37 @@ def read_cached_records(cache_dir: Path) -> list[ImageRecord]:
     for path in paths:
         records.extend(_load_records(path))
     return records
+
+
+def recorded_cache(entry: Mapping[str, Any], root: str | Path) -> Path:
+    r"""One ``per_image.json`` row's cache directory, resolved against the project reading it.
+
+    The index records each row's cache relative to the project root (see :mod:`src.paths`), so
+    a grid measured on one machine is analysed on another. Every reader of the index goes
+    through here: opening the recorded string as a plain path works only when the process
+    happens to run from the project root, and a script started anywhere else then finds no
+    chunks for any row and writes an empty table with a note instead of an error.
+
+    Args:
+        entry: One row of the index, holding the ``cache`` it recorded.
+        root: Project root the recorded path is relative to.
+
+    Returns:
+        The row's cache directory, as an absolute path on this machine.
+
+    Raises:
+        FileNotFoundError: when the record is absolute for another platform - ``C:\...`` read
+            here, or ``/content/...`` read on Windows - so the chunks are not on this machine
+            at all. Joining that under the project would name a directory that cannot exist
+            and report the chunks as simply missing.
+    """
+    cache = resolve_recorded_path(str(entry["cache"]), root)
+    if not cache.is_absolute():
+        raise FileNotFoundError(
+            f"per_image.json records this row's cache as {entry['cache']}, an absolute path "
+            "from another machine, so it is not on this one"
+        )
+    return cache
 
 
 def require_same_geometry(rows: Sequence[dict[str, Any]]) -> int:

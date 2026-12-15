@@ -236,3 +236,122 @@ def test_verify_accepts_the_data_yaml_it_wrote_itself(config) -> None:
     checks = {check.name: check for check in verify_converted(config, LOGGER)}
 
     assert checks["yolo.data_yaml_path"].ok is True
+
+
+# ---------------------------------------------------------------------------------------------
+# the readers of the index, which used to open the record as a plain path
+# ---------------------------------------------------------------------------------------------
+def _cached_row(directory: Path, frames: int = 2) -> None:
+    """One real chunk of ``frames`` records, as Stage 3 writes it."""
+    import numpy as np
+
+    directory.mkdir(parents=True, exist_ok=True)
+    np.savez(
+        directory / f"chunk_{0:05d}_{frames:05d}.npz",
+        image_id=np.array([f"image-{index}" for index in range(frames)]),
+        brightness=np.full(frames, 0.1, dtype=np.float64),
+        image_area=np.full(frames, 640.0 * 480.0, dtype=np.float64),
+        n_gt=np.ones(frames, dtype=np.int64),
+        n_pred=np.ones(frames, dtype=np.int64),
+        gt_boxes=np.tile(np.array([[10.0, 10.0, 50.0, 50.0]]), (frames, 1)),
+        gt_classes=np.zeros(frames, dtype=np.int64),
+        pred_boxes=np.tile(np.array([[10.5, 10.5, 50.5, 50.5]]), (frames, 1)),
+        pred_classes=np.zeros(frames, dtype=np.int64),
+        pred_scores=np.full(frames, 0.9, dtype=np.float64),
+    )
+
+
+def _index(run_dir: Path, rows: list[dict]) -> Path:
+    """Write a ``per_image.json`` the way a Stage 3 run does."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    written = run_dir / "per_image.json"
+    written.write_text(json.dumps(per_image_index(rows)), encoding="utf-8")
+    return written
+
+
+def test_a_recorded_cache_resolves_against_the_project_root_not_the_cwd(tmp_path: Path) -> None:
+    """The rule every reader of the index uses: resolve, then refuse the cross-machine case."""
+    from src.stage3 import recorded_cache
+
+    root = tmp_path / "project"
+    entry = {"cache": "outputs/cache/stage3-baseline/yolo26s-none"}
+    elsewhere = tmp_path / "somewhere-else"
+    elsewhere.mkdir()
+    os.chdir(elsewhere)
+    try:
+        assert recorded_cache(entry, root) == root / entry["cache"]
+    finally:
+        os.chdir(Path(__file__).resolve().parents[1])
+
+
+def test_a_recorded_cache_from_another_machine_is_refused_by_name(tmp_path: Path) -> None:
+    """A row measured elsewhere is not a row with no chunks; the message has to say which."""
+    from src.stage3 import recorded_cache
+
+    with pytest.raises(FileNotFoundError) as excinfo:
+        recorded_cache({"cache": FOREIGN_ABSOLUTE}, tmp_path)
+
+    assert "another machine" in str(excinfo.value)
+    assert FOREIGN_ABSOLUTE in str(excinfo.value)
+
+
+def test_the_mde_differences_are_read_from_the_project_root(tmp_path: Path) -> None:
+    """Run from another directory, the MDE script found no chunks in any row.
+
+    It opened the index's record as a plain path while ``run_stats.py`` resolved the same
+    record against the project root, so the same run produced a report there and an empty
+    table with a note here.
+    """
+    script = Path(__file__).resolve().parents[1] / "scripts" / "make_mde.py"
+    spec = importlib.util.spec_from_file_location("_make_mde_cwd", script)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+
+    root = tmp_path / "project"
+    baseline_cache = root / "outputs" / "cache" / "stage3-baseline" / "yolo26s-none"
+    arm_cache = root / "outputs" / "cache" / "stage3" / "yolo26s-ae"
+    _cached_row(baseline_cache)
+    _cached_row(arm_cache)
+    run_dir = root / "outputs" / "runs" / "20261215-051025_stage3"
+    _index(
+        run_dir,
+        [
+            {
+                "detector": "yolo26s",
+                "preprocessing": "none",
+                "family": None,
+                "seed": None,
+                "images": 2,
+                "cache": record_path(baseline_cache, root),
+                "kind": "baseline",
+            },
+            {
+                "detector": "yolo26s",
+                "preprocessing": "ae(seed=0)",
+                "family": "ae",
+                "seed": 0,
+                "images": 2,
+                "cache": record_path(arm_cache, root),
+                "kind": "restoration",
+            },
+        ],
+    )
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.chdir(elsewhere)
+    try:
+        arms, notes = module.arm_differences(
+            run_dir,
+            detector="yolo26s",
+            baseline="none",
+            metrics=("map50",),
+            root=root,
+        )
+    finally:
+        os.chdir(Path(__file__).resolve().parents[1])
+
+    assert notes == []
+    assert [arm["arm"] for arm in arms] == ["ae(seed=0)"]
+    assert arms[0]["pairs"] == 2

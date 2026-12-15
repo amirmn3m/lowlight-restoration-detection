@@ -49,7 +49,7 @@ from src.cli import add_config_arguments, finish_run, read_config, start_run  # 
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
 from src.logging_utils import write_json, write_text  # noqa: E402
 from src.metrics import match_predictions  # noqa: E402
-from src.stage3 import read_cached_records, require_same_frames  # noqa: E402
+from src.stage3 import read_cached_records, recorded_cache, require_same_frames  # noqa: E402
 from src.stats import per_image_ap  # noqa: E402
 
 #: The IoU the lost-detection count is taken at, the headline threshold of the paper.
@@ -199,6 +199,32 @@ def arm_failures(
         "frames_missing": int(sum(1 for row in rows if not row["frame_on_disk"])),
     }
     return {"summary": summary, "rows": rows}
+
+
+def arm_records(
+    entry: dict[str, Any], root: Path, label: str, notes: list[str]
+) -> list[Any] | None:
+    """One row's cached per-image records, or ``None`` with a note saying why there are none.
+
+    The cache directory is resolved against the project root, the rule ``run_stats.py``
+    follows: the index records it relative to the root, so opening the record as a plain path
+    finds it only from the project root, and from any other directory this table came out
+    empty with a note that read like a missing measurement.
+
+    Args:
+        entry: One ``per_image.json`` row.
+        root: Project root the recorded path is relative to.
+        label: How the row is named in a note, such as ``yolo26s/ae(seed=0)``.
+        notes: The report's notes, appended to when the records cannot be read.
+
+    Returns:
+        The row's records, or ``None`` when the row has no per-image data here.
+    """
+    try:
+        return read_cached_records(recorded_cache(entry, root))
+    except FileNotFoundError as exc:
+        notes.append(f"{label}: {exc}")
+        return None
 
 
 def failures_markdown(
@@ -370,12 +396,10 @@ def main(argv: list[str] | None = None) -> int:
                 "can be compared with it. Re-run Stage 3 without --no-baseline-per-image."
             )
             continue
-        try:
-            baseline_records = read_cached_records(Path(str(reference[0]["cache"])))
-        except FileNotFoundError:
-            notes.append(
-                f"{detector}/{args.baseline}: no cached chunks in {reference[0]['cache']}"
-            )
+        baseline_records = arm_records(
+            reference[0], cfg.project_root, f"{detector}/{args.baseline}", notes
+        )
+        if baseline_records is None:
             continue
         wanted = set(args.arm) if args.arm else None
         for entry in mine:
@@ -384,10 +408,8 @@ def main(argv: list[str] | None = None) -> int:
             label = str(entry["preprocessing"])
             if wanted is not None and label not in wanted:
                 continue
-            try:
-                records = read_cached_records(Path(str(entry["cache"])))
-            except FileNotFoundError:
-                notes.append(f"{detector}/{label}: no cached chunks in {entry['cache']}")
+            records = arm_records(entry, cfg.project_root, f"{detector}/{label}", notes)
+            if records is None:
                 continue
             try:
                 result = arm_failures(

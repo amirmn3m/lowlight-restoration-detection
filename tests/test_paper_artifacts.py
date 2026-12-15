@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import os
 import re
 from pathlib import Path
 
@@ -529,3 +530,57 @@ def test_the_mde_report_states_the_frame_count_it_measured() -> None:
     )
     assert "2,563" not in text
     assert "about these 32 frames" in text
+
+
+def test_the_failure_cases_read_the_cache_from_the_project_root(tmp_path: Path) -> None:
+    """From any directory, a row's cache is the one the project root resolves it to.
+
+    The MDE script and this one opened the index's recorded cache as a plain path while
+    ``run_stats.py`` resolved it against the project root, so a run analysed from anywhere but
+    the project root produced no rows and a note that read like a missing measurement.
+    """
+    module = load("find_failure_cases")
+    root = tmp_path / "project"
+    cache = root / "outputs" / "cache" / "stage3" / "yolo26s-ae"
+    cache.mkdir(parents=True)
+    np.savez(
+        cache / "chunk_00000_00002.npz",
+        image_id=np.array(["image-0", "image-1"]),
+        brightness=np.full(2, 0.1),
+        image_area=np.full(2, 640.0 * 480.0),
+        n_gt=np.ones(2, dtype=np.int64),
+        n_pred=np.ones(2, dtype=np.int64),
+        gt_boxes=np.tile(np.array([[10.0, 10.0, 50.0, 50.0]]), (2, 1)),
+        gt_classes=np.zeros(2, dtype=np.int64),
+        pred_boxes=np.tile(np.array([[10.5, 10.5, 50.5, 50.5]]), (2, 1)),
+        pred_classes=np.zeros(2, dtype=np.int64),
+        pred_scores=np.full(2, 0.9),
+    )
+    entry = {"detector": "yolo26s", "preprocessing": "ae(seed=0)", "cache": "outputs/cache/stage3/yolo26s-ae"}
+    notes: list[str] = []
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    cwd = Path.cwd()
+    os.chdir(elsewhere)
+    try:
+        records = module.arm_records(entry, root, "yolo26s/ae(seed=0)", notes)
+    finally:
+        os.chdir(cwd)
+
+    assert notes == []
+    assert records is not None and len(records) == 2
+
+
+def test_a_row_with_no_cache_is_a_note_not_an_exception(tmp_path: Path) -> None:
+    """The other side: a row whose chunks are gone is reported, and the table goes on."""
+    module = load("find_failure_cases")
+    notes: list[str] = []
+    records = module.arm_records(
+        {"detector": "yolo26s", "preprocessing": "ae", "cache": "outputs/cache/gone"},
+        tmp_path,
+        "yolo26s/ae",
+        notes,
+    )
+
+    assert records is None
+    assert len(notes) == 1 and "no cached chunks" in notes[0]
