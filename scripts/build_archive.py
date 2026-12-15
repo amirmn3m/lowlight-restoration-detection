@@ -101,6 +101,7 @@ REQUIRED_SCRIPTS = [
     # reader checking one number needs them to be in the archive as much as the runners.
     "scripts/make_per_image_table.py",
     "scripts/make_frame_list.py",
+    "scripts/make_claim_index.py",
 ]
 
 
