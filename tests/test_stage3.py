@@ -1715,3 +1715,33 @@ def test_a_chunk_that_cannot_be_decoded_names_the_file_and_the_fix(tmp_path: Pat
         message = str(excinfo.value)
         assert "chunk_00001_00002.npz" in message, message
         assert "Delete that file" in message, message
+def test_the_frame_hash_changes_when_a_frame_is_rewritten(tmp_path: Path) -> None:
+    """The cache fingerprint must cover the pixels, not only the labels.
+
+    A tree re-converted from a re-encoded source keeps its label files byte for byte, so
+    the ground-truth hash is unchanged and, without this, the old chunks would be served
+    for frames that were never scored. The manifest is cached, so the second call has to
+    cost a stat pass and still notice a rewritten frame.
+    """
+    import src.stage3 as stage3
+    from src.evaluate import GroundTruthIndex
+
+    images = tmp_path / "images" / "test"
+    images.mkdir(parents=True)
+    first, second = images / "a.jpg", images / "b.jpg"
+    first.write_bytes(b"frame a")
+    second.write_bytes(b"frame b")
+    gt = GroundTruthIndex(
+        image_paths=[first, second],
+        boxes=[np.zeros((0, 4)), np.zeros((0, 4))],
+        classes=[np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)],
+        brightness=np.asarray([1.0, 2.0]),
+        image_area=np.asarray([640.0 * 480.0, 640.0 * 480.0]),
+    )
+    cfg = load_config(CONFIG_PATH, overrides=[f"outputs.root={tmp_path / 'outputs'}"])
+
+    original = stage3.frames_sha256(gt, cfg, None)
+    assert original and original == stage3.frames_sha256(gt, cfg, None)
+
+    first.write_bytes(b"frame a, re-encoded")
+    assert stage3.frames_sha256(gt, cfg, None) != original
