@@ -794,6 +794,20 @@ def verify_converted(cfg: Config, logger: logging.Logger) -> list[Check]:
                 f"{total_boxes} boxes in the labels, {expected} in the conversion report",
             )
         )
+        # What the conversion itself discarded. A box with no area after clipping leaves no
+        # line behind, so this report is the only place its absence is recorded; it is the
+        # same defect class as an unknown class id, and it is counted rather than refused.
+        dropped = int(report.get("dropped_boxes") or 0)
+        clipped = int(report.get("clipped_boxes") or 0)
+        checks.append(
+            _check(
+                "yolo.conversion_anomalies",
+                True,
+                f"{dropped} box(es) dropped for having no area and {clipped} clipped to the "
+                "frame by the conversion",
+                severity="warning" if (dropped or clipped) else "info",
+            )
+        )
     else:
         checks.append(
             _check("yolo.conversion_report", False, f"{report_path} missing", severity="warning")
