@@ -692,3 +692,14 @@ def test_the_mde_csv_rounds_like_its_own_markdown(tmp_path: Path) -> None:
     assert record["sd"] == "0.3012"
     assert record["analytic"] == "0.0223"
     assert record["simulated"] == "0.0323"
+
+
+def test_an_image_count_that_is_not_whole_is_refused_not_truncated() -> None:
+    """``int(float("32.7"))`` is 32, and a count short by a fraction is still a wrong number."""
+    module = load("make_runtime_table")
+
+    assert module._whole_number("32.0") == 32
+    assert module._whole_number("32") == 32
+    assert module._whole_number("32.7") is None
+    assert module._whole_number("") is None
+    assert module._whole_number(None) is None

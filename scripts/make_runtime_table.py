@@ -168,11 +168,18 @@ def _whole_number(cell: str) -> int | None:
     overall row's ``images`` cell reads ``32.0``. ``int("32.0")`` raises, and this table is built
     from every run directory the grid wrote, so one such cell stopped the compute artifact from
     being written at all.
+
+    A value that is not a whole number is ``None``, not a truncation: ``int(float("32.7"))`` is
+    ``32``, and an image count quietly short by a fraction of an image is the kind of number
+    this table exists to report correctly.
     """
     try:
-        return int(float(cell))
+        value = float(cell)
     except (TypeError, ValueError):
         return None
+    if not value.is_integer():
+        return None
+    return int(value)
 
 
 def measurement_detail(run_dir: Path) -> dict[str, Any]:
