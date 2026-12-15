@@ -1762,6 +1762,13 @@ def aggregate_table(
     # Keyed by alpha as well as family: a blended row is a different pixel path on the
     # same checkpoint, and averaging it into the family's mean would fold the dose
     # response into the headline number.
+    # A restored row and a baseline row are only comparable if the detector was handed
+    # frames of the same size. The baseline lines used to come from the Stage 1 run, which
+    # measures at native size, so this table printed a pairing that Stage 4 refuses to
+    # compute (`require_same_geometry` there) and a note asserting the geometry matched.
+    # The guard is here now, on the table's own contents, so the table cannot be built
+    # from rows that are not one experiment.
+    require_same_geometry([*rows, *baseline_rows])
     by_family: dict[tuple[str, str, float], list[dict[str, Any]]] = {}
     for row in rows:
         alpha = float(row.get("blend_alpha", 1.0) or 1.0)
@@ -2033,12 +2040,37 @@ def table_markdown(table: dict[str, Any]) -> str:
             "images of the split, not all of them; its numbers are a smoke test and not a "
             "result. Check the `images` column against the split size."
         )
-    lines.append(
-        "- A restoration row detects on the restored frame itself, never on a resized, "
-        "cropped or re-encoded copy: the frame handed to the detector has the native width "
-        "and height of the raw frame in the baseline row above it, so object scale, aspect "
-        "ratio and the detector's letterbox are unchanged between the two."
-    )
+    sizes = {
+        int(row.get("working_size") or 0)
+        for row in list(table.get("rows") or []) + list(table.get("baseline") or [])
+    }
+    if not table.get("baseline"):
+        lines.append(
+            "- This table has **no comparison baseline**: no baseline row was re-measured in "
+            "this run, so the restoration lines below stand alone. The Stage 1 rows are not "
+            "a substitute - they were measured at native frame size, and a restored row "
+            "beside them would differ in geometry as well as in treatment. Re-run the "
+            "baseline pass (`--baseline-only` measures it without the restoration rows)."
+        )
+    if sizes and sizes != {0}:
+        size = max(sizes)
+        lines.append(
+            "- A restoration row detects on the restored frame itself, never on a "
+            "cropped or re-encoded copy. Every frame, baseline and restored, was first "
+            f"downscaled so its long side is at most **{size} px** (`stage3.working_size`), "
+            "and its ground-truth boxes were scaled by the same factor, so object scale "
+            "and aspect ratio are the same in every row of this table. The baseline lines "
+            "are this run's own re-measurement at that size, not the Stage 1 rows, which "
+            "were measured at native size."
+        )
+    else:
+        lines.append(
+            "- A restoration row detects on the restored frame itself, never on a resized, "
+            "cropped or re-encoded copy: with `stage3.working_size` at 0 the frame handed "
+            "to the detector has the native width and height of the raw frame in the "
+            "baseline row above it, so object scale, aspect ratio and the detector's "
+            "letterbox are unchanged between the two."
+        )
     scaled: dict[tuple[str, int], dict[str, int]] = {}
     for row in table["rows"]:
         count = int(row.get("restore_tiled_frames") or 0)
