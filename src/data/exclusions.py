@@ -40,6 +40,7 @@ __all__ = [
     "describe_exclusions",
     "load_configured_exclusions",
     "load_exclusions",
+    "split_frame_stems",
     "split_membership",
 ]
 
@@ -231,6 +232,35 @@ def split_membership(
 
     classlist = load_classlist(Path(classlist_path), split_map)
     return apply_exclusions(classlist, load_configured_exclusions(project_root, exclusions_file))
+
+
+def split_frame_stems(
+    classlist_path: Path,
+    split_map: Mapping[int, str],
+    project_root: Path,
+    exclusions_file: str,
+) -> dict[str, set[str]]:
+    """The frame names each split holds, exclusions applied, for callers that walk a tree.
+
+    :func:`split_membership` keys by file name, which is what a reader of
+    ``imageclasslist.txt`` has. A caller counting a converted tree has a path, and its
+    ``stem`` is the name without the extension the converter may have written. Both are
+    the same frame, so the comparison belongs here rather than in each walker.
+
+    Args:
+        classlist_path: ``imageclasslist.txt`` from the dataset repository.
+        split_map: Split column value -> split name.
+        project_root: Project root the exclusion list is resolved against.
+        exclusions_file: Committed exclusion list, relative to the project root.
+
+    Returns:
+        Split name -> the set of frame stems in it.
+    """
+    membership, _ = split_membership(classlist_path, split_map, project_root, exclusions_file)
+    stems: dict[str, set[str]] = {split: set() for split in SPLITS}
+    for file_name, split in membership.items():
+        stems.setdefault(split, set()).add(Path(file_name).stem)
+    return stems
 
 
 def configured_split_sizes(cfg: "Config") -> dict[str, int]:
