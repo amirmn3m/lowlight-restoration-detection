@@ -26,7 +26,11 @@ from tqdm import tqdm  # noqa: E402
 from src.constants import IMAGE_EXTENSIONS, LIGHTING_TYPES  # noqa: E402
 from src.imaging import open_image  # noqa: E402
 from src.logging_utils import read_json_or_none, write_json  # noqa: E402
-from src.data.exdark_to_yolo import label_anomalies, load_lighting  # noqa: E402
+from src.data.exdark_to_yolo import (  # noqa: E402
+    conversion_report,
+    label_anomalies,
+    load_lighting,
+)
 from src.data.exclusions import split_membership  # noqa: E402
 from src.plots import (  # noqa: E402
     apply_style,
@@ -228,9 +232,8 @@ def conversion_summary(
         "per_class_matches", "per_class_differences"}``; ``report`` is false when the tree
         carries no conversion report, and the comparison is then not claimed.
     """
-    path = Path(yolo_root) / "conversion_report.json"
-    report = read_json_or_none(path) if path.is_file() else None
-    if not isinstance(report, dict):
+    report = conversion_report(yolo_root)
+    if not report:
         return {"report": False}
     per_split = report.get("boxes_per_class") or {}
     source = {
