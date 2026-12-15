@@ -503,8 +503,10 @@ def test_the_label_anomaly_count_says_which_set_it_covers(
 ) -> None:
     """--limit cuts the frames the card measures, not the label files it counts anomalies in.
 
-    The anomaly count is read from every label file in the split, so a limited card showed a
-    count larger than the sample beside it with nothing saying which set it described.
+    The anomaly count is read from every label file on disk, so a limited card showed a count
+    larger than the sample beside it with nothing saying which set it described. The same
+    applies to a frame the membership check left out: its label file is still counted, so the
+    note says the tree rather than the split.
     """
     convert_exdark_to_yolo(smoke_config, LOGGER)
     card = build_exdark_data_card(
@@ -521,4 +523,5 @@ def test_the_label_anomaly_count_says_which_set_it_covers(
     anomalies = card.summary["label_anomalies"]
     assert anomalies
     for split, found in anomalies.items():
-        assert "every label file in the split" in found["covers"], split
+        assert "every label file in the tree" in found["covers"], split
+        assert "did not measure" in found["covers"], split
