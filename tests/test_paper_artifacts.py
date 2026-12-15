@@ -584,3 +584,40 @@ def test_a_row_with_no_cache_is_a_note_not_an_exception(tmp_path: Path) -> None:
 
     assert records is None
     assert len(notes) == 1 and "no cached chunks" in notes[0]
+
+
+def test_a_not_evaluable_mde_row_carries_no_number_in_the_csv(tmp_path: Path) -> None:
+    """The markdown prints a dash; the CSV used to print 0.0, which a plot drew as an MDE of 0.
+
+    The row below is the zero-variance case: the standard deviation is a real 0.0 and the
+    analytic formula returns 0.0 for it, but neither is a measurement of the design's
+    resolution, and a row whose status says "not evaluable" must not carry one.
+    """
+    module = load("make_mde")
+    arm = {
+        "detector": "yolo26s",
+        "arm": "zero_dce",
+        "baseline": "none",
+        "pairs": 3,
+        "differences": {"map50": np.array([0.0, 0.0, 0.0])},
+        "zeros": {"map50": 3},
+        "non_finite": {"map50": 0},
+    }
+    refused = module.mde_row(arm, "map50", alpha=0.05, power=0.8, replicates=10, steps=4, seed=0)
+    assert refused["status"] != "ok"
+    assert refused["sd"] == 0.0
+
+    path = tmp_path / "mde.csv"
+    module._write_csv(path, mde_rows(32) + [refused])
+    lines = path.read_text(encoding="utf-8").splitlines()
+    header = lines[0].split(",")
+    rows = [dict(zip(header, line.split(","))) for line in lines[1:]]
+
+    assert rows[0]["sd"] != ""
+    assert rows[0]["analytic"] != ""
+    for row in rows[1:]:
+        assert row["status"] != "ok"
+        assert row["sd"] == ""
+        assert row["analytic"] == ""
+        assert row["simulated"] == ""
+        assert row["observed_difference"] == ""

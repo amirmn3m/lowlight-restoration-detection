@@ -587,6 +587,12 @@ def mde_markdown(
     return "\n".join(lines)
 
 
+#: Columns that carry a measurement. A row whose status is not ``ok`` measured nothing to put
+#: in them: ``mde_markdown`` prints a dash there, and a CSV cell of ``0.0`` reads as a measured
+#: zero, which is what a plot built from this file drew for a row that had no MDE at all.
+MEASUREMENT_COLUMNS = ("sd", "observed_difference", "analytic", "simulated", "observed_over_mde")
+
+
 def _write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
     """The table as a CSV, one row per arm and metric."""
     import csv
@@ -614,7 +620,11 @@ def _write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
         writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         for row in rows:
-            writer.writerow({key: row.get(key, "") for key in columns})
+            record = {key: row.get(key, "") for key in columns}
+            if str(row.get("status", "ok")) != "ok":
+                for key in MEASUREMENT_COLUMNS:
+                    record[key] = ""
+            writer.writerow(record)
 
 
 def main(argv: list[str] | None = None) -> int:
