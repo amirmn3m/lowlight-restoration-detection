@@ -200,15 +200,17 @@ does not hold, so the table cannot imply a claim it did not check.
 
 ---
 
-## Part 2 - Running the four new scripts after the grid
+## Part 2 - Running the post-hoc scripts after the grid
+
+Two sets of four. The first four below are the paper's own tables. The second four, at the end of
+this part, are the ones a reader runs to check a number rather than to print it.
 
 They are not steps in `run_grid.py`'s `main`: the grid is the measurement, and these read what it
 wrote. `notebooks/colab_full_grid.ipynb` runs all four of them, in this order, in its section 13
-(through `run_grid.artifact_step`, which is the one place their command lines are written) and
-packs what they produce into the zip's `numbers/` as `capacity_table.md`, `mde_table.md`,
-`failure_cases.md` and `runtime_table.md`. The commands below are the same ones, for a machine
-where the grid was run by hand; run them in this order once the grid has finished, from the
-project root.
+(through `run_grid.artifact_step`) and packs what they produce into the zip's `numbers/` as
+`capacity_table.md`, `mde_table.md`, `failure_cases.md` and `runtime_table.md`. The commands below
+are the same ones, for a machine where the grid was run by hand; run them in this order once the
+grid has finished, from the project root.
 
 ```bash
 # 1. capacity - no data, no GPU, and it can be run before the grid
@@ -235,6 +237,19 @@ The Stage 3 run they read is found by default as the newest directory with a
 `per_image.json`; pass `--stage3-run outputs/runs/<stamp>_stage3` to name one. The compute
 table reads `outputs.runs_root`, so `--runs-root` points it at the Drive copy if the runs
 were moved.
+
+### The four that let a reader check a number
+
+These are not paper tables and are not in `run_grid.py` either. Each writes a run directory of its
+own and each refuses rather than shortening its table. `RUN_STAGE3.md` section 4 carries the
+commands and the flags; the archive's packing cell copies all four.
+
+| what it writes | what it is for |
+| --- | --- |
+| `<stamp>_per_image_table/per_image_scores.csv` | one row per frame, detector, arm, seed and class, so an interval can be recomputed in a spreadsheet |
+| `<stamp>_frame_list/frames.csv` | each row's frames with their sha256, so membership can be diffed between two runs instead of trusted |
+| `<stamp>_claim_index/claims.csv` | for every number a report prints, the artifact, row and field it came from; a number that matches nothing is `unmatched` rather than dropped |
+| `<stamp>_pixel-summary/pixel_summary.csv` | what each arm did to the pixels, so two arms that are different treatments stop looking alike |
 
 ---
 
