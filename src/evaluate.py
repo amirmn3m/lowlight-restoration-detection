@@ -453,6 +453,8 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
     classes: list[np.ndarray] = []
     brightness: list[float] = []
     areas: list[float] = []
+    clipped_boxes = 0
+    worst_overshoot = 0.0
 
     for label_path in sorted(labels_dir.glob("*.txt")):
         image_path = by_stem.get(label_path.stem)
@@ -467,6 +469,22 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
             centres = values[:, 1:3] * np.array([width, height])
             sizes = values[:, 3:5] * np.array([width, height])
             corners = np.concatenate([centres - sizes / 2.0, centres + sizes / 2.0], axis=1)
+            # A box that runs past the frame is clipped below: that is the YOLO convention and
+            # the alternative is refusing a dataset that is otherwise fine. Clipping it
+            # silently is what must not happen - an annotation wholly outside the frame becomes
+            # a sliver no detector can match and quietly costs recall - so the count and the
+            # largest overshoot are reported once per split.
+            overshoot = np.concatenate(
+                [
+                    np.maximum(-corners[:, [0, 1]], 0.0),
+                    np.maximum(corners[:, [2, 3]] - np.array([width, height], dtype=np.float64), 0.0),
+                ],
+                axis=1,
+            )
+            if overshoot.size:
+                per_box = overshoot.max(axis=1)
+                clipped_boxes += int((per_box > 1.0).sum())
+                worst_overshoot = max(worst_overshoot, float(per_box.max()))
             corners[:, [0, 2]] = np.clip(corners[:, [0, 2]], 0, width)
             corners[:, [1, 3]] = np.clip(corners[:, [1, 3]], 0, height)
             keep = np.isin(class_ids, list(allowed))
@@ -481,6 +499,15 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
         brightness.append(_mean_luminance(image))
         areas.append(float(width * height))
 
+    if clipped_boxes:
+        logger.warning(
+            "%d annotated box(es) extend past their frame by more than one pixel and were "
+            "clipped to it (largest overshoot %.1f px). A box wholly outside its image "
+            "becomes a sliver nothing can detect, so the labels are worth checking: "
+            "python scripts/verify_data.py",
+            clipped_boxes,
+            worst_overshoot,
+        )
     if not paths:
         raise RuntimeError(f"no labelled images found in {labels_dir}")
     logger.info(
