@@ -69,6 +69,7 @@ REQUIRED_MODULES = [
     "src.train",
     "src.runs",
     "src.data",
+    "src.data.duplicates",
     "src.data.verify",
     "src.data.datamodule",
     "src.data.lol_split",
