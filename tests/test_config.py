@@ -136,3 +136,13 @@ def test_an_optimiser_or_schedule_the_trainer_does_not_build_is_refused() -> Non
         load_config("configs/stage2.yaml", ["stage2.restoration.optimizer.schedule=linear"])
     shipped = load_config("configs/stage2.yaml").stage2.restoration.optimizer
     assert (shipped.name, shipped.schedule) == ("AdamW", "cosine")
+
+
+def test_a_non_string_stage_is_refused() -> None:
+    """``stage: 5`` is a mistake, not a stage.
+
+    The guard reads ``not isinstance(stage, str) or not stage`` and no test handed it a
+    non-string, so mutation showed the type half was never exercised.
+    """
+    with pytest.raises(ConfigError, match="non-empty string"):
+        load_config(CONFIG_PATH, ["stage=5"])

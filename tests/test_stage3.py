@@ -36,6 +36,7 @@ from src.models.unet import RestorerOutput
 from src.stage3 import (
     RestorerTransform,
     aggregate_table,
+    baseline_fingerprint,
     cache_fingerprint,
     UnmeasurableArmsError,
     collect_records,
@@ -684,6 +685,43 @@ def _row(model: str, family: str, seed: int, map50: float, epoch: int = 100) -> 
         "subset": False,
         "restore_tiled_frames": 0,
     }
+
+
+def test_a_baseline_entry_names_its_own_csv() -> None:
+    """The CSV and the JSON entry must share one label, or a reader's join loses rows.
+
+    The per-variant CSV was named with the variant's short name while the entry carried the
+    long one, so joining baseline_reproduction.json to baseline_reproduction_<detector>_<x>.csv
+    by variant label found neither gamma(0.6) nor clahe(clip=2.0, tile=8).
+    """
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run_stage3.py"
+    spec = importlib.util.spec_from_file_location("run_stage3_helpers", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(module)
+
+    entries = {
+        "yolo26s|gamma(0.6)": {
+            "detector": "yolo26s",
+            "preprocessing": "gamma(0.6)",
+            "variant": "gamma",
+            "images": 2563,
+            "map50": 0.12,
+            "map50_ci": [0.10, 0.14],
+            "map50_95": 0.06,
+            "map50_95_ci": [0.05, 0.07],
+            "working_size": 640,
+        }
+    }
+
+    assert module.baseline_reproduction_csv(entries["yolo26s|gamma(0.6)"]) == (
+        "baseline_reproduction_yolo26s_gamma.csv"
+    )
+    rows = module.reproduction_baseline_rows(entries)
+    assert rows[0]["preprocessing"] == "gamma(0.6)"
+    assert rows[0]["working_size"] == 640
 
 
 def test_the_table_refuses_a_baseline_measured_at_another_frame_size() -> None:
@@ -2682,3 +2720,34 @@ def test_the_table_refuses_a_run_whose_cache_is_missing(tmp_path: Path, monkeypa
     assert code == 2
     written = list((tmp_path / "outputs").rglob("per_image_scores.csv"))
     assert written == [], "a table was written for a run whose records are missing"
+
+
+def test_the_baseline_fingerprint_carries_every_parameter_of_the_variant(
+    stage3_config: Config,
+) -> None:
+    """Changing a CLAHE setting has to invalidate the cached baseline detections.
+
+    The key named its variant parameters by hand, as ``clip_limit`` and ``tile_grid``, which
+    are not fields of ``PreprocessSpec`` (``clahe_clip_limit`` and ``clahe_tile_size`` are), so
+    both read 0.0. A run that changed the clip limit then reused the detections measured with
+    the old one and printed them under the new variant's label.
+    """
+    from src.config import ModelSpec, PreprocessSpec
+
+    spec = ModelSpec(name="yolo26s", weights="yolo26s.pt", role="primary")
+    default = baseline_fingerprint(
+        stage3_config, spec, PreprocessSpec(name="clahe"), 512, gt_sha256="g"
+    )
+    clipped = baseline_fingerprint(
+        stage3_config, spec, PreprocessSpec(name="clahe", clahe_clip_limit=3.0), 512, gt_sha256="g"
+    )
+    tiled = baseline_fingerprint(
+        stage3_config, spec, PreprocessSpec(name="clahe", clahe_tile_size=4), 512, gt_sha256="g"
+    )
+    assert default["preprocessing_parameters"] == {
+        "gamma": 0.6,
+        "clahe_clip_limit": 2.0,
+        "clahe_tile_size": 8,
+    }
+    assert default != clipped
+    assert default != tiled

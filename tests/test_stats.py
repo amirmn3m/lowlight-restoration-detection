@@ -1645,3 +1645,35 @@ def test_the_table_carries_cohens_dz_with_its_interval(tmp_path) -> None:
     report = module.markdown_report(tmp_path, {"mAP@0.5": table}, [], [], [], 1000, 0.95)
     assert "Cohen's dz [95%]" in report
     assert "+0.55 [+0.33, +0.77]" in report
+
+
+def test_a_baseline_is_matched_by_its_rows_not_by_a_frozen_label() -> None:
+    """A CLAHE arm whose clip limit changed is still a baseline.
+
+    The labels a report names carry the variant's parameters, and the statistics module used to
+    hold its own copy of the three default ones. After a clip-limit change nothing matched that
+    copy, so the comparisons against that arm vanished and the report showed fewer rows with no
+    error at all. The candidates now come from the run's own baseline rows or from the variants
+    the configuration declares, both of which follow the config.
+    """
+    module = _run_stats_module("_run_stats_known_baselines")
+    means = {
+        "none": [0.10],
+        "clahe(clip=3.0, tile=8)": [0.20],
+        "ae(seed=0)": [0.30],
+    }
+    rows, _complete = module.comparison_rows(
+        {},
+        metric="map50",
+        families={"ae": ["ae(seed=0)"]},
+        baselines=[],
+        row_means=means,
+        iterations=50,
+        confidence=0.95,
+        seed=0,
+        alpha=0.05,
+        min_pairs=MIN_PAIRS,
+        known_baselines=["none", "clahe(clip=3.0, tile=8)"],
+    )
+    assert [row.label for row in rows] == ["ae vs none", "ae vs clahe(clip=3.0, tile=8)"]
+    assert all(row.role == HEADLINE for row in rows)
