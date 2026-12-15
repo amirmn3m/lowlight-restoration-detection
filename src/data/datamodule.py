@@ -30,7 +30,7 @@ import torch
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset, Sampler
 
-from src.config import Config
+from src.config import AUGMENTATION_DEFAULTS, Config
 from src.constants import IMAGE_EXTENSIONS, IGNORED_FILENAMES
 from src.imaging import open_image
 
@@ -171,12 +171,12 @@ class PairedAugment:
         scale: Maximum relative scale change, either direction, drawn once.
     """
 
-    flip: float = 0.5
-    brightness: float = 0.1
-    contrast: float = 0.0
-    colour: float = 0.0
-    rotate: float = 0.0
-    scale: float = 0.0
+    flip: float = AUGMENTATION_DEFAULTS["flip"]
+    brightness: float = AUGMENTATION_DEFAULTS["brightness"]
+    contrast: float = AUGMENTATION_DEFAULTS["contrast"]
+    colour: float = AUGMENTATION_DEFAULTS["colour"]
+    rotate: float = AUGMENTATION_DEFAULTS["rotate"]
+    scale: float = AUGMENTATION_DEFAULTS["scale"]
 
     def describe(self) -> dict[str, float]:
         """The recipe, as the run summary records it."""

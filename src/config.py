@@ -348,6 +348,21 @@ class DiscriminatorConfig:
     layers: int = 3
 
 
+#: The paired-augmentation defaults, in one place. ``RestorationDataConfig`` here and
+#: ``PairedAugment`` in src/data/datamodule.py describe the same recipe: the config dataclass is
+#: what the YAML fills, and PairedAugment is what the loader applies when it is built without one.
+#: Two copies of these defaults means the recipe depends on which object was built, and a change
+#: to one of them would leave the other reporting the old recipe in the run summary.
+AUGMENTATION_DEFAULTS: dict[str, float] = {
+    "flip": 0.5,
+    "brightness": 0.1,
+    "contrast": 0.0,
+    "colour": 0.0,
+    "rotate": 0.0,
+    "scale": 0.0,
+}
+
+
 @dataclass(frozen=True)
 class RestorationDataConfig:
     """Where the restoration training reads its pairs from.
@@ -377,15 +392,15 @@ class RestorationDataConfig:
     #: is the default because PSNR on a resized frame is not the number the LOL
     #: papers report.
     eval_size: int = 0
-    flip: float = 0.5
-    brightness: float = 0.1
+    flip: float = AUGMENTATION_DEFAULTS["flip"]
+    brightness: float = AUGMENTATION_DEFAULTS["brightness"]
     #: The stronger paired augmentation. Every one of these is applied once per
     #: pair and identically to both frames, so the correspondence survives; they
     #: default to 0, which is the recipe ``configs/stage2.yaml`` still uses.
-    contrast: float = 0.0
-    colour: float = 0.0
-    rotate: float = 0.0
-    scale: float = 0.0
+    contrast: float = AUGMENTATION_DEFAULTS["contrast"]
+    colour: float = AUGMENTATION_DEFAULTS["colour"]
+    rotate: float = AUGMENTATION_DEFAULTS["rotate"]
+    scale: float = AUGMENTATION_DEFAULTS["scale"]
 
 
 @dataclass(frozen=True)
