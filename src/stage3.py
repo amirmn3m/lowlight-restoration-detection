@@ -318,6 +318,7 @@ def load_arms(
     logger: Any,
     *,
     trusted: bool = False,
+    loader: Callable[..., Any] | None = None,
 ) -> list[tuple[torch.nn.Module, RestorationCheckpoint]]:
     """Load every requested Stage 2 run, or raise naming each one that cannot be loaded.
 
@@ -327,6 +328,9 @@ def load_arms(
         device: Torch device string.
         logger: Logger; the failure is logged per run as well as raised.
         trusted: Allow ``weights_only=False`` for this project's older checkpoints.
+        loader: The function that rebuilds one arm, :func:`load_restoration` by default. A
+            caller passes its own so a test can stub the loading without the arm policy
+            having to know it was stubbed.
 
     Returns:
         One ``(model, checkpoint)`` pair per run, in the order the runs were given.
@@ -335,11 +339,12 @@ def load_arms(
         UnmeasurableArmsError: when any run cannot be loaded. Nothing is measured then: the
             caller stops before the first frame, so no partial table is written.
     """
+    build = loader or load_restoration
     arms: list[tuple[torch.nn.Module, RestorationCheckpoint]] = []
     failed: list[str] = []
     for run_dir in runs:
         try:
-            arms.append(load_restoration(run_dir, which, device, logger, trusted=trusted))
+            arms.append(build(run_dir, which, device, logger, trusted=trusted))
         except (FileNotFoundError, ValueError) as exc:
             if logger is not None:
                 logger.error("%s cannot be measured: %s", Path(run_dir).name, exc)
