@@ -1604,3 +1604,54 @@ def test_every_requested_run_is_loaded_in_order_when_they_all_load(monkeypatch, 
     arms = load_arms([first, second], "last", "cpu", None)
 
     assert [model for model, _ in arms] == [first.name, second.name]
+
+
+def test_an_interrupted_chunk_write_leaves_nothing_a_cache_reader_picks_up(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A chunk killed mid-write must not be counted, read, or copied as a chunk.
+
+    Every reader of this cache finds chunks with ``glob("chunk_*.npz")``, and a half-written
+    ``chunk_00000_00002.part.npz`` matches that pattern. Then ``count_cached_frames`` counts
+    frames the row does not hold, ``read_cached_records`` tries to decode the fragment, and
+    ``restore_baseline_rows`` copies it into the restored cache, where the count no longer
+    matches the split and ``discard_rows_not_covering`` deletes a whole baseline row over it.
+    """
+    import src.stage3 as stage3
+
+    cache = tmp_path / "row"
+    cache.mkdir()
+    first = cache / "chunk_00000_00002.npz"
+    second = cache / "chunk_00002_00004.npz"
+
+    def record(index: int) -> ImageRecord:
+        return ImageRecord(
+            image_id=f"2015_{index:05d}.jpg",
+            gt_boxes=np.array([[10.0, 10.0, 50.0, 50.0]]),
+            gt_classes=np.array([2]),
+            pred_boxes=np.zeros((0, 4)),
+            pred_classes=np.zeros(0, dtype=np.int64),
+            pred_scores=np.zeros(0),
+            brightness=30.0,
+            image_area=640.0 * 480.0,
+        )
+
+    stage3._save_records(first, [record(0), record(1)])
+
+    # The write of the second chunk is interrupted after the bytes have started.
+    def interrupted(path, **arrays):
+        Path(path).write_bytes(b"half a chunk")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(stage3.np, "savez_compressed", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        stage3._save_records(second, [record(2), record(3)])
+    monkeypatch.undo()
+
+    assert not second.exists()
+    assert [path.name for path in cache.glob("chunk_*.npz")] == [first.name]
+    assert stage3.count_cached_frames(cache) == 2
+    assert [item.image_id for item in stage3.read_cached_records(cache)] == [
+        "2015_00000.jpg",
+        "2015_00001.jpg",
+    ]

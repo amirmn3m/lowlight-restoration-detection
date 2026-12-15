@@ -773,7 +773,14 @@ def _save_records(path: Path, records: Sequence[ImageRecord]) -> None:
         ) if records else np.zeros(0, dtype=np.float64),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.parent / f"{path.stem}.part.npz"
+    # The half-written file is hidden, so no reader mistakes it for a chunk. Every consumer of
+    # this cache finds chunks with ``glob("chunk_*.npz")``, and a name of
+    # ``chunk_00000_00512.part.npz`` matches that pattern: a run killed mid-chunk left a file that
+    # ``count_cached_frames`` counted as frames the row does not hold, that
+    # ``read_cached_records`` tried to decode, and that ``restore_baseline_rows`` copied into the
+    # restored cache - where the count then disagreed with the split and
+    # ``discard_rows_not_covering`` deleted a whole 2,563-frame baseline row over it.
+    temporary = path.parent / f".{path.stem}.part.npz"
     np.savez_compressed(temporary, **arrays)
     temporary.replace(path)
 
