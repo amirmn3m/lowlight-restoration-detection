@@ -24,6 +24,7 @@ __all__ = [
     "FINISHED",
     "PARTIAL",
     "RUN_MARKERS",
+    "baseline_pass_finished",
     "classify",
     "run_kind",
     "summarise_runs",
@@ -113,17 +114,55 @@ def _summary(run_dir: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def baseline_pass_finished(run_dir: Path) -> bool:
+    """Whether this is a Stage 3 ``--baseline-only`` pass that finished.
+
+    That pass writes no ``stage3.json``: it measures the raw, gamma and CLAHE rows and stops
+    before any restoration row, so the Stage 3 table ``stage3.json`` marks complete is not the
+    table it produced. Its own completion record is the run's ``metadata.json``: ``ok`` true
+    and a summary that says ``baseline_only`` with nothing left incomplete. Without this the
+    directory read as an interrupted run for ever - every later preflight reported a finished
+    pass as "a Stage 3 run with no stage3.json, so it never finished", which is how a
+    completed twenty-minute measurement gets thrown away.
+
+    Args:
+        run_dir: The run directory.
+
+    Returns:
+        ``True`` only for a Stage 3 directory whose metadata records a completed baseline pass.
+    """
+    name = Path(run_dir).name
+    if "_stage3" not in name or "_stage3-grid" in name:
+        return False
+    try:
+        payload = json.loads((Path(run_dir) / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        return False
+    summary = payload.get("summary")
+    if not isinstance(summary, dict) or summary.get("baseline_only") is not True:
+        return False
+    # ``incomplete`` names the rows the pass could not measure. Absent is not empty: a
+    # metadata file without it is not evidence that nothing was missing.
+    return summary.get("incomplete") == []
+
+
 def classify(run_dir: Path) -> str:
     """``FINISHED``, ``PARTIAL`` or ``EMPTY`` for one run directory.
 
     Finished means the marker for this run's own type is there. A Stage 3
     directory with ``stage3.json`` is finished even though it holds no
     ``results.json``; a Stage 2 directory with checkpoints and no
-    ``results.json`` was interrupted.
+    ``results.json`` was interrupted. A Stage 3 ``--baseline-only`` pass is the
+    one run type whose completion is recorded in its metadata rather than in a
+    file of its own; see :func:`baseline_pass_finished`.
     """
     run_dir = Path(run_dir)
     _kind, markers = run_kind(run_dir)
     if all(_has(run_dir, marker) for marker in markers):
+        return FINISHED
+    if baseline_pass_finished(run_dir):
         return FINISHED
     if any((run_dir / name).exists() for name in _TRACES) or any(
         _has(run_dir, marker) for marker in markers

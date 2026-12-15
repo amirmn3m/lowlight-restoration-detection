@@ -20,6 +20,7 @@ from src.runs import (
     FINISHED,
     PARTIAL,
     classify,
+    summarise_runs,
     finished_runs,
     newest_finished,
     partial_runs,
@@ -227,3 +228,56 @@ def test_a_truncated_results_json_is_not_a_finished_run(tmp_path: Path) -> None:
     (run_dir / "results.json").write_text('{"family": "ae", "seed": 0, "epochs_', encoding="utf-8")
     assert classify(run_dir) == PARTIAL
     assert newest_finished(runs, family="ae", seed=0) is None
+
+
+# ---------------------------------------------------------------------------
+# a finished baseline-only pass is a result, not an interrupted run
+# ---------------------------------------------------------------------------
+
+
+def _baseline_pass(root: Path, name: str, *, ok: bool = True, incomplete=None, baseline_only: bool = True) -> Path:
+    """A Stage 3 ``--baseline-only`` directory, as ``finish_run`` writes it."""
+    run_dir = root / name
+    run_dir.mkdir(parents=True)
+    summary = {"stage": "stage3", "rows": {"yolo26s|none": {"images": 2557}}}
+    if baseline_only:
+        summary["baseline_only"] = True
+    if incomplete is not None:
+        summary["incomplete"] = incomplete
+    (run_dir / "metadata.json").write_text(
+        json.dumps({"stage": "stage3", "ok": ok, "summary": summary}), encoding="utf-8"
+    )
+    return run_dir
+
+
+def test_a_finished_baseline_only_pass_is_not_reported_as_interrupted(tmp_path: Path) -> None:
+    """The pass writes no stage3.json, and used to read as a run that never finished.
+
+    Every later preflight said "a Stage 3 run with no stage3.json, so it never finished",
+    which is the sentence the project uses for a directory that must not be trusted - so a
+    completed twenty-minute measurement was reported as lost work.
+    """
+    run_dir = _baseline_pass(tmp_path, "20261215-101500_stage3", incomplete=[])
+
+    assert classify(run_dir) == FINISHED
+    assert run_dir not in partial_runs(tmp_path)
+    assert summarise_runs(tmp_path)["analysis_complete"] == [run_dir]
+
+
+def test_a_baseline_pass_with_a_row_missing_is_still_not_a_result(tmp_path: Path) -> None:
+    run_dir = _baseline_pass(tmp_path, "20261215-101500_stage3", incomplete=["vae"])
+
+    assert classify(run_dir) == PARTIAL
+
+
+def test_a_failed_baseline_pass_is_not_a_result(tmp_path: Path) -> None:
+    run_dir = _baseline_pass(tmp_path, "20261215-101500_stage3", ok=False)
+
+    assert classify(run_dir) == PARTIAL
+
+
+def test_a_restoration_stage3_run_still_needs_its_own_stage3_json(tmp_path: Path) -> None:
+    """The baseline exemption must not make an interrupted Stage 3 run look finished."""
+    run_dir = _baseline_pass(tmp_path, "20261215-101500_stage3", baseline_only=False)
+
+    assert classify(run_dir) == PARTIAL
