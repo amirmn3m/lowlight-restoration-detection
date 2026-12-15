@@ -46,6 +46,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
+from src.config import Config  # noqa: E402
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
 from src.logging_utils import (
     read_json_or_none,
@@ -54,6 +55,7 @@ from src.logging_utils import (
     write_text,
 )  # noqa: E402
 from src.paths import resolve_recorded_path  # noqa: E402
+from src.preprocess import describe as describe_preprocess  # noqa: E402
 from src.stage3 import (  # noqa: E402
     load_per_image_index,
     newest_stage3_run,
@@ -81,9 +83,11 @@ from src.stats import (  # noqa: E402
 #: Metric columns the report carries, and what they are called in prose.
 METRICS = (("map50", "mAP@0.5"), ("map50_95", "mAP@0.5:0.95"))
 
-#: The baseline labels a run may carry. Used only to name the comparisons when a detector's
-#: per-image index records no baseline row of its own.
-FALLBACK_BASELINES = ("none", "gamma(0.6)", "clahe(clip=2.0, tile=8)")
+#: Nothing here names a baseline by its rendered label. The labels embed the variant's
+#: parameters ("clahe(clip=2.0, tile=8)"), so a tuple of them is a second copy of the config
+#: that goes stale the moment a clip limit changes, and the comparisons then disappear without
+#: an error. A detector's baselines come from its own rows, or from the variants the config
+#: declares; see :func:`baseline_labels`.
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -408,6 +412,27 @@ def seed_level_points(
     return delta_map, delta_quality, points, notes
 
 
+def baseline_labels(rows: pd.DataFrame, detector: str, cfg: Config) -> list[str]:
+    """The baseline labels this detector's comparisons can name.
+
+    The run's own baseline rows first, because those are the arms it measured, and the variants
+    the configuration declares otherwise. Never a literal list of labels: they carry the
+    variant's parameters ("clahe(clip=2.0, tile=8)"), so a copy of them here goes stale the
+    moment a clip limit changes and the comparisons then vanish with no error.
+    """
+    if not rows.empty:
+        measured = sorted(
+            {
+                str(entry["preprocessing"])
+                for entry in rows.to_dict("records")
+                if str(entry.get("detector")) == detector
+            }
+        )
+        if measured:
+            return measured
+    return [describe_preprocess(spec) for spec in cfg.evaluation.preprocessing]
+
+
 def comparison_rows(
     per_image: Mapping[str, Any],
     *,
@@ -420,6 +445,7 @@ def comparison_rows(
     seed: int,
     alpha: float,
     min_pairs: int,
+    known_baselines: Sequence[str] = (),
 ) -> tuple[list[PairedTest], bool]:
     """The headline rows first, then the descriptive rows, for one metric on one detector.
 
@@ -441,6 +467,9 @@ def comparison_rows(
         seed: Bootstrap seed.
         alpha: Two-sided level.
         min_pairs: Fewest pairs a signed-rank test needs.
+        known_baselines: The labels this run's baseline rows carry, used only when the per-image
+            index records none. Passed in rather than named here: the labels embed the variant's
+            parameters, so a list of them in this module is a second copy of the configuration.
 
     Returns:
         The rows in report order - headline then descriptive - and whether the per-image scores
@@ -475,7 +504,8 @@ def comparison_rows(
     headline = seed_level_compare(
         means,
         families=families,
-        baselines=baselines or [label for label in means if label in FALLBACK_BASELINES],
+        baselines=baselines
+        or [label for label in means if label in set(known_baselines)],
         iterations=iterations,
         confidence=confidence,
         seed=seed,
@@ -1094,6 +1124,8 @@ def main(argv: list[str] | None = None) -> int:
         baselines = sorted(
             str(entry["preprocessing"]) for entry in mine if entry.get("kind") == "baseline"
         )
+        # What the comparisons may name as a baseline when the index records none of its own.
+        known_baselines = baseline_labels(baseline_rows, detector, cfg)
         families = families_from(mine)
         if not families:
             logger.warning("%s: no restoration rows in this run, so there is nothing to compare", detector)
@@ -1370,6 +1402,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=int(cfg.seed),
                 alpha=alpha,
                 min_pairs=min_pairs,
+                known_baselines=known_baselines,
             )
             if complete:
                 notes.append(
