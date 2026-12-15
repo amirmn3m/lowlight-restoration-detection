@@ -64,7 +64,7 @@ if str(ROOT) not in sys.path:
 
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
-from src.logging_utils import write_json, write_text  # noqa: E402
+from src.logging_utils import write_csv_table, write_json, write_text  # noqa: E402
 from src.stage3 import read_cached_records, recorded_cache, require_same_frames  # noqa: E402
 from src.stats import per_image_scores, wilcoxon_signed_rank  # noqa: E402
 
@@ -594,9 +594,7 @@ MEASUREMENT_COLUMNS = ("sd", "observed_difference", "analytic", "simulated", "ob
 
 
 def _write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
-    """The table as a CSV, one row per arm and metric."""
-    import csv
-
+    """The table as a CSV, one row per arm and metric, at the set's four decimals."""
     columns = [
         "detector",
         "arm",
@@ -615,16 +613,14 @@ def _write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
         "status",
         "reason",
     ]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
-        writer.writeheader()
-        for row in rows:
-            record = {key: row.get(key, "") for key in columns}
-            if str(row.get("status", "ok")) != "ok":
-                for key in MEASUREMENT_COLUMNS:
-                    record[key] = ""
-            writer.writerow(record)
+    prepared: list[dict[str, Any]] = []
+    for row in rows:
+        record = dict(row)
+        if str(row.get("status", "ok")) != "ok":
+            for key in MEASUREMENT_COLUMNS:
+                record[key] = ""
+        prepared.append(record)
+    write_csv_table(path, prepared, columns)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -47,7 +47,7 @@ if str(ROOT) not in sys.path:
 
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
-from src.logging_utils import write_json, write_text  # noqa: E402
+from src.logging_utils import write_csv_table, write_json, write_text  # noqa: E402
 from src.metrics import match_predictions  # noqa: E402
 from src.stage3 import read_cached_records, recorded_cache, require_same_frames  # noqa: E402
 from src.stats import per_image_ap  # noqa: E402
@@ -320,16 +320,8 @@ def failures_markdown(
     return "\n".join(lines) + "\n"
 
 
-#: The precision the artifact set prints a measurement at: the data card rounds a luminance to
-#: four decimals and the Stage 4 tables round to four, so the CSV carries the number the table
-#: beside it carries instead of the full float repr.
-DECIMALS = 4
-
-
 def _write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
-    """One CSV, in the column order the report prints."""
-    import csv
-
+    """One CSV, in the column order the report prints, at the set's four decimals."""
     columns = [
         "arm",
         "detector",
@@ -346,17 +338,7 @@ def _write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
         "delta_ap50",
         "brightness",
     ]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
-        writer.writeheader()
-        for row in rows:
-            record = {key: row.get(key, "") for key in columns}
-            for key in ("delta_ap50", "brightness"):
-                value = record[key]
-                if isinstance(value, float):
-                    record[key] = round(value, DECIMALS)
-            writer.writerow(record)
+    write_csv_table(path, rows, columns)
 
 
 def main(argv: list[str] | None = None) -> int:
