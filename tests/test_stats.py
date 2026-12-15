@@ -1075,7 +1075,7 @@ def test_a_three_seed_grid_produces_the_points_the_seed_level_coefficient_fits(t
     assert max(module.seeds_behind("yolo26s", families, entries, row_records).values()) >= 2
 
     delta_map, delta_quality, points, notes = module.seed_level_points(
-        "yolo26s", families, row_records, 0.30
+        "yolo26s", families, row_records, 0.30, tmp_path
     )
     assert notes == []
     assert len(points) == 9

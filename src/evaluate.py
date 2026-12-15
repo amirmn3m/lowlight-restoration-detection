@@ -284,12 +284,34 @@ class GroundTruthIndex:
 
 
 def _read_image(path: Path) -> np.ndarray:
-    """Read a BGR image, failing loudly instead of returning ``None``."""
-    # IGNORE_ORIENTATION: OpenCV otherwise rotates a photo by its EXIF tag while
-    # the annotations are written in the stored pixel frame. One ExDark image has
-    # such a tag, and rotating only the pixels puts every box in it on the wrong
-    # object.
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    """Read a BGR image, failing loudly instead of returning ``None``.
+
+    Decoded from the file's bytes rather than through ``cv2.imread``, because OpenCV
+    opens the file with the C library's narrow-character call: on Windows that goes
+    through the ANSI code page, so a path holding any non-ASCII character is not
+    found and ``imread`` returns ``None``. An account named in Arabic, or a folder
+    named in another script, is an ordinary Windows path and not an exotic one, and
+    every frame of Stage 1 and Stage 3 is read here, so that failure would stop a run
+    on its first image with a message blaming the dataset. ``np.fromfile`` takes the
+    path through Python's own file handling, which is Unicode on every platform, and
+    ``imdecode`` is the decoder ``imread`` calls once it has the bytes.
+
+    IGNORE_ORIENTATION: OpenCV otherwise rotates a photo by its EXIF tag while
+    the annotations are written in the stored pixel frame. One ExDark image has
+    such a tag, and rotating only the pixels puts every box in it on the wrong
+    object.
+    """
+    try:
+        encoded = np.fromfile(str(path), dtype=np.uint8)
+    except OSError as exc:
+        raise RuntimeError(f"could not read image {path}") from exc
+    # An empty file is not a decodable frame, and imdecode raises on an empty array
+    # rather than returning None, so it is refused here with the same message.
+    image = (
+        None
+        if encoded.size == 0
+        else cv2.imdecode(encoded, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    )
     if image is None:
         raise RuntimeError(f"could not read image {path}")
     return image

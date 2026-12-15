@@ -48,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
 from src.logging_utils import read_json_or_none, write_json, write_text  # noqa: E402
+from src.paths import resolve_recorded_path  # noqa: E402
 from src.stage3 import (  # noqa: E402
     read_cached_records,
     require_same_frames,
@@ -224,12 +225,18 @@ def families_from(entries: list[dict[str, Any]]) -> dict[str, list[str]]:
     return {family: sorted(labels) for family, labels in sorted(families.items())}
 
 
-def stage2_metrics(row: dict[str, Any], checkpoint: str = "last") -> dict[str, float]:
+def stage2_metrics(
+    row: dict[str, Any], checkpoint: str = "last", root: Path | None = None
+) -> dict[str, float]:
     """The image metrics a Stage 2 run recorded, as restored and as input.
 
     Args:
         row: One row of the Stage 3 ``results.csv``, which names its restoration run.
         checkpoint: ``last`` or ``best``, matching the Stage 3 measurement.
+        root: Project root the row's ``restoration_run`` is relative to. The row records
+            it relative to the project root, so the same run directory is found by a
+            session that cloned the project somewhere else; an older row holds an
+            absolute path and is honoured as it is.
 
     Returns:
         ``{psnr, lpips, input_psnr, input_lpips}`` with NaN for anything the run did not
@@ -240,7 +247,11 @@ def stage2_metrics(row: dict[str, Any], checkpoint: str = "last") -> dict[str, f
     run = row.get("restoration_run")
     if not run:
         return empty
-    path = Path(str(run)) / "results.json"
+    path = resolve_recorded_path(run, root if root is not None else Path.cwd())
+    if not path.is_absolute():
+        # Recorded on another machine: C:\... read here, or /content/... read on Windows.
+        return empty
+    path = path / "results.json"
     if not path.is_file():
         return empty
     try:
@@ -303,6 +314,7 @@ def seed_level_points(
     families: Mapping[str, Sequence[str]],
     row_records: Mapping[tuple[str, str], Mapping[str, Any]],
     baseline_map50: float | None,
+    root: Path,
 ) -> tuple[list[float], list[float], list[dict[str, Any]], list[str]]:
     """One point per family per seed: delta-mAP@0.5 against the raw frame, and delta-quality.
 
@@ -320,6 +332,9 @@ def seed_level_points(
         families: ``{family: [label per seed]}``.
         row_records: ``{(detector, label): row}``, from ``stage3.json`` or ``row.json``.
         baseline_map50: The raw frame's mAP@0.5, or ``None`` when the run has no ``none`` row.
+        root: Project root a row's ``restoration_run`` is relative to. A row measured on
+            another machine names its run relative to *that* project, so the same run
+            directory is found after the project is cloned somewhere else.
 
     Returns:
         ``(delta_map, delta_quality, points, notes)``. A row that cannot contribute is named
@@ -338,19 +353,29 @@ def seed_level_points(
                     "cannot enter the seed-level coefficient."
                 )
                 continue
-            metrics = stage2_metrics(row, str(row.get("checkpoint", "last")))
+            metrics = stage2_metrics(row, str(row.get("checkpoint", "last")), root)
             if (
                 baseline_map50 is None
                 or not np.isfinite(metrics["lpips"])
                 or not np.isfinite(metrics["input_lpips"])
             ):
+                recorded_run = row.get("restoration_run")
+                elsewhere = bool(recorded_run) and not resolve_recorded_path(
+                    recorded_run, root
+                ).is_absolute()
                 notes.append(
                     f"{detector}, {label}: the point is withheld because "
                     + (
                         "the run holds no raw-frame row to measure delta-mAP against."
                         if baseline_map50 is None
-                        else "its Stage 2 run records no LPIPS for the restored or the input "
-                        "frame, and a missing LPIPS is not a zero."
+                        else (
+                            f"the row names its restoration run as {recorded_run}, an absolute "
+                            "path from another machine, so its LPIPS cannot be read here. Restore "
+                            "outputs/runs, or re-run Stage 3 here."
+                            if elsewhere
+                            else "its Stage 2 run records no LPIPS for the restored or the input "
+                            "frame, and a missing LPIPS is not a zero."
+                        )
                     )
                 )
                 continue
@@ -869,7 +894,21 @@ def main(argv: list[str] | None = None) -> int:
         usable = args.no_images is False
         if usable:
             for entry in mine:
-                cache = Path(str(entry["cache"]))
+                cache = resolve_recorded_path(entry["cache"], cfg.project_root)
+                if not cache.is_absolute():
+                    # An absolute path from another machine (C:\... in a run measured on
+                    # Windows, /content/... in one measured on Colab) is not absolute here,
+                    # and joining it under this project would name a directory that cannot
+                    # exist. Say which it is rather than report the chunks as simply gone.
+                    missing_caches.append(str(entry["preprocessing"]))
+                    logger.error(
+                        "%s: per_image.json records this row's cache as %s, an absolute path "
+                        "from another machine, so it is not on this one. Restore outputs/cache "
+                        "here, or re-run Stage 3 for this row",
+                        entry["preprocessing"],
+                        entry["cache"],
+                    )
+                    continue
                 try:
                     records = read_cached_records(cache)
                 except FileNotFoundError:
@@ -888,7 +927,7 @@ def main(argv: list[str] | None = None) -> int:
                 per_image[str(entry["preprocessing"])] = per_image_scores(
                     records, classes=list(EXDARK_TO_COCO_ID.values())
                 )
-                quality_path = Path(str(entry["cache"])) / "quality.json"
+                quality_path = cache / "quality.json"
                 if quality_path.is_file():
                     stored = json.loads(quality_path.read_text(encoding="utf-8"))
                     quality_by_label[str(entry["preprocessing"])] = dict(
@@ -1159,7 +1198,7 @@ def main(argv: list[str] | None = None) -> int:
                 "row happened to come first."
             )
         delta_map, delta_lpips, points, point_notes = seed_level_points(
-            detector, families, row_records, baseline_none
+            detector, families, row_records, baseline_none, cfg.project_root
         )
         notes.extend(point_notes)
         # A coefficient fitted across families at one seed each is a cross-family slope, not a
