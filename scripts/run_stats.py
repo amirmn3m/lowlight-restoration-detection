@@ -685,6 +685,13 @@ def markdown_report(
             # says why.
             if pd.isna(row["mean_difference"]) or pd.isna(row["ci_low"]) or pd.isna(row["ci_high"]):
                 difference_text, interval_text = "-", "-"
+            elif int(row.get("n") or 0) <= 1:
+                # A bootstrap over one paired unit returns that unit, so the interval is the
+                # point itself. Printing [+x, +x] under a 95% header reads as a tight interval
+                # when it is no interval at all, and on a single-seed run every headline row
+                # is in exactly this state.
+                difference_text = f"{row['mean_difference']:+.4f}"
+                interval_text = "single pair: no interval"
             else:
                 difference_text = f"{row['mean_difference']:+.4f}"
                 interval_text = f"[{row['ci_low']:+.4f}, {row['ci_high']:+.4f}]"
