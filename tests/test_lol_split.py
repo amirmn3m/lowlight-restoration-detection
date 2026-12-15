@@ -80,6 +80,18 @@ def test_a_split_file_that_overlaps_itself_is_refused(tmp_path: Path) -> None:
         load_split_file(path)
 
 
+def test_a_half_written_split_file_names_itself(tmp_path: Path) -> None:
+    """A crash mid-write leaves half a JSON document, and a bare json.loads names nothing.
+
+    The split file is written once and read by every run that configures it, so a reader that
+    raises a JSONDecodeError with no file in it sends the next person to the wrong place.
+    """
+    path = tmp_path / "half.json"
+    path.write_text('{"train": ["1", "2"], "val": [', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"half\.json cannot be read as JSON"):
+        load_split_file(path)
+
+
 def test_the_committed_file_is_the_split_the_script_produces_from_its_own_stems() -> None:
     """The committed file is a record of the real download, so it is checked as one.
 
