@@ -183,7 +183,9 @@ def stage3_run(tmp_path: Path, monkeypatch) -> Path:
         lambda runs_root, recipe=None, logger=None: [fake_run],
     )
     monkeypatch.setattr(
-        run_stage3, "load_restoration", lambda run_dir, which, device, logger: (_VaryingRestorer(), info)
+        run_stage3,
+        "load_restoration",
+        lambda run_dir, which, device, logger, trusted=False: (_VaryingRestorer(), info),
     )
     monkeypatch.setattr(
         src.quality, "brisque", lambda frame: float(np.asarray(frame, dtype=np.float64).mean())

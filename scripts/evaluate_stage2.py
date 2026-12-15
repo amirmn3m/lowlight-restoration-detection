@@ -59,6 +59,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="run directories to score (default: every Stage 2 run under outputs/runs)",
     )
     parser.add_argument(
+        "--trust-checkpoint",
+        action="store_true",
+        help=(
+            "read a Stage 2 checkpoint with weights_only=False. Only for this project's own "
+            "checkpoints written before the RNG state was stored in plain form (before "
+            "2026-12-15): a checkpoint is a pickle, so this runs whatever the file contains"
+        ),
+    )
+    parser.add_argument(
         "--family",
         nargs="+",
         default=None,
@@ -162,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
                 which=args.checkpoint,
                 device=args.device,
                 use_lpips=False if args.no_lpips else None,
+                trusted=args.trust_checkpoint,
             )
             scores.append(score)
             for note in score.notes:

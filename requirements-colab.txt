@@ -30,7 +30,7 @@ pandas==2.3.3
 # distribution first and reinstall this wheel last, so exactly one cv2 remains and it has
 # the quality module.
 opencv-contrib-python-headless==4.14.0.94
-pillow==12.3.0
+pillow==13.0.0
 matplotlib==3.10.9
 # scipy: the notebook's import check requires it; pinned so the file is the whole story.
 scipy==1.15.3

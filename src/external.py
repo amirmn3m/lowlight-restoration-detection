@@ -102,6 +102,7 @@ from src.models.unet import RestorerOutput
 from src.vendor.zero_dce_model import enhance_net_nopool
 
 __all__ = [
+    "DETECTOR_WEIGHTS",
     "EXTERNAL_FAMILIES",
     "EXTERNAL_WEIGHTS",
     "RETINEXFORMER_ARCH",
@@ -118,6 +119,7 @@ __all__ = [
     "reference_retinexformer",
     "reference_zero_dce",
     "fetch_weights",
+    "verified_detector_weights",
     "weights_cache_dir",
 ]
 
@@ -203,6 +205,83 @@ EXTERNAL_WEIGHTS: dict[str, ExternalWeights] = {
     ZERO_DCE_WEIGHTS.family: ZERO_DCE_WEIGHTS,
     RETINEXFORMER_WEIGHTS.family: RETINEXFORMER_WEIGHTS,
 }
+
+#: The two COCO-pretrained detectors the pipeline measures, by file name. They are not
+#: restoration arms, but they are published weights this project downloads and loads, so they
+#: get the same treatment: a pinned URL, a byte size and a sha256. Both files were read on
+#: 2026-12-15 from the release Ultralytics' own loader uses by default (v8.4.0).
+#:
+#: This matters because a bare name is not a source. Ultralytics returns a file of that name
+#: from the working directory before it downloads anything, and its loader reads a checkpoint
+#: with ``weights_only=False`` unless ``ULTRALYTICS_SAFE_LOAD`` is set (read in 8.4.233:
+#: ``torch_safe_load`` takes ``SAFE_LOAD``, which defaults off). A planted ``yolo11s.pt`` would
+#: therefore be executed rather than downloaded.
+DETECTOR_WEIGHTS: dict[str, ExternalWeights] = {
+    "yolo11s.pt": ExternalWeights(
+        family="yolo11s",
+        filename="yolo11s.pt",
+        url="https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo11s.pt",
+        byte_size=19_313_732,
+        sha256="85a76fe86dd8afe384648546b56a7a78580c7cb7b404fc595f97969322d502d5",
+        parameters=9_458_752,
+        licence="AGPL-3.0 (Ultralytics YOLO)",
+        source=(
+            'Jocher et al., "Ultralytics YOLO11", github.com/ultralytics/ultralytics; '
+            "the COCO checkpoint from the v8.4.0 asset release"
+        ),
+    ),
+    "yolo26s.pt": ExternalWeights(
+        family="yolo26s",
+        filename="yolo26s.pt",
+        url="https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s.pt",
+        byte_size=20_422_725,
+        sha256="646f8bc3fe0a656803d95c294f7852321748cb29d13466a1af8862e2db384a1b",
+        parameters=10_009_784,
+        licence="AGPL-3.0 (Ultralytics YOLO)",
+        source=(
+            'Jocher et al., "Ultralytics YOLO26", github.com/ultralytics/ultralytics; '
+            "the COCO checkpoint from the v8.4.0 asset release"
+        ),
+    ),
+}
+
+
+def verified_detector_weights(
+    weights: str | Path, cache_dir: Path | str | None = None
+) -> Path | None:
+    """The verified local file for a detector named in the config, or ``None``.
+
+    A copy already on disk is used only when its byte size and sha256 are the published
+    ones. A file that does not match is not loaded and does not stop the run: the verified
+    copy is fetched into the cache instead, because the only file this project may measure
+    with is the one whose digest it recorded.
+
+    Args:
+        weights: The value from the configuration, e.g. ``yolo11s.pt`` or a path.
+        cache_dir: Where a fetched file is kept. Defaults to :func:`weights_cache_dir`.
+
+    Returns:
+        The path to load, or ``None`` when the name is not one this project pinned (a custom
+        checkpoint the user trained, say), in which case the caller passes it through.
+
+    Raises:
+        ExternalWeightsError: when the pinned file cannot be fetched or does not verify.
+    """
+    spec = DETECTOR_WEIGHTS.get(Path(weights).name)
+    if spec is None:
+        return None
+    directory = Path(cache_dir) if cache_dir is not None else weights_cache_dir()
+    for candidate in (Path(weights), Path.cwd() / spec.filename, directory / spec.filename):
+        try:
+            if (
+                candidate.is_file()
+                and candidate.stat().st_size == spec.byte_size
+                and _digest(candidate) == spec.sha256
+            ):
+                return candidate.resolve()
+        except OSError:
+            continue
+    return fetch_weights(spec, directory)
 
 #: Retinexformer's architecture for the LOL v1 checkpoint, from the ``network_g``
 #: block of the repository's own ``Options/RetinexFormer_LOL_v1.yml``. The

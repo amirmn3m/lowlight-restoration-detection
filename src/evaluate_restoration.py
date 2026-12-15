@@ -25,6 +25,7 @@ import torch
 
 from src.config import load_config
 from src.data.datamodule import build_lol_loader
+from src.checkpoint import load_payload, verify_digest
 from src.image_metrics import LPIPSMetric, LPIPSUnavailable, ScoreAccumulator, psnr, ssim
 from src.logging_utils import get_logger
 from src.models import build_restorer
@@ -132,6 +133,7 @@ def evaluate_checkpoint(
     which: str = "last",
     device: str | None = None,
     use_lpips: bool | None = None,
+    trusted: bool = False,
 ) -> TestScore:
     """Score one checkpoint on the test split.
 
@@ -141,6 +143,8 @@ def evaluate_checkpoint(
             ``best`` (the best-by-validation one, a secondary result).
         device: Override the run's device, e.g. ``cpu``.
         use_lpips: Override the run's LPIPS setting; ``None`` follows it.
+        trusted: Allow ``weights_only=False`` for a checkpoint written before the RNG
+            state was stored in plain form. Off by default: a checkpoint is code.
 
     Returns:
         The score, with the dark frame's own numbers alongside for reference.
@@ -160,7 +164,8 @@ def evaluate_checkpoint(
     cfg = read_run_config(run_dir)
     restoration = cfg.stage2.restoration
     resolved = resolve_device(device or cfg.device, logger)
-    checkpoint = torch.load(checkpoint_path, map_location=resolved, weights_only=False)
+    checkpoint = load_payload(checkpoint_path, device=resolved, trusted=trusted)
+    verify_digest(run_dir, checkpoint_path.name, checkpoint_path, logger)
     family = str(checkpoint.get("family"))
     if family not in restoration.families:
         raise ValueError(f"{checkpoint_path} holds a {family!r} run, which the config does not list")

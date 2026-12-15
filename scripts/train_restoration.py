@@ -68,6 +68,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="checkpoint to continue from, usually <run_dir>/last.pt",
     )
     parser.add_argument(
+        "--trust-checkpoint",
+        action="store_true",
+        help=(
+            "read a Stage 2 checkpoint with weights_only=False. Only for this project's own "
+            "checkpoints written before the RNG state was stored in plain form (before "
+            "2026-12-15): a checkpoint is a pickle, so this runs whatever the file contains"
+        ),
+    )
+    parser.add_argument(
         "--limit-batches",
         type=int,
         default=None,
@@ -119,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         seeds,
         epochs=args.epochs,
         resume=args.resume,
+        trust_checkpoint=args.trust_checkpoint,
         limit_batches=args.limit_batches,
         max_val_batches=args.limit_val_batches,
     )

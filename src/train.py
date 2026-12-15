@@ -57,6 +57,13 @@ import numpy as np
 import torch
 from torch import nn
 
+from src.checkpoint import (
+    CheckpointError,
+    decode_rng_state,
+    encode_rng_state,
+    load_payload,
+    record_digest,
+)
 from src.config import config_fingerprint, recipe_fingerprint, Config, RestorationConfig
 from src.data.datamodule import PairedAugment, _list_images, build_lol_loader
 from src.data.lol_split import LolSplit, describe_split, resolve_split
@@ -304,6 +311,7 @@ class _Trainer:
         epochs: int | None = None,
         limit_batches: int | None = None,
         max_val_batches: int | None = None,
+        trust_checkpoint: bool = False,
     ) -> None:
         if family not in FAMILIES:
             raise ValueError(f"unknown family {family!r}; expected one of {FAMILIES}")
@@ -312,6 +320,9 @@ class _Trainer:
         self.cfg = cfg
         self.logger = logger
         self.run_dir = Path(run_dir)
+        #: Whether a checkpoint may be read with weights_only=False, which runs code from
+        #: the file. Only a resume of this project's own older checkpoint should set it.
+        self.trust_checkpoint = bool(trust_checkpoint)
         self.restoration: RestorationConfig = cfg.stage2.restoration
         #: Optimiser steps the scaler threw away because the gradients were not
         #: finite, and the steps attempted. Reported every epoch: a run whose steps
@@ -763,20 +774,37 @@ class _Trainer:
             "recipe_fingerprint": recipe_fingerprint(self.cfg),
             "restoration_config": _plain(self.restoration),
             "metrics": metrics or {},
-            "rng": {
-                "torch": torch.get_rng_state(),
-                "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
-                "numpy": np.random.get_state(),
-                "python": random.getstate(),
-            },
+            # Plain data, not the NumPy tuple: the checkpoint is read back with
+            # weights_only=True, which refuses an ndarray (src/checkpoint.py).
+            "rng": encode_rng_state(
+                {
+                    "torch": torch.get_rng_state(),
+                    "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+                    "numpy": np.random.get_state(),
+                    "python": random.getstate(),
+                }
+            ),
         }
         # Written beside the target and renamed, so a reader of the run directory never sees a
         # half-written checkpoint and a crash mid-save cannot leave one behind under the real name.
-        return save_atomically(lambda target: torch.save(payload, target), path)
+        written = save_atomically(lambda target: torch.save(payload, target), path)
+        # Its digest, in the run directory, so a copy that is replaced or truncated later is
+        # refused before it is loaded (src/checkpoint.py).
+        record_digest(self.run_dir, written.name, written)
+        return written
 
-    def load_checkpoint(self, path: Path) -> None:
-        """Resume the loop, the optimisers and the RNG from a checkpoint."""
-        payload = torch.load(Path(path), map_location=self.device, weights_only=False)
+    def load_checkpoint(self, path: Path, *, trusted: bool = False) -> None:
+        """Resume the loop, the optimisers and the RNG from a checkpoint.
+
+        Args:
+            path: The checkpoint to continue from.
+            trusted: Allow ``weights_only=False`` for a checkpoint written before the RNG
+                state was stored in plain form. Off by default: a checkpoint is code.
+
+        Raises:
+            CheckpointError: when the file is not plain data and ``trusted`` is false.
+        """
+        payload = load_payload(Path(path), device=self.device, trusted=trusted)
         if payload.get("family") != self.family:
             raise ValueError(
                 f"{path} holds a {payload.get('family')!r} run, not {self.family!r}"
@@ -812,7 +840,7 @@ class _Trainer:
             epochs_since_best=int(payload.get("epochs_since_best", 0)),
             history=list(payload.get("history", [])),
         )
-        rng = payload.get("rng") or {}
+        rng = decode_rng_state(payload.get("rng") or {})
         if rng.get("torch") is not None:
             torch.set_rng_state(rng["torch"])
         if rng.get("cuda") and torch.cuda.is_available():
@@ -847,7 +875,7 @@ class _Trainer:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         copy_config_into_run(self.cfg, self.run_dir)
         if resume is not None:
-            self.load_checkpoint(resume)
+            self.load_checkpoint(resume, trusted=self.trust_checkpoint)
             # The best-by-validation weights are a separate file. A run directory that resumed
             # from another directory's last.pt has no best.pt of its own, and if the remaining
             # epochs never beat the loaded best, the loop never writes one - while results.json
@@ -858,6 +886,9 @@ class _Trainer:
                     save_atomically(
                         lambda target: shutil.copyfile(sibling, target), self.run_dir / "best.pt"
                     )
+                    # A copied checkpoint is still a checkpoint in this run directory, so it
+                    # gets a digest like the ones this run writes itself.
+                    record_digest(self.run_dir, "best.pt", self.run_dir / "best.pt")
             if self.state.epoch >= self.epochs:
                 # The checkpoint is already at the end of the budget, so this
                 # loop has nothing left to train. Copy its weights in anyway: a
@@ -1274,6 +1305,7 @@ def train_family(
     epochs: int | None = None,
     limit_batches: int | None = None,
     max_val_batches: int | None = None,
+    trust_checkpoint: bool = False,
 ) -> dict[str, Any]:
     """Train one family with one seed and return its metrics.
 
@@ -1287,6 +1319,9 @@ def train_family(
         epochs: Override the configured epoch count (a short run, or extending one).
         limit_batches: Use at most this many training batches per epoch.
         max_val_batches: Use at most this many validation batches.
+        trust_checkpoint: Allow the resume checkpoint to be read with
+            ``weights_only=False``. Only for this project's own checkpoint from before the
+            RNG state was stored in plain form.
 
     Returns:
         The run's result dictionary, also written to ``results.json``.
@@ -1300,6 +1335,7 @@ def train_family(
         epochs=epochs,
         limit_batches=limit_batches,
         max_val_batches=max_val_batches,
+        trust_checkpoint=trust_checkpoint,
     )
     if max_val_batches is not None:
         # A capped validation scores a fraction of the split. The number is a smoke-run
@@ -1345,6 +1381,7 @@ def run_grid(
     resume: Path | None = None,
     limit_batches: int | None = None,
     max_val_batches: int | None = None,
+    trust_checkpoint: bool = False,
 ) -> list[dict[str, Any]]:
     """Train every requested family and seed, one run directory each.
 
@@ -1372,6 +1409,7 @@ def run_grid(
                     epochs=epochs,
                     limit_batches=limit_batches,
                     max_val_batches=max_val_batches,
+                    trust_checkpoint=trust_checkpoint,
                 )
             except Exception as exc:  # noqa: BLE001 - recorded, then re-raised
                 finish_run(context, {"error": str(exc)}, ok=False)

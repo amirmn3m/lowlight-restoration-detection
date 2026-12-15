@@ -26,7 +26,7 @@ pandas==2.3.3
 # section 2, step 4: uninstall all four OpenCV distributions, then reinstall this wheel last with
 # --force-reinstall --no-deps. The VS Code setup task does it for you.
 opencv-contrib-python==4.14.0.94
-pillow==12.3.0
+pillow==13.0.0
 matplotlib==3.10.9
 # scipy: the notebook's import check requires it, and pandas' statistical helpers
 # pull it in anyway; pinned here so the file is the whole story.
