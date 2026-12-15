@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import os
 import platform
 import random
 import shutil
@@ -86,6 +87,37 @@ FAMILIES: tuple[str, ...] = ("ae", "vae", "gan")
 #: Seeds required by the proposal (mean and standard deviation over three runs).
 SEEDS: tuple[int, ...] = (0, 1, 2)
 
+
+
+def save_atomically(saver, path: Path) -> Path:
+    """Run ``saver(temporary)`` and rename the result onto ``path``.
+
+    A checkpoint is written every epoch and something else may be reading the run directory at
+    the same time - a notebook carrying it to a Drive, a monitor, a second look at the file. A
+    plain ``torch.save`` onto the real name leaves a window in which the file is truncated, and a
+    session that dies inside that window leaves a ``last.pt`` that no later resume can load. The
+    write goes beside the target, with a name no other writer can pick, and only a finished file
+    is renamed into place.
+
+    Args:
+        saver: Callable that writes the file at the path it is given.
+        path: The name the finished file must end up under.
+
+    Returns:
+        The path, for chaining.
+
+    Raises:
+        Whatever ``saver`` raises, after the temporary file has been removed.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.part")
+    try:
+        saver(temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
 
 class ParameterBudgetError(RuntimeError):
     """Raised when the three generators are not within the configured tolerance.
@@ -732,9 +764,9 @@ class _Trainer:
                 "python": random.getstate(),
             },
         }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(payload, path)
-        return path
+        # Written beside the target and renamed, so a reader of the run directory never sees a
+        # half-written checkpoint and a crash mid-save cannot leave one behind under the real name.
+        return save_atomically(lambda target: torch.save(payload, target), path)
 
     def load_checkpoint(self, path: Path) -> None:
         """Resume the loop, the optimisers and the RNG from a checkpoint."""
