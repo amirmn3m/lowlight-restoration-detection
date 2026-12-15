@@ -17,6 +17,10 @@ member's bytes are compared with the file on disk. A missing or truncated file i
 an error, not a warning: this script is the packaging step, and a zip that cannot
 import its own trainer must never reach the Drive.
 
+Every script in ``scripts/`` is import-checked from the extracted archive, not a
+hand-picked few: the list that used to live here named twelve of the twenty-seven
+scripts and omitted the two that produce the thesis's numbers.
+
 Usage
 -----
     python scripts/build_archive.py                     # build + verify + import check
@@ -87,22 +91,13 @@ REQUIRED_MODULES = [
     "src.vendor.retinexformer_arch",
     "src.quality",
 ]
-REQUIRED_SCRIPTS = [
-    "scripts/train_restoration.py",
-    "scripts/evaluate_stage2.py",
-    "scripts/verify_data.py",
-    "scripts/download_data.py",
-    "scripts/convert_labels.py",
-    "scripts/make_lol_split.py",
-    "scripts/dry_run_stage2.py",
-    "scripts/run_baseline.py",
-    "scripts/validate_external.py",
-    # The two scripts that rebuild an artifact from a finished run rather than measuring: a
-    # reader checking one number needs them to be in the archive as much as the runners.
-    "scripts/make_per_image_table.py",
-    "scripts/make_frame_list.py",
-    "scripts/make_claim_index.py",
-]
+#: The scripts the delivered archive must be able to run: every script in the tree, read from
+#: disk rather than kept by hand. The hand list this replaced named twelve of the twenty-seven
+#: scripts in the tree and had gone stale, and the two it left out were ``run_stage3.py`` and
+#: ``run_stats.py`` - the scripts that produce every number in the thesis. A list maintained
+#: beside a growing directory is stale the moment a script is added, and a script that cannot
+#: import is exactly the delivery fault this check exists to catch.
+REQUIRED_SCRIPTS = sorted(f"scripts/{path.name}" for path in (ROOT / "scripts").glob("*.py"))
 
 
 def excluded(relative: Path) -> bool:

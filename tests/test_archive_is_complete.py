@@ -147,6 +147,21 @@ def test_the_archive_imports_from_an_empty_directory(archive: Path, builder) -> 
     assert "FAIL" not in output
     for module in ("src.train", "src.data.verify", "src.runs", "src.evaluate_restoration"):
         assert f"import ok  {module}" in output
+    # The two scripts that produce every number in the thesis. Both were absent from the hand
+    # list this check used to keep, so neither was verified before delivery.
+    for script in ("scripts/run_stage3.py", "scripts/run_stats.py"):
+        assert f"import ok  {script}" in output
+
+
+def test_the_import_check_covers_every_script_in_the_tree(builder) -> None:
+    """The checked scripts are read from disk, so a new one cannot slip past the gate.
+
+    The list this replaced named twelve of the twenty-seven scripts in the tree and had gone
+    stale. A script that could not import would have reached the delivered archive while the
+    packaging step printed "all imports ok".
+    """
+    on_disk = {f"scripts/{path.name}" for path in (ROOT / "scripts").glob("*.py")}
+    assert set(builder.REQUIRED_SCRIPTS) == on_disk
 
 
 def test_the_packaging_step_runs_the_check(tmp_path: Path) -> None:
