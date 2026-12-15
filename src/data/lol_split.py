@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+from src.logging_utils import write_json
+
 __all__ = [
     "LolSplit",
     "VAL_COUNT",
@@ -133,13 +135,19 @@ def write_split_file(path: Path, split: LolSplit, *, notes: str = "") -> Path:
         "val": list(split.val),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    write_json(path, payload)
     return path
 
 
 def load_split_file(path: Path) -> dict:
     """Read a split file and check its shape before anything trusts it."""
-    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"{path} cannot be read as JSON ({exc}). A file like this is an interrupted write: "
+            "delete it and rewrite it with `python scripts/make_lol_split.py`."
+        ) from exc
     for key in ("train", "val"):
         if not isinstance(document.get(key), list) or not document[key]:
             raise ValueError(f"{path}: {key!r} must be a non-empty list of stems")
