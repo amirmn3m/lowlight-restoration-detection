@@ -616,10 +616,12 @@ def markdown_report(
     if one_seed:
         counts = seeds_per_family or {}
         detail = ", ".join(f"{family} {count}" for family, count in sorted(counts.items()))
+        frames = int((geometry or {}).get("frames") or 0)
+        measured_frames = f"these {frames:,} frames" if frames else "the frames these rows measured"
         lines.append(
             "**Every row in this report measures one checkpoint per family.** The distinct "
             f"seeds behind each family are: {detail or 'one each'}. These are measurements of "
-            "particular checkpoints on these 2,563 frames, not tests of a family: a second "
+            f"particular checkpoints on {measured_frames}, not tests of a family: a second "
             "training run of the same family could move any number here, and this design "
             "cannot estimate by how much. The between-seed standard deviation, the seed-level "
             "transfer coefficient and every verdict that depends on the third condition of the "
@@ -1015,6 +1017,9 @@ def main(argv: list[str] | None = None) -> int:
             "network_input_imgsz": int(
                 max((int(row.get("network_input_imgsz") or 0) for row in measured), default=0)
             ),
+            # The frames the rows actually measured, so the report cannot quote a split size
+            # the rows do not have (it said 2,563 after the exclusion list made it 2,557).
+            "frames": int(max((int(row.get("images") or 0) for row in measured), default=0)),
         }
     except ValueError as exc:
         logger.error("%s", exc)
