@@ -193,7 +193,7 @@ finishes. Sections 4 and 15 say what each file is.
 
 ## 1. Prerequisites
 
-* Windows 11 (developed and tested against it; the code also runs on Linux, on a free Colab T4 - section 13, and on a free Kaggle GPU - section 14)
+* Windows 11, which is what the project was developed and tested against, or Linux. Section 2 gives the setup commands for both. Section 0b (VS Code) is Windows only. A free Colab T4 (section 13) and a free Kaggle GPU (section 14) run the same scripts from a notebook
 * Python 3.11 (64-bit) - `python --version` must say 3.11.x
 * An NVIDIA GPU with a recent driver. The project targets the RTX 3060 Laptop (6 GB VRAM); `nvidia-smi` must work in a terminal
 * At least 12 GB of free disk. The preflight enforces the number (`MIN_FREE_GB = 12.0` in
@@ -210,7 +210,10 @@ Everything is pinned in `requirements.txt`, and in `requirements-colab.txt` for 
 In VS Code this is one task (**Setup: install everything (run once)**, section 0b). The commands
 below are what it runs, in that order, for anyone working from a terminal.
 
-Run these from the project root in PowerShell.
+Run these from the project root: PowerShell on Windows, bash on Linux. The two blocks run the
+same four steps in the same order, and only the virtualenv layout differs. Every `python
+scripts/...` command in sections 3 to 6 is identical on both platforms; those fences are labelled
+`powershell` because the Windows path came first.
 
 ```powershell
 # 1. virtual environment
@@ -239,6 +242,42 @@ python -c "import cv2, cv2.quality; print(cv2.__version__)"
 
 If PowerShell refuses to activate the environment, run once:
 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+The same four steps in bash, which is what a Linux reader runs. They were walked in a bash shell
+on Ubuntu: the virtualenv, the activation, the pinned contrib wheel and the `cv2.quality` proof
+all behave as written, and the CUDA index resolves `torch 2.14.1+cu130` for Linux.
+
+```bash
+# 1. virtual environment
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+
+# 2. PyTorch with CUDA - install this BEFORE the rest, from the CUDA index. On Linux the
+#    wheel on PyPI is a CUDA build already, but taking it from the same index keeps one
+#    command line and one pin for both platforms.
+pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
+
+# 3. everything else
+pip install -r requirements.txt
+
+# 4. one OpenCV, and it is the contrib build. Same trap as on Windows, and the order is the
+#    same: clear all four distributions first, then install the one you want last. A bare
+#    server or container has no libGL, and there `import cv2` fails with "libGL.so.1: cannot
+#    open shared object file"; on such a machine reinstall
+#    opencv-contrib-python-headless==4.14.0.94 instead of the line below, which carries the
+#    same cv2.quality and needs no window library.
+pip uninstall -y opencv-python opencv-contrib-python opencv-python-headless opencv-contrib-python-headless
+pip install --force-reinstall --no-deps opencv-contrib-python==4.14.0.94
+
+# and prove it: this prints 4.14.0 and fails if cv2.quality is missing
+python -c "import cv2, cv2.quality; print(cv2.__version__)"
+```
+
+Uninstalling the four and installing one last is not tidiness. Installing the contrib wheel first
+and removing the plain one afterwards leaves no `cv2` at all, because the two distributions share
+one `cv2/` directory and the uninstall takes it with them: walked in a bash shell, that order ends
+in `ModuleNotFoundError: No module named 'cv2'`. Clear first, install last.
 
 **Check the GPU before anything else:**
 
