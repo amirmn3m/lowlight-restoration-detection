@@ -353,3 +353,34 @@ def test_the_index_refuses_a_run_with_no_report_it_can_read(tmp_path: Path, monk
 
     assert module.main(["--run", str(run_dir)]) == 2
     assert list((tmp_path / "outputs").rglob("claims.csv")) == []
+
+
+def test_a_half_way_value_matches_the_digit_either_side_rounds_to() -> None:
+    """The checker must not accuse a report of a number it printed correctly.
+
+    Three cells of the archived 12 December summary sit on .5 boundaries: the stored 0.63655
+    prints as 0.6365, 0.4925 as 0.492, 0.4215 as 0.421 - one side rounding down, the other up.
+    A matcher that rounds the value first disagrees with one of them whichever rule it uses, and
+    the archived run came back with three false alarms. Compared with a half-unit tolerance the
+    stored value is the printed number, which is the property a reader applies.
+    """
+    module = _index_script()
+
+    for token, value in (("0.6365", 0.63655), ("0.492", 0.4925), ("0.421", 0.4215),
+                         ("0.630", 0.6295), ("0.672", 0.6715), ("1", 1.0)):
+        assert module.token_matches(token, value), f"{value} should print as {token}"
+
+    # And a number the artifact does not hold is still refused, on both sides of a boundary.
+    assert not module.token_matches("0.7777", 0.0)
+    assert not module.token_matches("0.638", 0.63655)
+    assert not module.token_matches("0.630", 0.63655)
+
+
+def test_the_archived_stage1_report_indexes_with_no_unmatched_claims(tmp_path: Path) -> None:
+    """The whole report, end to end: every printed number resolves against results.json."""
+    module = _index_script()
+    archive = Path(__file__).resolve().parents[1] / "archive" / "stage1-2026-12-12" / "20261212-113742_baseline"
+    claims = module.stage1_claims(archive)
+    unmatched = [claim for claim in claims if claim["status"] == "unmatched"]
+    assert len(claims) == 1032
+    assert unmatched == [], unmatched
