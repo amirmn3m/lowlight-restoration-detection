@@ -525,3 +525,128 @@ def test_the_label_anomaly_count_says_which_set_it_covers(
     for split, found in anomalies.items():
         assert "every label file in the tree" in found["covers"], split
         assert "did not measure" in found["covers"], split
+
+
+def test_the_lighting_distribution_counts_the_membership_and_names_its_source(
+    smoke_config: Config, tmp_path: Path
+) -> None:
+    """The lighting table had no test at all, and it is a number the card is quoted from.
+
+    ``write_lighting_distribution`` walks the authors' class list, applies the committed
+    exclusions, and writes a CSV, a figure and a summary; coverage showed every line of it
+    unexecuted, and the smoke run skips the data card outright, so nothing in the project
+    ran it. A count that included an excluded frame, or that lost a split, would be a wrong
+    number in the card with nothing to catch it.
+    """
+    from src.constants import LIGHTING_TYPES
+    from src.data.exclusions import count_splits, split_membership
+    from src.datacard import write_lighting_distribution
+
+    convert_exdark_to_yolo(smoke_config, LOGGER)
+    classlist = smoke_config.paths.exdark_raw / smoke_config.data.exdark.classlist_filename
+    out_dir = tmp_path / "lighting"
+
+    summary = write_lighting_distribution(
+        classlist,
+        out_dir,
+        smoke_config.data.split_map,
+        LOGGER,
+        project_root=smoke_config.project_root,
+        exclusions_file="",
+    )
+
+    assert summary is not None
+    # The fixture writes lighting value 2 on every row, which is LIGHTING_TYPES[1].
+    expected_name = LIGHTING_TYPES[1]
+    membership, _ = split_membership(
+        classlist, smoke_config.data.split_map, smoke_config.project_root, ""
+    )
+    sizes = count_splits(membership)
+    assert summary["per_split"] == {
+        split: {expected_name: size} for split, size in sizes.items() if size
+    }
+    assert sum(sum(per_split.values()) for per_split in summary["per_split"].values()) == sum(
+        sizes.values()
+    )
+
+    table = pd.read_csv(summary["csv"])
+    assert set(table.columns) == {"split", "lighting", "images"}
+    assert int(table["images"].sum()) == sum(sizes.values())
+    assert set(table["lighting"]) == {expected_name}
+    assert Path(summary["csv"]).is_file()
+    assert summary["figure"] and Path(summary["figure"]).is_file()
+    written = json.loads((out_dir / "data_card_lighting.json").read_text(encoding="utf-8"))
+    assert written["per_split"] == summary["per_split"]
+    assert written["source"] == str(classlist)
+
+
+def test_an_excluded_frame_leaves_the_lighting_count(
+    smoke_config: Config, tmp_path: Path
+) -> None:
+    """The exclusion is the whole reason the function reads the membership, so it is checked.
+
+    A frame the committed list takes out of its split must not be counted there: the card
+    describes the split a run measures, and one frame too many in a lighting row is a number
+    that disagrees with every other count in the same card.
+    """
+    from src.datacard import write_lighting_distribution
+
+    convert_exdark_to_yolo(smoke_config, LOGGER)
+    classlist = smoke_config.paths.exdark_raw / smoke_config.data.exdark.classlist_filename
+    rows = [
+        line
+        for line in classlist.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.split()[-1].isdigit()
+    ]
+    body = [
+        line
+        for line in classlist.read_text(encoding="utf-8").splitlines()
+        if line.strip() and line.split()[-1].isdigit()
+    ]
+    split_value = {name: number for number, name in smoke_config.data.split_map.items()}
+    test_rows = [line for line in body if line.split()[-1] == str(split_value["test"])]
+    assert len(test_rows) >= 2
+    classlist.write_text("\n".join(rows + body) + "\n", encoding="utf-8")
+
+    without = write_lighting_distribution(
+        classlist,
+        tmp_path / "without",
+        smoke_config.data.split_map,
+        LOGGER,
+        project_root=smoke_config.project_root,
+        exclusions_file="",
+    )
+    assert without is not None
+
+    dropped = test_rows[0].split()[0]
+    exclusions = tmp_path / "exclusions.json"
+    exclusions.write_text(
+        json.dumps(
+            {
+                "excluded": [
+                    {
+                        "image": dropped,
+                        "split": "test",
+                        "duplicate_of": test_rows[1].split()[0],
+                        "duplicate_split": "train",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with_exclusion = write_lighting_distribution(
+        classlist,
+        tmp_path / "with",
+        smoke_config.data.split_map,
+        LOGGER,
+        project_root=tmp_path,
+        exclusions_file=exclusions.name,
+    )
+
+    assert with_exclusion is not None
+    before = sum(without["per_split"]["test"].values())
+    after = sum(with_exclusion["per_split"]["test"].values())
+    assert after == before - 1, (
+        "the excluded frame is still counted in the test split's lighting table"
+    )
