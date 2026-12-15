@@ -320,6 +320,12 @@ def failures_markdown(
     return "\n".join(lines) + "\n"
 
 
+#: The precision the artifact set prints a measurement at: the data card rounds a luminance to
+#: four decimals and the Stage 4 tables round to four, so the CSV carries the number the table
+#: beside it carries instead of the full float repr.
+DECIMALS = 4
+
+
 def _write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
     """One CSV, in the column order the report prints."""
     import csv
@@ -345,7 +351,12 @@ def _write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
         writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         for row in rows:
-            writer.writerow({key: row.get(key, "") for key in columns})
+            record = {key: row.get(key, "") for key in columns}
+            for key in ("delta_ap50", "brightness"):
+                value = record[key]
+                if isinstance(value, float):
+                    record[key] = round(value, DECIMALS)
+            writer.writerow(record)
 
 
 def main(argv: list[str] | None = None) -> int:
