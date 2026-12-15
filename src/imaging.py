@@ -20,9 +20,6 @@ Two entry points, because the callers want two different things:
 * :func:`image_size` reads the dimensions, which is all a caller that is checking
   geometry needs, and raises the same error type so a caller that catches one
   catches both.
-* :func:`read_bgr` is the OpenCV path: bytes in, BGR array out, and a ``None`` from
-  ``imdecode`` turned into the same named error rather than a downstream crash on
-  ``None.shape``.
 
 Every error message carries the path, the file's size and, when the decoder says so,
 the fact that the file is truncated - which is the sentence that tells a reader
@@ -33,10 +30,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import numpy as np
 from PIL import Image
 
-__all__ = ["ImageDecodeError", "image_size", "open_image", "read_bgr"]
+__all__ = ["ImageDecodeError", "image_size", "open_image"]
 
 
 class ImageDecodeError(RuntimeError):
@@ -112,33 +108,3 @@ def image_size(path: str | Path) -> tuple[int, int]:
         raise ImageDecodeError(_describe(path, exc)) from exc
 
 
-def read_bgr(path: str | Path) -> np.ndarray:
-    """Decode one image to a BGR ``uint8`` array, or raise naming the file.
-
-    Through the file's bytes rather than ``cv2.imread``: ``imread`` takes the path
-    through the C library's narrow-character call, so on Windows a path holding any
-    non-ASCII character is simply not found. ``np.fromfile`` takes it through
-    Python's own file handling, which is Unicode everywhere, and ``imdecode`` is the
-    decoder ``imread`` calls once it has the bytes.
-
-    ``imdecode`` returns ``None`` instead of raising, which is how a corrupt frame
-    became a crash on ``None.shape`` three functions later. It is an error here.
-    """
-    import cv2  # noqa: PLC0415 - keeps the import out of stages that never decode
-
-    path = Path(path)
-    try:
-        encoded = np.fromfile(str(path), dtype=np.uint8)
-    except OSError as exc:
-        raise ImageDecodeError(_describe(path, exc)) from exc
-    if encoded.size == 0:
-        raise ImageDecodeError(
-            f"cannot decode the image at {path}: the file is empty (0 bytes)"
-        )
-    image = cv2.imdecode(encoded, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
-    if image is None:
-        raise ImageDecodeError(
-            f"cannot decode the image at {path} ({encoded.size:,} bytes): OpenCV's decoder"
-            " returned nothing, so the bytes are not a complete image of a format it reads"
-        )
-    return image
