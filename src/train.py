@@ -12,8 +12,10 @@ The design (proposal, section 5.3, and ``configs/stage2.yaml``):
 * the parameter count stays within 5 percent across the three families, which the
   trainer checks before it spends a second training;
 * ``ae`` trains with L1 + SSIM, ``vae`` with the same reconstruction plus
-  ``beta * KL`` at 1e-3, ``gan`` with adversarial (0.1) + perceptual (0.1) + L1,
-  against a 70x70 PatchGAN that is not counted in the generator's budget;
+  ``beta * KL`` at 1e-3, and ``gan`` with the same reconstruction plus adversarial
+  (0.1) + perceptual (0.1), against a 70x70 PatchGAN that is not counted in the
+  generator's budget. The GAN's objective is therefore the autoencoder's plus two
+  terms, not a different reconstruction;
 * the 485 LOL training pairs split once into 440 train / 45 validation
   (``configs/lol_split_440_45.json``), at 256 px random crops, with the 45 scored
   whole at their native 600x400. ``eval15`` is the test set: it is never opened
@@ -329,6 +331,10 @@ class _Trainer:
         #: are mostly skipped is not training, whatever its loss curve says.
         self.skipped_steps = 0
         self.steps_attempted = 0
+        #: The same counter for the discriminator. It has its own optimiser and it
+        #: can be the one whose steps are being thrown away, so a generator that is
+        #: still moving while its critic is not cannot hide behind one counter.
+        self.discriminator_skipped_steps = 0
         #: The paired augmentation this run trains with, built once so the log,
         #: the run summary and the loader all describe the same recipe.
         self.augment = PairedAugment.from_data_config(self.restoration.data)
@@ -577,6 +583,7 @@ class _Trainer:
             },
             "amp_scale_final": float(self.scaler.get_scale()),
             "skipped_steps": self.skipped_steps,
+            "discriminator_skipped_steps": self.discriminator_skipped_steps,
             "steps_attempted": self.steps_attempted,
             "augmentation": self.augment.describe(),
             "generator_parameters": self.generator_parameters,
@@ -610,10 +617,18 @@ class _Trainer:
         self.model.train()
         if self.discriminator is not None:
             self.discriminator.train()
+        # The augmentation is keyed on the seed, the sample and the epoch, so the
+        # epoch has to reach the dataset before the loader is iterated. Every family
+        # and seed is handed the same value at the same epoch, which is what keeps
+        # the three runs seeing the same crops of the same frames.
+        dataset = getattr(self.train_loader, "dataset", None)
+        if hasattr(dataset, "set_epoch"):
+            dataset.set_epoch(self.state.epoch)
         totals: dict[str, float] = {}
         batches = 0
         limit = self.limit_batches if self.limit_batches is not None else len(self.train_loader)
         skipped_here = 0
+        skipped_discriminator_here = 0
         for batch in self.train_loader:
             if batches >= limit:
                 break
@@ -632,10 +647,14 @@ class _Trainer:
 
             terms = self._step(batch)
             applied = bool(terms.pop("_applied", True))
+            applied_discriminator = bool(terms.pop("_applied_discriminator", True))
             self.steps_attempted += 1
             if not applied:
                 self.skipped_steps += 1
                 skipped_here += 1
+            if not applied_discriminator:
+                self.discriminator_skipped_steps += 1
+                skipped_discriminator_here += 1
             for name, value in terms.items():
                 totals[name] = totals.get(name, 0.0) + float(value)
             batches += 1
@@ -649,6 +668,8 @@ class _Trainer:
         averages["lr"] = self.optimizer.param_groups[0]["lr"]
         averages["batches"] = float(batches)
         averages["skipped"] = float(skipped_here)
+        if self.discriminator is not None:
+            averages["discriminator_skipped"] = float(skipped_discriminator_here)
         averages["amp_scale"] = float(self.scaler.get_scale())
         return averages
 
@@ -678,10 +699,9 @@ class _Trainer:
             discriminator_loss = 0.5 * (
                 adversarial_loss(real_score, real=True) + adversarial_loss(fake_score, real=False)
             )
-        _grad_step(
+        discriminator_norm, discriminator_applied = _grad_step(
             discriminator_loss, self.discriminator_optimizer, self.scaler, self.discriminator, clip
         )
-
         with _autocast(self.device, self.amp):
             output = self.model(low)
             generator_score = self.discriminator(low, output.restored)
@@ -690,8 +710,10 @@ class _Trainer:
 
         terms = dict(breakdown.terms)
         terms["discriminator"] = float(discriminator_loss.detach())
+        terms["discriminator_grad_norm"] = discriminator_norm
         terms["grad_norm"] = norm
         terms["_applied"] = applied
+        terms["_applied_discriminator"] = discriminator_applied
         return terms
 
     # -- evaluation ----------------------------------------------------------
@@ -1094,6 +1116,20 @@ class _Trainer:
         kl_values = [
             row["train_kl"] for row in history if math.isfinite(row.get("train_kl", float("nan")))
         ]
+        # What the KL is worth against the loss it competes with, and whether the
+        # posterior has collapsed onto the clamp. Both travel with the results, so
+        # "is this family actually a VAE" is a number in the run directory rather
+        # than a question about the code.
+        kl_shares = [
+            row["train_kl_share"]
+            for row in history
+            if math.isfinite(row.get("train_kl_share", float("nan")))
+        ]
+        kl_saturated = [
+            row["train_kl_saturated"]
+            for row in history
+            if math.isfinite(row.get("train_kl_saturated", float("nan")))
+        ]
         result: dict[str, Any] = {
             **self.describe(),
             # Which stage file this run was configured with. Two recipes can live
@@ -1128,6 +1164,10 @@ class _Trainer:
                 "final": kl_values[-1] if kl_values else None,
                 "mean": (sum(kl_values) / len(kl_values)) if kl_values else None,
                 "epochs_recorded": len(kl_values),
+                "share_final": kl_shares[-1] if kl_shares else None,
+                "share_max": max(kl_shares) if kl_shares else None,
+                "saturated_final": kl_saturated[-1] if kl_saturated else None,
+                "saturated_max": max(kl_saturated) if kl_saturated else None,
             },
             "diagnosis": diagnosis.as_summary(),
             "diagnosis_text": diagnosis.warning_text(),
@@ -1175,7 +1215,10 @@ class _Trainer:
         if result["kl"]["epochs_recorded"]:
             lines.append(
                 f"* KL: beta {result['kl']['beta']}, mean {_number(result['kl']['mean'], 4)} per latent "
-                f"element over the run, {_number(result['kl']['final'], 4)} at the last epoch"
+                f"element over the run, {_number(result['kl']['final'], 4)} at the last epoch; "
+                f"{_percent(result['kl'].get('share_final'))} of the loss at the last epoch "
+                f"(max {_percent(result['kl'].get('share_max'))}), posterior at the clamp on "
+                f"{_percent(result['kl'].get('saturated_final'))} of latent elements"
             )
         lines += [
             "",
@@ -1292,6 +1335,19 @@ def _number(value: Any, digits: int) -> str:
     if number != number:
         return "-"
     return f"{number:.{digits}f}"
+
+
+def _percent(value: Any) -> str:
+    """A 0..1 share as a percentage, or ``-`` when the run did not record one."""
+    if value is None:
+        return "-"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if number != number:
+        return "-"
+    return f"{100.0 * number:.2f}%"
 
 
 def train_family(

@@ -3,7 +3,8 @@
 The comparison this project makes is only fair if the three networks differ in
 their objective and in nothing else, so every layer here is used by all three.
 The only per-family difference lives in :mod:`src.models.unet` (the latent head),
-which is why the parameter counts can be held within a few tenths of a percent.
+which is why the parameter counts stay within about one percent of one another
+(1.06 percent at the default 32-64-128 widths).
 
 Everything is built from three-argument pieces:
 

@@ -8,8 +8,15 @@ checkpoint is built from when ``stage2.restoration.optimizer.ema`` is on.
 
 Two details that matter in practice:
 
-* Batch-norm running statistics are copied rather than averaged, because an
-  average of two running variances is not the running variance of either model.
+* Batch-norm running statistics are **averaged** with the same decay as the
+  weights, and integer counters such as ``num_batches_tracked`` are copied. The
+  average is the choice that matches the weights it is paired with: the averaged
+  model describes a point on the recent trajectory, and copying the statistics of
+  the single latest step would give it a different model's normalisation. The
+  rigorous version is a recalibration pass over the training split with the
+  averaged weights, which this class does not do, and an averaged variance is not
+  the variance of the average - it is the same heuristic the running statistics
+  themselves already are.
 * Early in training the average is dominated by the initial random weights, so
   the decay is ramped in over the first few hundred updates. Without the ramp the
   first epochs' numbers look much worse than the model actually is.

@@ -316,9 +316,11 @@ class AugmentationConfig:
 class RestorationLossConfig:
     """The weights of the three objectives. One block, read per family.
 
-    ``ae`` uses ``l1`` and ``ssim``; ``vae`` adds ``beta_kl``; ``gan`` uses ``l1``,
-    ``perceptual`` and ``adversarial``. A weight that the family does not use is
-    ignored, so the block stays one place to look rather than three that can drift.
+    ``ae`` uses ``l1`` and ``ssim``; ``vae`` adds ``beta_kl``; ``gan`` uses the same
+    ``l1`` and ``ssim`` and adds ``perceptual`` and ``adversarial``. The reconstruction
+    term is not optional for any family - the GAN's objective is nested inside the
+    autoencoder's - and a weight a family does not use is ignored, so the block stays
+    one place to look rather than three that can drift.
     """
 
     l1: float = 1.0
