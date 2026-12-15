@@ -117,6 +117,7 @@ __all__ = [
     "build_external",
     "check_frame",
     "describe",
+    "detector_weights_digest",
     "reference_retinexformer",
     "reference_zero_dce",
     "fetch_weights",
@@ -283,6 +284,44 @@ def verified_detector_weights(
         except OSError:
             continue
     return fetch_weights(spec, directory)
+
+def state_dict_sha256(state: Mapping[str, Any]) -> str:
+    """A sha256 over every tensor of a state dict, in name order, with names and shapes."""
+    digest = hashlib.sha256()
+    for name in sorted(state):
+        tensor = state[name]
+        digest.update(name.encode())
+        digest.update(str(tuple(tensor.shape)).encode())
+        digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
+def detector_weights_digest(weights: str | Path, model: Any) -> tuple[str, str]:
+    """The digest of the detector's weights, and which kind of digest it is.
+
+    A row records the name of the detector it measured with and, until now, nothing about the
+    bytes behind that name: a re-released asset under the same file name would change the
+    measuring instrument silently. A published checkpoint is identified the way it is already
+    verified - by the sha256 of its file, checked against the pinned size and digest before it
+    is loaded - and a checkpoint this project did not pin is identified by hashing the tensors
+    that were actually loaded, which is what ``state_dict_sha256`` is for.
+
+    It lives here, beside :data:`DETECTOR_WEIGHTS`, because both stages that measure with a
+    detector (Stage 1's baseline rows and Stage 3's restored and reproduction rows) have to
+    record the instrument the same way, and neither may import the other.
+
+    Args:
+        weights: The detector name or path from the configuration.
+        model: The loaded detector.
+
+    Returns:
+        ``(digest, source)``, where ``source`` says which of the two the digest is.
+    """
+    spec = DETECTOR_WEIGHTS.get(Path(weights).name)
+    if spec is not None:
+        return str(spec.sha256), "published file: byte size and sha256 checked before loading"
+    return state_dict_sha256(model.state_dict()), "loaded tensors"
+
 
 #: Retinexformer's architecture for the LOL v1 checkpoint, from the ``network_g``
 #: block of the repository's own ``Options/RetinexFormer_LOL_v1.yml``. The

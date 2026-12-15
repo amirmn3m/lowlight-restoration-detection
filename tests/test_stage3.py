@@ -2147,7 +2147,62 @@ def test_every_row_records_the_digest_of_the_detector_it_measured_with(
     assert row["detector_weights_digest_source"].startswith("published file")
 
 
+def test_a_stage1_row_records_the_detectors_digest(
+    monkeypatch: pytest.MonkeyPatch, stage3_config: Config, ground_truth, tmp_path: Path
+) -> None:
+    """Stage 1's rows are the baseline every restored delta is measured against.
+
+    The digest reached Stage 3's rows first and Stage 1's were left naming the detector and
+    nothing else, so the rows a restored number is subtracted from could not say which bytes
+    produced them. Both stages now record it from the model they loaded, and results.json
+    carries it for every variant.
+    """
+    import torch
+
+    import src.evaluate as evaluate
+    from src.config import ModelSpec, PreprocessSpec
+    from src.stage3 import state_dict_sha256
+
+    class Model:
+        def state_dict(self):
+            return {"weight": torch.arange(4, dtype=torch.float32)}
+
+    model = Model()
+    stub = VariantResult(
+        model="my-own",
+        role="primary",
+        weights="my-own.pt",
+        preprocessing="none",
+        parameters=4,
+        gflops=None,
+        images=0,
+        instances=0,
+        map50=0.0,
+        map50_95=0.0,
+    )
+    monkeypatch.setattr(evaluate, "_predict_records", lambda *a, **k: ([], {}))
+    monkeypatch.setattr(evaluate, "score_records", lambda *a, **k: stub)
+
+    result, _ = evaluate._score_variant(
+        ModelSpec(name="my-own", weights="my-own.pt", role="primary"),
+        PreprocessSpec(name="none"),
+        model,
+        stage3_config,
+        ground_truth,
+        "cpu",
+        get_logger("test-stage1-digest"),
+        tmp_path,
+    )
+
+    assert result.weights_sha256 == state_dict_sha256(model.state_dict())
+    assert result.weights_digest_source == "loaded tensors"
+    assert result.as_dict()["weights_sha256"] == result.weights_sha256
+    assert result.as_dict()["weights_digest_source"] == "loaded tensors"
+
+
 def test_an_unpinned_detector_is_identified_by_its_tensors(tmp_path: Path) -> None:
+    """A detector this project did not pin has no published digest, so the tensors are hashed."""
+
     """A detector this project did not pin has no published digest, so the tensors are hashed."""
     import torch
 

@@ -55,7 +55,7 @@ from src.constants import (  # noqa: E402
     EXDARK_TO_COCO_ID,
     check_coco_names,
 )
-from src.external import verified_detector_weights  # noqa: E402
+from src.external import detector_weights_digest, verified_detector_weights  # noqa: E402
 from src.crosscheck import (  # noqa: E402
     multi_label_nms,
     per_class_difference,
@@ -214,6 +214,13 @@ class VariantResult:
     map50_high: float = float("nan")
     map50_95_low: float = float("nan")
     map50_95_high: float = float("nan")
+    #: The detector's weights by digest: the published file's sha256 when the checkpoint is
+    #: pinned, a hash of the loaded tensors otherwise, and which of the two it is. A row is
+    #: half measurement and half instrument, and the Stage 1 rows are the baseline every
+    #: restored delta is measured against, so the instrument is recorded there too - not only
+    #: on the Stage 3 rows that were fixed first. Empty when no detector was recorded.
+    weights_sha256: str = ""
+    weights_digest_source: str = ""
     classes: list[ClassResult] = field(default_factory=list)
     strata: dict[str, list[dict[str, float]]] = field(default_factory=dict)
     speed: dict[str, float] = field(default_factory=dict)
@@ -250,6 +257,8 @@ class VariantResult:
             "model": self.model,
             "role": self.role,
             "weights": self.weights,
+            "weights_sha256": self.weights_sha256,
+            "weights_digest_source": self.weights_digest_source,
             "preprocessing": self.preprocessing,
             "parameters": self.parameters,
             "gflops": self.gflops,
@@ -1327,6 +1336,9 @@ def _score_variant(
         logger=logger,
         run_dir=run_dir,
         speed=speed,
+    )
+    result.weights_sha256, result.weights_digest_source = detector_weights_digest(
+        spec.weights, model
     )
     return result, records
 
