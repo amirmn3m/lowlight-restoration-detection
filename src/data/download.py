@@ -2,12 +2,14 @@
 
 The images come from the Hugging Face mirror, which carries all 7,363 of them in
 one archive. The boxes come from the authors' own release (``ExDark_Annno``),
-downloaded from the Universiti Malaya data repository deposit or, failing that,
-from the Google Drive file the authors' repository README links to. Both copies
-were verified byte-identical on 2026-12-12, and each is checked against its
-published size and md5 before it is used, so an error page or a truncated file
-cannot pass for the annotations. The mirror's COCO files stay configured as the
-fallback for a machine that cannot reach either copy.
+downloaded from the Universiti Malaya data repository deposit. That deposit is the
+only source configured: the Google Drive copy the authors' repository README links
+to was removed with the rest of the Drive paths on 2026-12-14, because a Drive file
+is addressed by an id that changes when the file is edited, so a download built on
+one breaks when it does. The archive is checked against its published size and md5
+before it is used, so an error page or a truncated file cannot pass for the
+annotations, and the mirror's COCO files stay configured as the fallback for a
+machine that cannot reach the deposit.
 
 Both downloads are idempotent: if the expected files are already there with the
 expected counts, nothing is downloaded again.
