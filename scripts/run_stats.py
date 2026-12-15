@@ -412,6 +412,16 @@ def comparison_table(tests: list[PairedTest], metric: str, detector: str) -> pd.
                 "p_value": test.p_value,
                 "p_holm": test.p_adjusted,
                 "rank_biserial": test.rank_biserial,
+                "rank_biserial_low": (
+                    test.rank_biserial_interval.low
+                    if test.rank_biserial_interval is not None
+                    else float("nan")
+                ),
+                "rank_biserial_high": (
+                    test.rank_biserial_interval.high
+                    if test.rank_biserial_interval is not None
+                    else float("nan")
+                ),
                 "cohens_dz": test.dz,
                 "seed_variance": (test.seed_rule or {}).get("between_seed_variance"),
                 "verdict": test.verdict,
@@ -518,14 +528,24 @@ def markdown_report(
         lines.append("")
         header = (
             "| comparison | unit | pairs | used | difference | 95% interval | p | Holm p | "
-            "rank-biserial | verdict |"
+            "rank-biserial [95%] | verdict |"
         )
         lines.append(header)
         lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for row in table.to_dict("records"):
             p_text = "not run" if pd.isna(row["p_value"]) else f"{row['p_value']:.4g}"
             holm = "not run" if pd.isna(row["p_holm"]) else f"{row['p_holm']:.4g}"
-            effect = "n/a" if pd.isna(row["rank_biserial"]) else f"{row['rank_biserial']:+.2f}"
+            # The effect size gets its interval in the same cell: a point estimate beside a
+            # p-value reads as exact, and it is a sample statistic like the mean above it.
+            if pd.isna(row["rank_biserial"]):
+                effect = "n/a"
+            elif pd.isna(row.get("rank_biserial_low")) or pd.isna(row.get("rank_biserial_high")):
+                effect = f"{row['rank_biserial']:+.2f}"
+            else:
+                effect = (
+                    f"{row['rank_biserial']:+.2f} "
+                    f"[{row['rank_biserial_low']:+.2f}, {row['rank_biserial_high']:+.2f}]"
+                )
             used = "-" if pd.isna(row["effective_n"]) else str(int(row["effective_n"]))
             if row["dropped_zeros"]:
                 used += f" ({int(row['dropped_zeros'])} zero)"

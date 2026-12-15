@@ -13,7 +13,8 @@ This module holds the analysis the proposal promised, in the order it promised i
   detection scores are not normally distributed,
 * Holm-Bonferroni over the family-by-baseline grid, because the three families are
   compared at the same time,
-* effect sizes, so a small p-value is never mistaken for a large difference,
+* effect sizes with their own interval, so a small p-value is never mistaken for a
+  large difference and a point estimate is never quoted as if it were exact,
 * the proposal's decision rule: a difference counts only when the interval excludes
   zero, it survives the Holm correction, and it is larger than the variance between
   seeds,
@@ -147,6 +148,12 @@ class PairedTest:
     method: str = "not run"
     rank_biserial: float | None = None
     dz: float | None = None
+    #: Bootstrap interval for :attr:`rank_biserial`. A point effect size with no
+    #: interval reads as exact, which is how ``+0.62`` from 440 images and ``+0.62``
+    #: from 15 became the same claim in a table.
+    rank_biserial_interval: Interval | None = None
+    #: Bootstrap interval for :attr:`dz`, computed on the same resamples.
+    dz_interval: Interval | None = None
     seed_rule: dict[str, Any] | None = None
     p_adjusted: float | None = None
     #: Pairs the test actually used: the signed-rank drops zero differences, so the n a
@@ -183,7 +190,15 @@ class PairedTest:
             "holm_tests": self.holm_tests,
             "method": self.method,
             "rank_biserial": self.rank_biserial,
+            "rank_biserial_interval": (
+                self.rank_biserial_interval.to_dict()
+                if self.rank_biserial_interval is not None
+                else None
+            ),
             "cohens_dz": self.dz,
+            "cohens_dz_interval": (
+                self.dz_interval.to_dict() if self.dz_interval is not None else None
+            ),
             "seed_rule": self.seed_rule,
             "verdict": self.verdict,
             "reasons": list(self.reasons),
@@ -470,6 +485,72 @@ def cohens_dz(differences: Sequence[float]) -> float | None:
     return float(values.mean() / spread)
 
 
+def effect_intervals(
+    differences: Sequence[float],
+    *,
+    iterations: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> dict[str, Interval | None]:
+    """Bootstrap intervals for the two effect sizes of a paired test.
+
+    The point estimates :func:`rank_biserial` and :func:`cohens_dz` return are what a
+    table prints beside a p-value, and on their own they say nothing about how well
+    the sample pins them down: ``+0.62`` from 440 images and ``+0.62`` from 15 are the
+    same characters. Both are resampled here the same way the interval on the mean is,
+    over the paired differences, with the same percentile rule, so a row can quote an
+    effect size and its interval from one computation.
+
+    A resample whose differences are all identical has no rank-biserial (there is
+    nothing to rank) and no dz (the spread is zero); those draws are dropped, and when
+    fewer than :data:`MIN_PAIRS` usable draws remain the interval is ``None`` rather
+    than a narrow-looking interval computed from a handful of resamples.
+
+    Args:
+        differences: One difference per pair.
+        iterations: Bootstrap resamples.
+        confidence: Interval coverage.
+        seed: Bootstrap seed. Callers pass a seed of their own so this stream cannot
+            shift the interval on the mean.
+
+    Returns:
+        ``{rank_biserial: Interval | None, dz: Interval | None}``.
+    """
+    values = np.asarray(list(differences), dtype=np.float64).reshape(-1)
+    values = values[np.isfinite(values)]
+    empty: dict[str, Interval | None] = {"rank_biserial": None, "dz": None}
+    if values.size < 2:
+        return empty
+    generator = np.random.default_rng(seed)
+    draws = generator.integers(0, values.size, size=(int(iterations), values.size))
+    alpha = (1.0 - confidence) / 2.0
+
+    def summarise(samples: list[float], label: str) -> Interval | None:
+        if len(samples) < max(MIN_PAIRS, 1):
+            return None
+        array = np.asarray(samples, dtype=np.float64)
+        low, high = np.quantile(array, [alpha, 1.0 - alpha])
+        return Interval(
+            float(low),
+            float(high),
+            confidence,
+            int(iterations),
+            int(seed),
+            method=f"percentile bootstrap over pairs ({label}, {len(samples)} usable resamples)",
+        )
+
+    rank_samples = [rank_biserial(values[row]) for row in draws]
+    dz_samples: list[float] = []
+    for row in draws:
+        value = cohens_dz(values[row])
+        if value is not None and math.isfinite(value):
+            dz_samples.append(value)
+    return {
+        "rank_biserial": summarise(rank_samples, "rank-biserial"),
+        "dz": summarise(dz_samples, "Cohen's dz"),
+    }
+
+
 def seed_variance_rule(difference: float, seed_means: Sequence[float]) -> dict[str, Any]:
     """The proposal's third condition: the difference must beat the between-seed noise.
 
@@ -603,6 +684,11 @@ def paired_test(
         return flat
 
     interval = bootstrap_interval(differences, iterations=iterations, confidence=confidence, seed=seed)
+    # The effect sizes are resampled on their own seed, two steps away from the one the
+    # mean's interval used, so adding them cannot move a number an earlier report quoted.
+    effects = effect_intervals(
+        differences, iterations=iterations, confidence=confidence, seed=int(seed) + 2
+    )
     test = PairedTest(
         label=label,
         unit=unit,
@@ -612,6 +698,8 @@ def paired_test(
         interval=interval,
         rank_biserial=rank_biserial(differences),
         dz=cohens_dz(differences),
+        rank_biserial_interval=effects["rank_biserial"],
+        dz_interval=effects["dz"],
         seed_rule=seed_variance_rule(float(differences.mean()), seed_means) if seed_means else None,
     )
     if n < min_pairs:
