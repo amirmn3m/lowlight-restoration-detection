@@ -249,14 +249,29 @@ def run_record(run_dir: Path) -> dict[str, Any]:
     }
 
 
-def collect(runs_root: Path, wanted: Sequence[str] | None) -> tuple[list[dict[str, Any]], list[str]]:
-    """Every run under ``runs_root``, plus a note for every directory that had to be skipped."""
+def collect(
+    runs_root: Path,
+    wanted: Sequence[str] | None,
+    *,
+    exclude: Path | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Every run under ``runs_root``, plus a note for every directory that had to be skipped.
+
+    ``exclude`` is this script's own run directory. It is created before the scan and has no
+    ``finished_at`` yet, so counting it put an unfinished run of this very table into the table,
+    printed a note saying it never finished, and - because the list was then never empty - made
+    the "no run directory held a metadata.json" refusal unreachable: a tree with nothing in it
+    was reported as a table with one row rather than as a run root to point somewhere else.
+    """
     records: list[dict[str, Any]] = []
     notes: list[str] = []
+    skip = Path(exclude).resolve() if exclude is not None else None
     if not Path(runs_root).is_dir():
         return [], [f"{runs_root} does not exist, so there is no run to read"]
     for path in sorted(Path(runs_root).iterdir()):
         if not path.is_dir():
+            continue
+        if skip is not None and path.resolve() == skip:
             continue
         stage = stage_of(path.name)
         if wanted and not any(stage.startswith(prefix) for prefix in wanted):
@@ -449,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
     logger = context.logger
     runs_root = Path(args.runs_root) if args.runs_root is not None else Path(cfg.outputs.runs_root)
     logger.info("reading run directories under %s", runs_root)
-    records, notes = collect(runs_root, args.stage)
+    records, notes = collect(runs_root, args.stage, exclude=context.run_dir)
     if not records:
         for note in notes:
             logger.warning("%s", note)
