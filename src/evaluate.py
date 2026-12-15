@@ -73,7 +73,7 @@ from src.metrics import (  # noqa: E402
     COCO_IOU_THRESHOLDS,
     ImageRecord,
     MatchResult,
-    bootstrap_interval,
+    percentile_of_replicates,
     confidence_curves,
     confusion_matrix,
     dataset_map,
@@ -919,7 +919,7 @@ def _bootstrap_strata(
             for index, row in enumerate(stratified_scores(match, kind, bins, weights=weights)):
                 samples[index][iteration] = row["map50"]
         for row, values in zip(rows, samples):
-            low, high = bootstrap_interval(values, confidence)
+            low, high = percentile_of_replicates(values, confidence)
             row["map50_low"] = low
             row["map50_high"] = high
             # How many resamples could not score this bin at all, so a thin interval
@@ -1182,10 +1182,10 @@ def score_records(
     classes: list[ClassResult] = []
     for position, name in enumerate(EXDARK_CLASSES):
         coco_id = EXDARK_TO_COCO_ID[name]
-        ap50_low, ap50_high = bootstrap_interval(samples["ap50"][:, position], confidence)
-        ap95_low, ap95_high = bootstrap_interval(samples["ap50_95"][:, position], confidence)
-        precision_low, precision_high = bootstrap_interval(samples["precision"][:, position], confidence)
-        recall_low, recall_high = bootstrap_interval(samples["recall"][:, position], confidence)
+        ap50_low, ap50_high = percentile_of_replicates(samples["ap50"][:, position], confidence)
+        ap95_low, ap95_high = percentile_of_replicates(samples["ap50_95"][:, position], confidence)
+        precision_low, precision_high = percentile_of_replicates(samples["precision"][:, position], confidence)
+        recall_low, recall_high = percentile_of_replicates(samples["recall"][:, position], confidence)
         ap50, ap50_95 = point[coco_id]
         precision, recall, _ = precision_recall_at_best_f1(match, coco_id, 0)
         classes.append(
@@ -1217,8 +1217,8 @@ def score_records(
     ]
     mean_ap50 = _row_means(samples["ap50"], present)
     mean_ap50_95 = _row_means(samples["ap50_95"], present)
-    map50_low, map50_high = bootstrap_interval(mean_ap50, confidence)
-    map95_low, map95_high = bootstrap_interval(mean_ap50_95, confidence)
+    map50_low, map50_high = percentile_of_replicates(mean_ap50, confidence)
+    map95_low, map95_high = percentile_of_replicates(mean_ap50_95, confidence)
 
     strata = _bootstrap_strata(match, cfg, logger)
 

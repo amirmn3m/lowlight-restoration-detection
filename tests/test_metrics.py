@@ -15,7 +15,7 @@ from src.metrics import (
     dataset_map,
     precision_recall_at_best_f1,
     average_precision,
-    bootstrap_interval,
+    percentile_of_replicates,
     iou_matrix,
     match_predictions,
     score_dataset,
@@ -498,15 +498,15 @@ def test_per_bin_map_matches_a_brute_force_reference() -> None:
                 assert row["map50"] == pytest.approx(want, abs=1e-9), (kind, row)
 
 
-def test_bootstrap_interval_ignores_resamples_that_scored_nothing() -> None:
+def test_percentile_of_replicates_ignores_resamples_that_scored_nothing() -> None:
     """A resample that empties a bin must not turn the whole interval into NaN."""
     values = np.array([np.nan, 0.4, 0.6, np.nan, 0.5])
-    low, high = bootstrap_interval(values, 0.95)
-    reference_low, reference_high = bootstrap_interval(np.array([0.4, 0.6, 0.5]), 0.95)
+    low, high = percentile_of_replicates(values, 0.95)
+    reference_low, reference_high = percentile_of_replicates(np.array([0.4, 0.6, 0.5]), 0.95)
     assert (low, high) == pytest.approx((reference_low, reference_high))
     assert np.isfinite(low) and np.isfinite(high)
     # Nothing scored at all: no interval, and no invented one.
-    empty_low, empty_high = bootstrap_interval(np.array([np.nan, np.nan]), 0.95)
+    empty_low, empty_high = percentile_of_replicates(np.array([np.nan, np.nan]), 0.95)
     assert np.isnan(empty_low) and np.isnan(empty_high)
 
 
@@ -539,8 +539,8 @@ def test_a_sparse_bin_keeps_its_interval_and_counts_its_empty_resamples() -> Non
     assert np.isfinite(sparse["map50_low"]) and np.isfinite(sparse["map50_high"])
 
 
-def test_bootstrap_interval_is_the_percentile_range() -> None:
-    low, high = bootstrap_interval(np.linspace(0.0, 1.0, 101), 0.95)
+def test_percentile_of_replicates_is_the_percentile_range() -> None:
+    low, high = percentile_of_replicates(np.linspace(0.0, 1.0, 101), 0.95)
     assert low == pytest.approx(0.025, abs=1e-6)
     assert high == pytest.approx(0.975, abs=1e-6)
 

@@ -33,7 +33,7 @@ __all__ = [
     "ImageRecord",
     "MatchResult",
     "average_precision",
-    "bootstrap_interval",
+    "percentile_of_replicates",
     "dataset_map",
     "iou_matrix",
     "match_predictions",
@@ -462,8 +462,18 @@ def dataset_map(
     return float(np.mean(finite)) if finite else float("nan")
 
 
-def bootstrap_interval(values: Sequence[float] | np.ndarray, confidence: float = 0.95) -> tuple[float, float]:
-    """Percentile interval of a bootstrap distribution.
+def percentile_of_replicates(
+    values: Sequence[float] | np.ndarray, confidence: float = 0.95
+) -> tuple[float, float]:
+    """Percentile interval of replicates that have already been drawn.
+
+    The name says what it does, because it used to be ``bootstrap_interval`` here and in
+    :mod:`src.stats`, where that name draws the resample itself. A caller that holds one number
+    per unit and wants an interval resamples with :func:`src.stats.bootstrap_interval`; a caller
+    that holds the draws themselves, which is what the dataset-level interval has after scoring
+    every resampled image set, takes their percentiles here or in
+    :func:`src.stats.percentile_interval`, which is the same idea returning an
+    :class:`src.stats.Interval` instead of a pair.
 
     Resamples that produced no value at all are dropped before the percentiles are
     taken. A resample can empty a sparse bin, and its mAP is then undefined; one
