@@ -1212,7 +1212,11 @@ the Stage 3 run.
 The same archive is also kept in a shared Drive folder, so a session can read the measured numbers
 without the repository. No id or link for it is recorded here: a Drive id changes whenever the file
 behind it is edited, so a path built on one goes stale, and a published one is reachable by anyone
-who reads this file. Nothing in the code resolves a path into that folder - the scripts produce
+who reads this file. The folder is referred to by name, and a session that needs its id takes it
+from `LOWLIGHT_RESULTS_FOLDER_ID` in that session's own environment - a local `.env` is where it
+belongs on a machine, and `.env` is git-ignored for exactly this. The real value is also recorded
+in the private archive folder's own note, so nothing is lost by keeping it out of the tree.
+Nothing in the code resolves a path into that folder - the scripts produce
 their own numbers, and `archive/` is the copy this repository owns. The owning account keeps the
 folder reader-only; the copy under `archive/` is what makes the archive survive whatever happens to
 it, because git history keeps the numbers as they were measured.
