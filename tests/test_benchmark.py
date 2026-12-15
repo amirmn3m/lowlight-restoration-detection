@@ -99,3 +99,54 @@ def test_a_model_that_fails_is_recorded_rather_than_raised(monkeypatch: pytest.M
     assert row["status"].startswith("failed: CUDA out of memory")
     assert "Lower the input size" in row["status"]
     assert events.count("reset") == 1
+
+
+def test_the_markdown_goes_through_the_atomic_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """benchmark.md names the hardware, and it was the one file written in place.
+
+    Its csv and json went through the atomic helpers and the markdown between them was a
+    plain ``Path.write_text``, so a run killed mid-write left a truncated table that a reader
+    copies into a document. Nothing pinned the fix: putting ``path.write_text`` back left the
+    suite green. This drives the real call site and asserts the atomic writer is the one that
+    wrote the file, so a plain write turns it red.
+    """
+    from pathlib import Path
+
+    import numpy as np
+    from PIL import Image
+
+    image = tmp_path / "frame.png"
+    Image.fromarray(np.full((32, 32, 3), 90, dtype=np.uint8)).save(image)
+
+    monkeypatch.setattr(benchmark, "_load_model", lambda weights: object())
+    monkeypatch.setattr(benchmark, "_model_size", lambda model, imgsz: (1, 1.0))
+    monkeypatch.setattr(benchmark, "_time_once", lambda *args, **kwargs: 1.0)
+    monkeypatch.setattr(benchmark, "plot_latency_benchmark", lambda *args, **kwargs: None)
+
+    written: dict[str, str] = {}
+    real_write_text = benchmark.write_text
+
+    def recording(path, text, *args, **kwargs):
+        written[Path(path).name] = text
+        return real_write_text(path, text, *args, **kwargs)
+
+    monkeypatch.setattr(benchmark, "write_text", recording)
+
+    spec = types.SimpleNamespace(name="yolo26s", role="primary", weights="yolo26s.pt")
+    cfg = types.SimpleNamespace(
+        baseline=types.SimpleNamespace(imgsz=640, models=[spec]),
+        benchmark=types.SimpleNamespace(devices=["cpu"], warmup=0, repeats=1, images=1),
+    )
+    run_dir = tmp_path / "run"
+
+    benchmark.benchmark_models(
+        cfg, logging.getLogger("test-benchmark"), run_dir, images=[image]
+    )
+
+    assert "benchmark.md" in written, (
+        "the markdown was not written through the atomic writer: a crash mid-write leaves a "
+        "truncated table where the hardware is named"
+    )
+    assert (run_dir / "benchmark.md").read_text(encoding="utf-8") == written["benchmark.md"]
