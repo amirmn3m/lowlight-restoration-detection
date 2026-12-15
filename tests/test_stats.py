@@ -1428,3 +1428,122 @@ def test_the_table_prints_the_effect_size_with_its_interval(tmp_path: Path) -> N
     cell = f"{row['rank_biserial']:+.2f} [{row['rank_biserial_low']:+.2f}, {row['rank_biserial_high']:+.2f}]"
     assert cell in report, f"the effect size reached the table without its interval: {cell}"
 
+
+
+def _three_seed_per_image(
+    shifts: tuple[float, float, float] = (0.03, 0.05, 0.07),
+    noise: float = 0.005,
+    n: int = 60,
+    seed: int = 7,
+):
+    """Per-image scores for one baseline and a three-seed family, as Stage 3 caches them.
+
+    The seeds differ by design: three runs of one family do not land on the same number, and a
+    fixture where they did would hide the very spread the seed-level interval exists to show.
+    """
+    rng = np.random.default_rng(seed)
+    baseline = rng.normal(0.40, 0.08, n)
+    per_image = {"none": {"map50": baseline, "map50_95": baseline * 0.6}}
+    for index, shift in enumerate(shifts):
+        moved = baseline + shift + rng.normal(0, noise, n)
+        per_image[f"ae(seed={index})"] = {"map50": moved, "map50_95": moved * 0.6}
+    return per_image
+
+
+def test_the_headline_row_is_the_seed_level_comparison(tmp_path) -> None:
+    """The row the report's claim rests on has three pairs, not sixty.
+
+    The same three training runs produced every image of the split, so the image-level n
+    overstates the evidence by a factor of the split size. The headline counts the runs; the
+    descriptive row counts the images, and the two report the same mean difference because the
+    estimand is the same and only the unit changed.
+    """
+    module = _run_stats_module("_run_stats_headline")
+    per_image = _three_seed_per_image()
+    rows, complete = module.comparison_rows(
+        per_image,
+        metric="map50",
+        families={"ae": ["ae(seed=0)", "ae(seed=1)", "ae(seed=2)"]},
+        baselines=["none"],
+        row_means={},
+        iterations=100,
+        confidence=0.95,
+        seed=0,
+        alpha=0.05,
+        min_pairs=MIN_PAIRS,
+    )
+    assert complete, "the fixture carries every label's per-image scores"
+    headline, descriptive = rows[0], rows[1]
+    assert headline.role == HEADLINE
+    assert headline.unit == "seed"
+    assert headline.n == 3, "the headline counts training runs, not images"
+    assert headline.verdict == NO_TEST_VERDICT
+    assert descriptive.role == DESCRIPTIVE
+    assert descriptive.unit == "image"
+    assert descriptive.n == 60
+    # One estimand, two units: the point estimate does not move when the unit does.
+    assert headline.mean_difference == pytest.approx(descriptive.mean_difference)
+    # And the interval over three runs is the honest one: it carries the spread between runs,
+    # which the interval over sixty images cannot show because those images are one run's output.
+    headline_width = headline.interval.high - headline.interval.low
+    descriptive_width = descriptive.interval.high - descriptive.interval.low
+    assert headline_width > descriptive_width
+
+    table = module.comparison_table(rows, "mAP@0.5", "yolo26s")
+    assert list(table["level"]) == [HEADLINE, DESCRIPTIVE], "the headline has to come first"
+    report = module.markdown_report(tmp_path, {"mAP@0.5": table}, [], [], [], 100, 0.95)
+    first_row = next(line for line in report.splitlines() if line.startswith("| ae vs none"))
+    assert "| headline (seed: the training run) |" in first_row
+    assert "no significance test claimed" in first_row
+
+
+def test_the_image_level_row_is_labelled_descriptive(tmp_path) -> None:
+    """A p-value over 60 images that belong to three runs is not a test of the family.
+
+    The fixture is built so the image-level signed-rank would say "difference supported": a
+    consistent shift with tiny image-to-image noise and almost no seed-to-seed spread. That is
+    exactly the row a reader would quote as the significance result, so the relabelling has to
+    remove the decision, the correction and any reading of the p as one.
+    """
+    module = _run_stats_module("_run_stats_descriptive")
+    per_image = _three_seed_per_image(noise=0.002)
+    families = {"ae": ["ae(seed=0)", "ae(seed=1)", "ae(seed=2)"]}
+    raw = compare_grid(
+        {label: values["map50"] for label, values in per_image.items()},
+        families=families,
+        baselines=["none"],
+        unit="image",
+        seed=0,
+        iterations=100,
+    )[0]
+    assert raw.verdict == "difference supported", (
+        "the fixture no longer reproduces the row this defect is about"
+    )
+
+    rows, _complete = module.comparison_rows(
+        per_image,
+        metric="map50",
+        families=families,
+        baselines=["none"],
+        row_means={},
+        iterations=100,
+        confidence=0.95,
+        seed=0,
+        alpha=0.05,
+        min_pairs=MIN_PAIRS,
+    )
+    descriptive = rows[1]
+    assert descriptive.verdict == DESCRIPTIVE_VERDICT
+    assert descriptive.p_adjusted is None, "a descriptive p must not be Holm-adjusted"
+    assert descriptive.p_value is not None, "the p stays in the output, labelled"
+
+    table = module.comparison_table(rows, "mAP@0.5", "yolo26s")
+    report = module.markdown_report(tmp_path, {"mAP@0.5": table}, [], [], [], 100, 0.95)
+    assert "difference supported" not in report, "no row may be read as a significance result"
+    assert "| level (unit of analysis) |" in report, "the column header names the unit"
+    assert "| p (descriptive only) |" in report, "the p column says what the p is"
+    row = next(line for line in report.splitlines() if line.startswith("| ae vs none | descriptive"))
+    assert "descriptive (image, not independent)" in row
+    assert DESCRIPTIVE_VERDICT in row
+    assert "images are **not independent replicates**" in report
+    assert "No row in this table enters a Holm correction" in report
