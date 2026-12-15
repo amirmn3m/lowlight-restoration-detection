@@ -18,7 +18,14 @@ import src.logging_utils
 from src.logging_utils import get_logger
 from src.train import train_family
 
-from tests.test_stage2 import stage2_config  # noqa: F401  (the fixture)
+from tests import test_stage2
+
+#: The Stage 2 config fixture, re-exported under the name these tests ask for. It is bound
+#: by assignment rather than by ``from tests.test_stage2 import stage2_config``: an import of
+#: that name made each of the four test arguments below a redefinition of it (four F811
+#: warnings), and the import needed a ``noqa: F401`` that would have hidden a real unused
+#: import. The object keeps pytest's fixture marker, so it is still the one definition.
+stage2_config = test_stage2.stage2_config
 
 
 def test_a_resumed_run_keeps_the_best_checkpoint_its_results_name(
@@ -109,8 +116,6 @@ def test_the_rng_state_is_restored_on_the_cpu(stage2_config, tmp_path: Path, mon
 def _weights_digest(model) -> str:
     """Every parameter and buffer, in name order, as one hash."""
     import hashlib
-
-    import torch
 
     digest = hashlib.sha256()
     for name, tensor in sorted(model.state_dict().items()):
