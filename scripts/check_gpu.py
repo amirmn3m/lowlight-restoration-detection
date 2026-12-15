@@ -41,7 +41,9 @@ def main() -> int:
         print("  2. Reinstall the CUDA build of PyTorch (see README, step 2):")
         print("       pip uninstall -y torch torchvision")
         print("       pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130")
-        print("  3. If you have no GPU available right now, add --device cpu to any script.")
+        print("  3. If you have no GPU available right now, add --device cpu to any of the stage")
+        print("     scripts, and --device cpu --allow-cpu to run_grid.py, which refuses the CPU")
+        print("     on its own because a grid that quietly runs on the CPU takes a day.")
         return 1
 
     print(f"CUDA version     : {gpu.get('cuda_version')}")
