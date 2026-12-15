@@ -2026,3 +2026,78 @@ and raises, naming the problems and `scripts/make_lol_split.py`, instead of retu
 caller gets the check, the trainer included.
 
 **Gate.** `tests/test_lol_split.py::test_a_file_edited_without_changing_its_union_is_refused`.
+
+### D52. A point effect size was printed in a table where every other number carried an interval
+
+**Symptom.** Every row of every statistics table printed a 95% interval for the mean
+difference, then a bare rank-biserial such as `+0.62`. Cohen's dz was computed and stored in
+the frame behind the table and never printed at all.
+
+**Root cause.** The interval was built for the estimand the verdict turns on (the mean) and
+the effect sizes were treated as summary decoration. They are sample statistics with their own
+sampling error, and the same characters came out of a comparison over 440 images and one over
+15, so a reader could not tell which of the two a cell was.
+
+**Class.** Measurement. An effect size is what stops a small p-value being read as a large
+difference; printing it without its interval invites the opposite error.
+
+**Cost.** None yet: no table has been published from these numbers.
+
+**Fix.** `src/stats.py::effect_intervals` resamples the paired differences and returns a
+percentile interval for the rank-biserial and for dz, using the same iterations and confidence
+as the mean's interval and its own bootstrap seed (`seed + 2`), so no existing number moves.
+`paired_test` carries both on the `PairedTest`, `to_dict` writes them, and
+`scripts/run_stats.py` prints `+0.62 [+0.41, +0.78]` under a `rank-biserial [95%]` header. A
+resample with no spread is dropped rather than contributing a zero-width interval, and a
+comparison refused for its own reason reports no effect interval.
+
+**Gate.** `tests/test_stats.py::test_an_effect_size_is_reported_with_an_interval_that_narrows_with_n`,
+`::test_a_refused_comparison_has_no_effect_interval_to_quote` and
+`::test_the_table_prints_the_effect_size_with_its_interval`.
+
+### D53. The run summary named the LPIPS backbone and not the LPIPS version
+
+**Symptom.** A run recorded `lpips: alex` and nothing else about the metric it reported.
+
+**Root cause.** The backbone is the visible half of the definition. The other half is the
+package's own bundled linear weights, which turn a feature distance into LPIPS, so two releases
+of `lpips` are two different numbers under one name. `requirements.txt` pins 0.1.4, which keeps
+the environment right and does not make the run directory say what it reported.
+
+**Class.** Measurement, and provenance.
+
+**Cost.** None yet. It becomes a cost the moment a machine drifts off the pin and a table is
+compared with one produced elsewhere.
+
+**Fix.** `src/image_metrics.py::lpips_version()` reads the installed distribution version; the
+run summary records it as `lpips_version` beside `lpips` (null when LPIPS is off, where there is
+no metric to name).
+
+**Gate.** `tests/test_image_metrics.py::test_the_lpips_version_is_readable_beside_the_backbone`
+and `tests/test_stage2.py::test_the_run_summary_records_the_lpips_version_not_only_the_backbone`.
+
+### D54. Nothing asserted that a resumed run ends where an uninterrupted one ends
+
+**Symptom.** The resume path, its docstrings and the run summary all say a resumed run is the
+same run. Three defects on that path were found and fixed one at a time today - the epoch handed
+to the loader, the CUDA RNG state moved to the CPU, the split fingerprint - and each has its own
+unit test. No test trained a run, killed it, resumed it and compared the result with a run that
+was never interrupted.
+
+**Root cause.** Each fix was verified against the mechanism it repaired, and the property the
+three of them exist to protect was never the subject of a test. Three green unit tests read as
+coverage of the claim.
+
+**Class.** Reproducibility. This is the claim a reader of the paper relies on when a session
+dies, and it was the one thing not measured.
+
+**Cost.** None observed: with the test in place the property holds, at `num_workers=0` and at
+`num_workers=2`, and both worker counts give the same weights.
+
+**Fix.** `tests/test_resume_checkpoint.py::test_a_resumed_run_ends_where_an_uninterrupted_one_ends`
+trains three epochs straight, trains the same seed again with a simulated session death after
+epoch 1's checkpoint is written, resumes from that checkpoint, and compares both the weights
+(every parameter and buffer, hashed) and the epoch history with the clock column removed.
+
+**Gate.** That test, mutation-checked: setting the epoch counter back to 0 on resume makes it
+fail, so it bites on the resume path rather than on two runs being equal by construction.
