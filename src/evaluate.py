@@ -94,6 +94,7 @@ __all__ = [
     "GroundTruthIndex",
     "RESULT_COLUMNS",
     "results_frame",
+    "strata_frame",
     "VariantResult",
     "evaluate_baseline",
     "score_records",
@@ -1277,19 +1278,19 @@ def results_frame(results: Sequence[VariantResult]) -> "pd.DataFrame":
     return pd.DataFrame(rows).reindex(columns=list(RESULT_COLUMNS))
 
 
-def write_results(
-    results: Sequence[VariantResult],
-    cfg: Config,
-    run_dir: Path,
-    payload: dict[str, Any],
-    gt_instances: dict[str, int],
-) -> dict[str, str]:
-    """Write the CSV, the JSON, the markdown summary and the figures."""
-    strata_rows: list[dict[str, Any]] = []
+def strata_frame(results: Sequence[VariantResult]) -> "pd.DataFrame":
+    """The per-brightness and per-size rows of ``results_strata.csv``.
+
+    One function builds them, for the same reason ``results_frame`` does: the
+    baseline writer and Stage 3's row writer both need this table, and while the
+    column names were spelled twice a column added to one copy left the other
+    silently one column short.
+    """
+    rows: list[dict[str, Any]] = []
     for result in results:
         for kind, strata in result.strata.items():
             for entry in strata:
-                strata_rows.append(
+                rows.append(
                     {
                         "model": result.model,
                         "role": result.role,
@@ -1304,13 +1305,23 @@ def write_results(
                         "map50_95": round(entry["map50_95"], 5),
                     }
                 )
+    return pd.DataFrame(rows)
 
+
+def write_results(
+    results: Sequence[VariantResult],
+    cfg: Config,
+    run_dir: Path,
+    payload: dict[str, Any],
+    gt_instances: dict[str, int],
+) -> dict[str, str]:
+    """Write the CSV, the JSON, the markdown summary and the figures."""
     frame = results_frame(results)
     csv_path = run_dir / "results.csv"
     frame.to_csv(csv_path, index=False)
 
     strata_path = run_dir / "results_strata.csv"
-    pd.DataFrame(strata_rows).to_csv(strata_path, index=False)
+    strata_frame(results).to_csv(strata_path, index=False)
 
     figures_dir = run_dir / "figures"
     figures_dir.mkdir(parents=True, exist_ok=True)

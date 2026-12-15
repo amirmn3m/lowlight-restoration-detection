@@ -213,15 +213,6 @@ evaluation:
   # END_TO_END_TOLERANCE.
   cross_check_tolerance: 0.005
 
-training:
-  # Stage 2 only. When true, the trainer computes the classification head's top-1
-  # accuracy on training batches each epoch (src/training.py) and records it in the
-  # history next to the losses; the epoch figure then gives it its own panel,
-  # labelled as a training-batch measurement. It costs one argmax over the
-  # classification scores per batch, which is small next to the forward pass.
-  # Nothing here affects Stage 1.
-  report_train_top1: true
-
 benchmark:
   # Batch 1, a short warmup, and a handful of repeats over the same images. On a
   # 6 GB card this is the setting that fits and the one the thesis reports.

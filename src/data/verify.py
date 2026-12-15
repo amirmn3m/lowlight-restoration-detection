@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 import yaml
-from PIL import Image
 
 from src.config import Config
 from src.imaging import ImageDecodeError, image_size, open_image

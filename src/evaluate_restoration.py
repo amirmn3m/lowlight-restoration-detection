@@ -26,7 +26,7 @@ import torch
 from src.config import load_config
 from src.data.datamodule import build_lol_loader
 from src.checkpoint import load_payload, verify_digest
-from src.image_metrics import LPIPSMetric, LPIPSUnavailable, ScoreAccumulator, psnr, ssim
+from src.image_metrics import LPIPSMetric, ScoreAccumulator, psnr, ssim
 from src.logging_utils import get_logger
 from src.models import build_restorer
 from src.runtime import resolve_device

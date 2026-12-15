@@ -56,7 +56,6 @@ from src.stage3 import (  # noqa: E402
 )
 from src.stats import (  # noqa: E402
     ALPHA,
-    MIN_PAIRS,
     PairedTest,
     compare_grid,
     correct_across_tables,

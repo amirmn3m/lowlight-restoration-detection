@@ -37,7 +37,6 @@ restored frame in memory.
 
 from __future__ import annotations
 
-import json
 import math
 import time
 from dataclasses import dataclass
@@ -55,11 +54,12 @@ from src.imaging import image_size
 from src.constants import EXDARK_TO_COCO_ID
 from src.crosscheck import score_with_ultralytics
 from src.evaluate import (
-    RESULT_COLUMNS,
     GroundTruthIndex,
     VariantResult,
     _predict_records,
+    results_frame,
     score_records,
+    strata_frame as _strata_frame,
 )
 from src.evaluate_restoration import (
     CHECKPOINTS,
@@ -668,7 +668,6 @@ def _source_geometry(gt: Any, start: int, stop: int, working_size: int) -> tuple
     downscaled, and the area is the source area in pixels - so a row measured in two sessions
     reports one geometry, not two.
     """
-    from PIL import Image
 
     downscaled = 0
     largest = 0.0
@@ -1320,14 +1319,12 @@ def measure_row(
 
 
 def result_frame(result: VariantResult) -> pd.DataFrame:
-    """One row per class and one overall row, in ``results.csv``'s column layout."""
-    rows: list[dict[str, Any]] = []
-    for entry in result.classes:
-        row = entry.as_row(result.model, result.role, result.preprocessing)
-        row["level"] = "class"
-        rows.append(row)
-    rows.append(result.as_row())
-    return pd.DataFrame(rows).reindex(columns=list(RESULT_COLUMNS))
+    """One row per class and one overall row, in ``results.csv``'s column layout.
+
+    The layout is built by :func:`src.evaluate.results_frame`, the function the Stage 1
+    writer uses, so a Stage 3 row cannot drift from the table it is concatenated with.
+    """
+    return results_frame([result])
 
 
 #: The geometry fields every row carries, in the order they are stamped onto its frame.
@@ -1355,26 +1352,12 @@ def with_geometry(frame: pd.DataFrame, row: Mapping[str, Any]) -> pd.DataFrame:
 
 
 def strata_frame(result: VariantResult) -> pd.DataFrame:
-    """The per-brightness and per-size rows, in ``results_strata.csv``'s layout."""
-    rows: list[dict[str, Any]] = []
-    for kind, strata in result.strata.items():
-        for entry in strata:
-            rows.append(
-                {
-                    "model": result.model,
-                    "role": result.role,
-                    "preprocessing": result.preprocessing,
-                    "kind": kind,
-                    "bin": entry["bin"],
-                    "lower": entry["lower"],
-                    "upper": entry["upper"],
-                    "objects": entry["objects"],
-                    "classes_present": entry["classes_present"],
-                    "map50": round(entry["map50"], 5),
-                    "map50_95": round(entry["map50_95"], 5),
-                }
-            )
-    return pd.DataFrame(rows)
+    """The per-brightness and per-size rows, in ``results_strata.csv``'s layout.
+
+    Built by :func:`src.evaluate.strata_frame`, the same function the Stage 1 writer
+    calls, so the two strata tables have the same columns by construction.
+    """
+    return _strata_frame([result])
 
 
 def write_row_outputs(
