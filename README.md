@@ -1175,21 +1175,16 @@ refuses to compute the statistics while the two disagree. So read the 12 Decembe
 Stage 1 record of what the frozen detector does on ExDark, and take the comparison baseline from
 the Stage 3 run.
 
-The folder's id is `1yWlmsnApN_GV1ieFUgkePvSvS95M6vtM`. It is a folder id, and that is the durable
-kind: it does not change when the files inside it are edited, so a reference built on it keeps
-working, which is why it is recorded here and not left to a folder name two sessions could spell
-differently. The durability is the id's, not the archive's: the folder lives in another account and
-is shared with him, so it stays reachable only as long as that account keeps it shared. It is
-link-shared with **write** access, so anyone holding the link can change the numbers in it; for
-provenance it should be reader-only, and only the owning account can change that. The copy under
-`archive/` is what makes that survivable: git history keeps the numbers as they were measured,
-whatever happens to the shared folder.
+The same archive is also kept in a shared Drive folder, so a session can read the measured numbers
+without the repository. No id or link for it is recorded here: a Drive id changes whenever the file
+behind it is edited, so a path built on one goes stale, and a published one is reachable by anyone
+who reads this file. Nothing in the code resolves a path into that folder - the scripts produce
+their own numbers, and `archive/` is the copy this repository owns. The owning account keeps the
+folder reader-only; the copy under `archive/` is what makes the archive survive whatever happens to
+it, because git history keeps the numbers as they were measured.
 
-`tests/test_no_drive_ids.py` refuses Drive ids in the tree for the reason section 8 gives - a *file*
-id changes on every edit, and every path built on one went stale - and it allows this one id, in
-this one file, as the documented path to the archive: a documented archive path is not a dependency,
-and nothing in the code resolves a path into it. The allowance is a single literal, so a different
-id, or this one anywhere but here, still fails the suite.
+`tests/test_no_drive_ids.py` refuses Drive ids anywhere in the tree for the reason section 8 gives,
+and it makes no exception for this file.
 
 ## 17. License
 
