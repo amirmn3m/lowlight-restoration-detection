@@ -2365,6 +2365,158 @@ def test_the_table_refuses_a_frame_that_appears_twice() -> None:
     ]
 
 
+# --------------------------------------------------------------------------------------
+# The frame list: which frames a row actually measured, each with its own hash.
+# --------------------------------------------------------------------------------------
+
+
+def _frame_list_script():
+    """The script under test, imported by path so its argparse does not run."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "make_frame_list.py"
+    spec = importlib.util.spec_from_file_location("make_frame_list", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _frame_list_run(tmp_path: Path, monkeypatch, *, drop: str | None = None):
+    """A run whose one row measured three frames of a three-frame split.
+
+    The frames are written in an order that is not their name order, so a list that kept the
+    measurement order instead of sorting would be visible in the test.
+    """
+    import hashlib
+    import json
+
+    import src.stage3 as stage3
+
+    module = _frame_list_script()
+    images_dir = tmp_path / "processed" / "exdark_yolo_coco80" / "images" / "test"
+    images_dir.mkdir(parents=True)
+    contents = {"2015_00002": b"second frame", "2015_00001": b"first frame", "2015_00003": b"third"}
+    for stem, payload in contents.items():
+        (images_dir / f"{stem}.jpg").write_bytes(payload)
+
+    order = ["2015_00002", "2015_00001", "2015_00003"]
+    if drop is not None:
+        order = [*order, drop]
+    records = [
+        ImageRecord(
+            image_id=stem,
+            gt_boxes=np.zeros((0, 4)),
+            gt_classes=np.zeros(0, dtype=int),
+            pred_boxes=np.zeros((0, 4)),
+            pred_classes=np.zeros(0, dtype=int),
+            pred_scores=np.zeros(0),
+            brightness=0.2,
+            image_area=100.0,
+        )
+        for stem in order
+    ]
+    cache = tmp_path / "cache" / "row"
+    cache.mkdir(parents=True)
+    stage3._save_records(cache / "chunk_0000.npz", records)
+
+    run_dir = tmp_path / "outputs" / "runs" / "20260101-000000_stage3"
+    run_dir.mkdir(parents=True)
+    (run_dir / "per_image.json").write_text(
+        json.dumps(
+            {
+                "note": "test",
+                "rows": [
+                    {
+                        "detector": "yolo26s",
+                        "preprocessing": "ae(seed=0)",
+                        "family": "ae",
+                        "seed": 0,
+                        "images": len(order),
+                        "cache": str(cache),
+                        "kind": "restoration",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml",
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}", "device=cpu"],
+    )
+    monkeypatch.setattr(module, "read_config", lambda args: config)
+    digests = {stem: hashlib.sha256(payload).hexdigest() for stem, payload in contents.items()}
+    return module, run_dir, digests
+
+
+def test_the_frame_list_names_every_frame_a_row_measured_with_its_own_hash(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The count and one combined digest are not enough to check membership of a set."""
+    import json
+
+    module, run_dir, digests = _frame_list_run(tmp_path, monkeypatch)
+
+    assert module.main(["--stage3-run", str(run_dir)]) == 0
+
+    written = list((tmp_path / "outputs").rglob("frames.csv"))
+    assert len(written) == 1
+    frame = pd.read_csv(written[0])
+    per_row = frame[frame["row"] == "yolo26s/ae(seed=0)/seed0"]
+    # Sorted by frame, so two runs' lists diff directly, with the measurement order kept.
+    assert list(per_row["frame"]) == ["2015_00001", "2015_00002", "2015_00003"]
+    assert list(per_row["index"]) == [1, 0, 2]
+    for row in per_row.to_dict("records"):
+        assert row["sha256"] == digests[row["frame"]]
+        assert row["bytes"] == len({"2015_00001": b"first frame", "2015_00002": b"second frame", "2015_00003": b"third"}[row["frame"]])
+
+    summary = json.loads(next((tmp_path / "outputs").rglob("frames.json")).read_text(encoding="utf-8"))
+    entry = summary["rows"][0]
+    assert entry["frames_measured"] == 3
+    assert entry["frames_in_split"] == 3
+    assert entry["count_matches_record"] is True
+    assert entry["subset_of_split"] is False
+    # The list's own digest is over what it lists, so it is comparable run to run.
+    assert entry["list_sha256"] == module.list_digest(
+        [
+            {"frame": row["frame"], "sha256": row["sha256"]}
+            for row in per_row.to_dict("records")
+        ]
+    )
+    # And the run's combined digest is kept beside it rather than replaced by it.
+    assert len(summary["frames_sha256"]) == 64
+
+
+def test_the_frame_list_refuses_a_measured_frame_the_split_does_not_hold(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Dropping it would say the row was measured on fewer frames than it was."""
+    module, run_dir, _ = _frame_list_run(tmp_path, monkeypatch, drop="2015_99999")
+
+    assert module.main(["--stage3-run", str(run_dir)]) == 2
+    assert list((tmp_path / "outputs").rglob("frames.csv")) == []
+    log = " ".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in (tmp_path / "outputs").rglob("*.log")
+    )
+    assert "2015_99999" in log
+
+
+def test_the_frame_list_digest_changes_with_a_frame_and_not_with_the_order() -> None:
+    """A digest that moved when the measurement order did would compare nothing."""
+    module = _frame_list_script()
+    first = [
+        {"frame": "a", "sha256": "1" * 64},
+        {"frame": "b", "sha256": "2" * 64},
+    ]
+    reordered = list(reversed(first))
+    changed = [{"frame": "a", "sha256": "1" * 64}, {"frame": "b", "sha256": "3" * 64}]
+
+    assert module.list_digest(first) == module.list_digest(reordered)
+    assert module.list_digest(first) != module.list_digest(changed)
+
+
 def test_a_row_scores_the_frame_with_the_functions_the_paired_tests_use() -> None:
     """The table and the test cannot disagree: same matcher, same AP, same class set.
 

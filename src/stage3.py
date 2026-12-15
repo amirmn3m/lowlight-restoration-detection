@@ -92,6 +92,10 @@ __all__ = [
     "baseline_fingerprint",
     "cache_fingerprint",
     "ground_truth_sha256",
+    "frame_manifest",
+    "PerImageCacheError",
+    "read_row_records",
+    "per_image_row_label",
     "state_dict_sha256",
     "detector_weights_digest",
     "collect_baseline_records",
@@ -855,38 +859,83 @@ def frames_sha256(gt: "GroundTruthIndex", cfg: Config, logger: Any) -> str:
     Returns:
         A sha256 over the frames in name order, or ``""`` when the split has no frames.
     """
-    import hashlib
-
     if not gt.image_paths:
         return ""
-    images_dir = Path(gt.image_paths[0]).parent
-    files = sorted(path for path in images_dir.iterdir() if path.is_file())
+    manifest = frame_manifest(Path(gt.image_paths[0]).parent, cfg, logger)
+    return str(manifest["frames_sha256"])
+
+
+def frame_manifest(frames_dir: Path, cfg: Config, logger: Any = None) -> dict[str, Any]:
+    """Every frame in a split, each with its own sha256, and one digest over the set.
+
+    A run recorded a count, a membership verdict and one combined ``frames_sha256``, so a
+    reader could confirm how many frames were measured but not which ones: not whether the
+    frame they care about was in the set, and not how one run's membership differs from
+    another's. The per-frame hashes were already being computed and thrown away - the combined
+    digest reads every byte of every frame - so keeping them costs one entry per frame in a
+    file the run already writes.
+
+    The result is cached beside the outputs and revalidated by a stat digest of the files
+    (name, size, mtime), so a run over an unchanged tree pays a stat pass rather than a second
+    pass over the images.
+
+    shortcut: a same-size, same-mtime rewrite is not noticed, hash the tree again if you
+    suspect one.
+
+    Args:
+        frames_dir: The directory holding the split's images.
+        cfg: Effective configuration, for where the manifest is kept.
+        logger: Logger; a manifest that had to be rebuilt says so, with the frame count.
+
+    Returns:
+        ``{"frames_sha256", "count", "frames": [{"frame", "bytes", "sha256"}, ...]}`` in name
+        order, with an empty frame list when the directory holds no file.
+    """
+    import hashlib
+
+    frames_dir = Path(frames_dir)
+    files = sorted(path for path in frames_dir.iterdir() if path.is_file())
+    empty = {"frames_sha256": "", "count": 0, "frames": []}
     if not files:
-        return ""
+        return empty
     stat_digest = hashlib.sha256(
         "\n".join(
             f"{path.name}:{path.stat().st_size}:{path.stat().st_mtime_ns}" for path in files
         ).encode()
     ).hexdigest()
     cache_dir = Path(cfg.outputs.runs_root).parent / "cache" / FRAME_MANIFEST_FOLDER
-    cache_path = cache_dir / f"{hashlib.sha256(str(images_dir).encode()).hexdigest()[:12]}.json"
+    cache_path = cache_dir / f"{hashlib.sha256(str(frames_dir).encode()).hexdigest()[:12]}.json"
     stored = read_json_or_none(cache_path)
-    if isinstance(stored, dict) and stored.get("stat_digest") == stat_digest:
-        return str(stored.get("frames_sha256") or "")
-    digest = hashlib.sha256()
+    if (
+        isinstance(stored, dict)
+        and stored.get("stat_digest") == stat_digest
+        and isinstance(stored.get("frames"), list)
+    ):
+        return {
+            "frames_sha256": str(stored.get("frames_sha256") or ""),
+            "count": int(stored.get("count") or 0),
+            "frames": list(stored["frames"]),
+        }
+    # One pass over the bytes feeds both digests: the combined one that goes into every cache
+    # fingerprint (unchanged, so no cache is invalidated by this) and the per-frame ones.
+    combined = hashlib.sha256()
+    frames: list[dict[str, Any]] = []
     for path in files:
-        digest.update(path.name.encode())
+        single = hashlib.sha256()
+        combined.update(path.name.encode())
         with path.open("rb") as handle:
             for block in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(block)
-    frames = digest.hexdigest()
+                combined.update(block)
+                single.update(block)
+        frames.append(
+            {"frame": path.name, "bytes": int(path.stat().st_size), "sha256": single.hexdigest()}
+        )
+    manifest = {"frames_sha256": combined.hexdigest(), "count": len(files), "frames": frames}
     cache_dir.mkdir(parents=True, exist_ok=True)
-    write_json_atomic(
-        cache_path, {"stat_digest": stat_digest, "frames_sha256": frames, "count": len(files)}
-    )
+    write_json_atomic(cache_path, {"stat_digest": stat_digest, **manifest})
     if logger is not None:
-        logger.info("hashed %d frame(s) in %s for the cache fingerprint", len(files), images_dir)
-    return frames
+        logger.info("hashed %d frame(s) in %s for the cache fingerprint", len(files), frames_dir)
+    return manifest
 
 
 def ground_truth_sha256(gt: "GroundTruthIndex") -> str:
@@ -2456,6 +2505,68 @@ def count_cached_frames(cache_dir: Path) -> int:
         with _open_chunk(path) as chunk:
             total += int(chunk["image_id"].shape[0])
     return total
+
+
+class PerImageCacheError(ValueError):
+    """A row's cached per-image records cannot be read, and the message says which row.
+
+    Every reader of a run's per-image records has the same six ways to be handed nothing: a
+    row that records no cache, a cache directory that holds no chunk, a chunk that is not a
+    readable archive, and a run whose index does not parse. They are refusals, not bugs - the
+    reader's job is to say which row is wrong and stop, never to carry on with the rows that
+    did read and write a shorter artifact.
+    """
+
+
+def per_image_row_label(entry: Mapping[str, Any]) -> str:
+    """The name a reader uses for one recorded row: detector, preprocessing, seed."""
+    return f"{entry.get('detector')}/{entry.get('preprocessing')}/seed{entry.get('seed')}"
+
+
+def read_row_records(
+    entry: Mapping[str, Any], project_root: str | Path
+) -> tuple[str, list[ImageRecord]]:
+    """One recorded row's cached frames, or :class:`PerImageCacheError` naming the row.
+
+    Both readers of the per-image records (the per-image table and the frame list) need this,
+    and both have to refuse in the same words for the same shapes: a reader running either
+    script on a damaged run is the person who most needs the sentence rather than a traceback.
+
+    Args:
+        entry: One row of ``per_image.json``.
+        project_root: What the row's recorded cache path is relative to.
+
+    Returns:
+        ``(label, records)``, the records in the order the measurement used.
+
+    Raises:
+        PerImageCacheError: when the row records no cache, the cache is not there, or a chunk
+            in it cannot be read.
+    """
+    label = per_image_row_label(entry)
+    try:
+        cache = recorded_cache(entry, project_root)
+    except KeyError:
+        raise PerImageCacheError(
+            f"the per-image record for {label} names no cache, so its frames cannot be found. "
+            "Nothing is written: a table that silently lost frames is worse than no table."
+        ) from None
+    if not cache.is_dir():
+        raise PerImageCacheError(
+            f"the per-image records for {label} are not there ({cache}). This table is every "
+            "frame of the run or nothing: a table missing frames would let a reader recompute "
+            "an interval over a sample nobody chose. Restore that row's cache, or point "
+            "--stage3-run at a run whose cache is intact."
+        )
+    try:
+        records = read_cached_records(cache)
+    except (OSError, ValueError) as exc:
+        raise PerImageCacheError(
+            f"the cached records for {label} cannot be read ({cache}): {exc}. Nothing is "
+            "written, because a table built from the chunks that did read would be short and "
+            "would not say so."
+        ) from exc
+    return label, records
 
 
 def read_cached_records(cache_dir: Path) -> list[ImageRecord]:
