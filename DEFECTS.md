@@ -1430,15 +1430,12 @@ happened to open both files.
 **Class.** Measurement. A held-out set that is not held out makes every number measured on it
 optimistic by however much the duplicated frames contribute.
 
-**What was actually there, measured on the real dataset.** 7,363 images hashed. Twelve groups
-are byte-identical copies under two names, and one more pair (`2015_05191` / `2015_05374`) is
-the same photo re-encoded: all thirteen hash at 0 of 64 bits apart. Five of the thirteen cross a
-split boundary: `2015_07095` (train) / `2015_04082` (val), `2015_06308` (train) / `2015_06550`
-(val), `2015_07094` (train) / `2015_04079` (val), `2015_05191` (train) / `2015_05374` (test),
-`2015_04798` (val) / `2015_01767` (test). The other eight are inside one split (four in train,
-three in val, one in test). Five of 7,363 frames is 0.07 percent, which is not a reason to
-re-run anything; it is a reason the paper cannot say "no frame appears in two splits" without a
-footnote, and a reason the check now exists.
+**What was actually there, measured on the real dataset.** These numbers were wrong when this
+entry was written and are corrected in D49: the 33 pairs that hash at 0 of 64 bits apart include
+twelve pairs of *different* near-black photographs, and once each candidate is confirmed on
+pixels the answer is 22 duplicate pairs, 7 of them crossing a split boundary. The rest of this
+entry stands: the pipeline compared no pixels, the check now does, and the five pairs named below
+are all real.
 
 The threshold is a number, not a claim. A rule that groups on dimensions, object count and all
 five luma statistics flags `2015_03854` / `2015_01214` as a duplicate; their hashes are 27 bits
@@ -1453,6 +1450,42 @@ A crop, a flip or a colour re-grade of the same frame is still not caught, and t
 **Gate.** `tests/test_duplicates.py`: the identical copy, the re-encoded copy, the
 different-picture-same-statistics false positive, the cross-split flag, the transitive group, and
 the mirrored copy that must not be claimed.
+
+### D49. The duplicate scan called twelve different photographs duplicates
+
+**Symptom.** `verify_data` on the real tree reported 39 duplicate groups at Hamming <= 2, 19 of
+them crossing a split boundary, one of them a 38-image blob whose members were up to 10 bits
+apart. D48's own entry, and the commit that added the check, said 13 groups and 5 crossing.
+
+**Root cause.** A 64-bit dHash is not a fingerprint of a near-black frame. On ExDark, 33 pairs of
+*different* photographs hash to the same value, because in a very dark crop every one of the 64
+neighbour comparisons is noise; 12 of those 33 pairs are not the same picture at all (their
+normalised pixel correlation runs 0.32 to 0.99). Transitive grouping then chained the collisions:
+218 pairs sit within 2 bits, and union-find merged chains of them into the 38-image group. The
+count that reached the report was therefore inflated (19 crossing a split) while the number D48
+quoted was not reproducible from the code at all.
+
+**Class.** Measurement. The check that exists to keep a held-out split honest was reporting a
+number that no run of it produces.
+
+**Cost.** Two costs. The report over-stated leakage, which invites a correction to the thesis
+that is not needed; and because the inflated groups were treated as the answer, nobody noticed
+that the real cross-split count is 7, not 5: `2015_01626` (test) / `2015_04841.JPEG` (val) and
+`2015_04200` (test) / `2015_07203` (val) are duplicates too, and neither is in the five Amir is
+deciding about.
+
+**Fix.** The hash now only nominates candidates. `src/data/duplicates.py::scan_duplicates`
+confirms each candidate pair on pixels: both frames are reduced to a 64x64 greyscale thumbnail,
+each is centred and scaled to unit norm, and the correlation has to reach `VERIFY_SIMILARITY`
+(0.99). Measured on the real tree: 218 candidates, 22 confirmed (0.9947 to 1.0), the best rejected
+candidate at 0.9896, 7 confirmed pairs crossing a split. The one real duplicate that hashes 2 bits
+apart (`2015_01626` / `2015_04841.JPEG`) is confirmed at 0.9999, which is why the candidate
+threshold stays at 2 rather than dropping to 0. `verify_duplicates` reports the confirmed count,
+the candidate count, the threshold and the correlation, and names every crossing pair.
+
+**Gate.** `tests/test_duplicates.py::test_a_hash_collision_between_two_dark_frames_is_not_a_duplicate`
+(two ramps that hash identically and correlate at 0.22) and
+`::test_a_copy_is_confirmed_on_pixels_not_only_on_its_hash`.
 
 ## Part 2. Why the readings came out bad
 
