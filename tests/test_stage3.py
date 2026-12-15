@@ -37,8 +37,10 @@ from src.stage3 import (
     RestorerTransform,
     aggregate_table,
     cache_fingerprint,
+    UnmeasurableArmsError,
     collect_records,
     discover_restoration_runs,
+    load_arms,
     read_baseline_rows,
     result_frame,
     row_label,
@@ -1548,3 +1550,57 @@ def test_reading_a_chunk_decompresses_each_array_once(monkeypatch, tmp_path: Pat
         assert np.array_equal(loaded_record.pred_scores, source.pred_scores)
         assert np.array_equal(loaded_record.gt_classes, source.gt_classes)
         assert loaded_record.brightness == source.brightness
+
+
+# ---------------------------------------------------------------------------
+# every arm that was asked for, or none
+# ---------------------------------------------------------------------------
+
+
+def test_a_run_that_cannot_be_loaded_stops_the_pass_instead_of_dropping_its_arm(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A Stage 3 pass measures the arms it was asked for, or it does not report a table.
+
+    The defect this pins: a Stage 2 run whose checkpoint was missing or unreadable was
+    skipped with one warning line, the other arms were measured, and the run finished with
+    ``stage3.json`` written - so the table carried two families where the grid asks for
+    three, and nothing in the table said which one was absent.
+    """
+    import src.stage3 as stage3
+
+    good = tmp_path / "20261215-101500_stage2-ae"
+    broken = tmp_path / "20261215-101500_stage2-vae"
+    good.mkdir()
+    broken.mkdir()
+
+    def fake_load(run_dir, which="last", device=None, logger=None, trusted=False):
+        if Path(run_dir) == broken:
+            raise FileNotFoundError(f"{run_dir}/last.pt does not exist")
+        return ("model", "checkpoint")
+
+    monkeypatch.setattr(stage3, "load_restoration", fake_load)
+
+    with pytest.raises(UnmeasurableArmsError) as raised:
+        load_arms([good, broken], "last", "cpu", None)
+
+    message = str(raised.value)
+    assert broken.name in message, "the error has to name the run that could not be loaded"
+    assert "last.pt" in message, "and the reason, not only that something failed"
+    assert "--checkpoints" in message, "and the way to measure a subset deliberately"
+
+
+def test_every_requested_run_is_loaded_in_order_when_they_all_load(monkeypatch, tmp_path: Path) -> None:
+    import src.stage3 as stage3
+
+    first = tmp_path / "20261215-101500_stage2-ae"
+    second = tmp_path / "20261215-101500_stage2-gan"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.setattr(
+        stage3, "load_restoration", lambda run_dir, *a, **k: (str(run_dir.name), "checkpoint")
+    )
+
+    arms = load_arms([first, second], "last", "cpu", None)
+
+    assert [model for model, _ in arms] == [first.name, second.name]

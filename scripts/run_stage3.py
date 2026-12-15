@@ -54,6 +54,7 @@ from src.runtime import resolve_device, seed_everything  # noqa: E402
 from src.stage3 import (  # noqa: E402
     GEOMETRY_COLUMNS,
     STAGE3_SUBDIR,
+    UnmeasurableArmsError,
     aggregate_table,
     baseline_cache_dir,
     cache_fingerprint,
@@ -61,7 +62,7 @@ from src.stage3 import (  # noqa: E402
     collect_baseline_records,
     compare_baseline_rows,
     discover_restoration_runs,
-    load_restoration,
+    load_arms,
     published_checkpoint,
     blend_label,
     measure_row,
@@ -388,14 +389,16 @@ def main(argv: list[str] | None = None) -> int:
     # arm is measured in fp32 whatever the config says, because its weights were not trained
     # here and the fp16 pass is a property of this project's trainer, not of the model.
     arms: list[tuple[Any, Any, bool]] = []
-    for run_dir in runs:
-        try:
-            model, restoration = load_restoration(
-                run_dir, which, device, logger, trusted=args.trust_checkpoint
-            )
-        except (FileNotFoundError, ValueError) as exc:
-            logger.warning("skipping %s: %s", run_dir, exc)
-            continue
+    try:
+        # Every run that was asked for is loaded or the pass stops here: a run that cannot be
+        # loaded used to be skipped with a warning, and the table then carried two families
+        # where the grid asks for three with nothing in it saying which one was missing.
+        loaded = load_arms(runs, which, device, logger, trusted=args.trust_checkpoint)
+    except UnmeasurableArmsError as exc:
+        logger.error("%s", exc)
+        finish_run(context, {"error": str(exc)}, ok=False)
+        return 2
+    for model, restoration in loaded:
         arms.append((model, restoration, bool(cfg.stage3.amp)))
     for family in list(getattr(args, "external", None) or []):
         model = build_external(family, device=device)
