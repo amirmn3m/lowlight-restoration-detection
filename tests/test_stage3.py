@@ -114,18 +114,41 @@ def _write_split(cfg: Config, images: int = 3) -> dict[str, tuple[np.ndarray, np
             lines.append(f"{cls} {cx:.6f} {cy:.6f} {(x2 - x1) / width:.6f} {(y2 - y1) / height:.6f}")
         (labels_dir / f"{stem}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         plan[stem] = (boxes, classes)
+    # The class list is the membership the run checks the tree against, so the fixture declares
+    # its own frames in it: a synthetic tree cannot be described by the download's list, and the
+    # membership check refuses a tree the list does not name.
+    classlist = cfg.paths.exdark_raw / cfg.data.exdark.classlist_filename
+    split_value = {name: number for number, name in cfg.data.split_map.items()}
+    classlist.parent.mkdir(parents=True, exist_ok=True)
+    classlist.write_text(
+        "\n".join(
+            ["Name | Class | Light | In/Out | Train/Val/Test"]
+            + [
+                f"2015_{index:05d}.jpg {index + 1} 2 2 {split_value[cfg.baseline.split]}"
+                for index in range(images)
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     return plan
 
 
 @pytest.fixture
 def stage3_config(config: Config) -> Config:
-    """The real Stage 3 config, on the fixture data root, with a small bootstrap."""
+    """The real Stage 3 config, on the fixture data root, with a small bootstrap.
+
+    The exclusion list is emptied for the same reason :mod:`tests.conftest` empties it: the
+    committed list names frames of the real download, and a synthetic tree cannot carry them.
+    With it in place the membership check refuses the tree, which is the check working.
+    """
     return load_config(
         CONFIG_PATH,
         [
             f"paths.data_root={config.paths.data_root}",
             "device=cpu",
             "num_workers=0",
+            'data.exdark.exclusions_file=""',
             "evaluation.bootstrap_iterations=20",
             "evaluation.strata_bootstrap_iterations=5",
         ],
