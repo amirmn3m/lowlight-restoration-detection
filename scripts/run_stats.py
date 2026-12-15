@@ -571,19 +571,44 @@ def markdown_report(
     confidence: float,
     dataset_level: list[dict[str, Any]] | tuple = (),
     image_level: list[dict[str, Any]] | tuple = (),
+    frames_checked: bool = True,
     geometry: dict[str, Any] | None = None,
     one_seed: bool = False,
     seeds_per_family: dict[str, int] | None = None,
 ) -> str:
-    """The report a reader can put in front of a supervisor."""
+    """The report a reader can put in front of a supervisor.
+
+    ``frames_checked`` says whether this run compared per-image records, which is the only case
+    in which the frame set was verified. It defaults to ``True`` because every other caller
+    builds the report from records it has already checked; ``scripts/run_stats.py`` passes what
+    it actually did.
+    """
     lines: list[str] = []
     lines.append("# Stage 4/5: what the detection table can support")
     lines.append("")
+    # Whether the pairing was checked is a property of the run, not of the report's prose: the
+    # frame-set check runs only when the per-image records were read, and a run that skipped
+    # them (`--no-images`, or a run whose records are not in this session) compares row-level
+    # numbers whose frames nothing verified. The opening sentence used to claim the pairing
+    # either way.
+    paired = bool(frames_checked)
     lines.append(
-        "Every comparison below is paired: the same images go through both frames, so the "
-        "difference is the frame and not the difficulty of the sample. The interval is a "
-        f"percentile bootstrap over the paired units with {iterations} resamples at "
-        f"{confidence:.0%}."
+        (
+            "Every comparison below is paired: the same images go through both frames, so the "
+            "difference is the frame and not the difficulty of the sample. The interval is a "
+            f"percentile bootstrap over the paired units with {iterations} resamples at "
+            f"{confidence:.0%}."
+        )
+        if paired
+        else (
+            "**This report has no image-level rows, so nothing below checked that the rows were "
+            "measured on the same frames.** It compares the rows' own metric values, one per "
+            "training run, which is the seed-level comparison only; the frame-set and "
+            "per-image checks run when the per-image records are read, and this run did not "
+            "read them (`--no-images`, or the caches are not in this session). Treat every "
+            "number here as a comparison of two recorded summaries, not of two measurements on "
+            "the same images."
+        )
     )
     lines.append("")
     if (geometry or {}).get("subset"):
@@ -1649,6 +1674,7 @@ def main(argv: list[str] | None = None) -> int:
         confidence,
         dataset_level=dataset_rows,
         image_level=image_level,
+        frames_checked=bool(records_by_label),
         geometry=geometry,
         one_seed=one_seed,
         seeds_per_family=seeds_per_family,
