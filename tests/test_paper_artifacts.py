@@ -621,3 +621,34 @@ def test_a_not_evaluable_mde_row_carries_no_number_in_the_csv(tmp_path: Path) ->
         assert row["analytic"] == ""
         assert row["simulated"] == ""
         assert row["observed_difference"] == ""
+
+
+def test_the_failure_cases_csv_carries_four_decimals_like_the_rest_of_the_set(tmp_path: Path) -> None:
+    """A brightness of 0.072341817 was written at full float precision beside tables at four."""
+    module = load("find_failure_cases")
+    rows = [
+        {
+            "arm": "ae(seed=0)",
+            "detector": "yolo26s",
+            "rank": 1,
+            "image_id": "image-0",
+            "frame_path": "",
+            "frame_on_disk": False,
+            "gt_instances": 1,
+            "baseline_matched": 1,
+            "restored_matched": 0,
+            "lost": 1,
+            "gained": 0,
+            "net": -1,
+            "delta_ap50": -0.123456789,
+            "brightness": 0.072341817,
+        }
+    ]
+    path = tmp_path / "failure_cases.csv"
+    module._write_csv(path, rows)
+    header, values = path.read_text(encoding="utf-8").splitlines()[:2]
+    record = dict(zip(header.split(","), values.split(",")))
+
+    assert record["brightness"] == "0.0723"
+    assert record["delta_ap50"] == "-0.1235"
+    assert record["lost"] == "1"
