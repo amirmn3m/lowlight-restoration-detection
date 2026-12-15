@@ -402,7 +402,6 @@ def _average_ranks(values: np.ndarray) -> np.ndarray:
 def _exact_two_sided_p(ranks: np.ndarray, statistic: float) -> float:
     """Exact p by counting sign patterns whose smaller rank sum is at most ``statistic``."""
     total = float(ranks.sum())
-    reachable = np.zeros(1, dtype=np.int64)
     counts = {0.0: 1}
     for rank in ranks:
         updated: dict[float, int] = {}

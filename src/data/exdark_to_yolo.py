@@ -28,7 +28,6 @@ import json
 import logging
 import os
 import shutil
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -40,7 +39,7 @@ from tqdm import tqdm
 from src.config import Config
 from src.constants import COCO80_NAMES, EXDARK_TO_COCO_ID, IMAGE_EXTENSIONS, LIGHTING_TYPES
 from src.data.annotations import Annotation, ConversionError, ImageRecord
-from src.data.exdark_official import compare_sources, load_official_annotations
+from src.data.exdark_official import load_official_annotations
 from src.logging_utils import write_json
 from src.visualize import draw_yolo_boxes, read_yolo_label, yolo_to_pixels
 

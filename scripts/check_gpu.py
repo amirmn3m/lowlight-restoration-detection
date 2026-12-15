@@ -13,7 +13,6 @@ Example
 
 from __future__ import annotations
 
-import platform
 import sys
 from pathlib import Path
 

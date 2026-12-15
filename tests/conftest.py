@@ -21,6 +21,7 @@ import pytest
 from PIL import Image
 
 from src.config import Config, load_config
+from src.constants import EXDARK_CLASSES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = REPO_ROOT / "configs" / "stage1.yaml"
@@ -80,23 +81,7 @@ def build_exdark_root(root: Path, plan: Sequence[ImagePlan]) -> Path:
     # case-insensitively, so the fixtures use the mirror's capitalisation.
     categories = [
         {"id": number - 1, "name": name.capitalize(), "supercategory": "mark"}
-        for number, name in enumerate(
-            (
-                "bicycle",
-                "boat",
-                "bottle",
-                "bus",
-                "car",
-                "cat",
-                "chair",
-                "cup",
-                "dog",
-                "motorbike",
-                "people",
-                "table",
-            ),
-            start=1,
-        )
+        for number, name in enumerate(EXDARK_CLASSES, start=1)
     ]
     (root / "JPEGImages" / "train.json").write_text(
         json.dumps({"categories": categories, "images": train_images, "annotations": train_annotations}),

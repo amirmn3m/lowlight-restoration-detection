@@ -28,14 +28,11 @@ the tests below exercise against a ``file://`` URL so they need no network.
 from __future__ import annotations
 
 import hashlib
-import shutil
-import urllib.request
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
-import torch.nn.functional as F
 from PIL import Image
 
 from src.external import (

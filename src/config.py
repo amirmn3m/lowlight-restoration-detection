@@ -59,7 +59,6 @@ __all__ = [
     "RestorationLossConfig",
     "RestorationOptimizerConfig",
     "FigureConfig",
-    "TrainingConfig",
     "load_config",
 ]
 
@@ -560,10 +559,6 @@ class Stage4Config:
     #: Fewest points a transfer-coefficient slope is reported for. Three families at
     #: one seed each is the smallest set that can be a slope at all.
     transfer_min_points: int = 3
-    #: Use the per-image records when they exist. Turning this off falls back to seed
-    #: means, which cannot decide anything at three seeds, so it exists for debugging
-    #: rather than for reporting.
-    per_image: bool = True
 
 
 @dataclass(frozen=True)
@@ -590,19 +585,6 @@ class FigureConfig:
 
 
 @dataclass(frozen=True)
-class TrainingConfig:
-    """Switches that belong to Stage 2 training.
-
-    ``report_train_top1`` is implemented (:mod:`src.training` computes the per-batch
-    accuracy and the epoch meter) and is switched on in ``configs/stage1.yaml``, so
-    the first training run plots it. It defaults to off here, so a config that does
-    not mention it does not pay for the extra argmax per batch.
-    """
-
-    report_train_top1: bool = False
-
-
-@dataclass(frozen=True)
 class Config:
     """The fully validated configuration for one run."""
 
@@ -620,7 +602,6 @@ class Config:
     data_card: DataCardConfig
     baseline: BaselineConfig
     evaluation: EvaluationConfig
-    training: TrainingConfig
     benchmark: BenchmarkConfig
     figures: FigureConfig
     stage2: Stage2Config
@@ -948,7 +929,6 @@ def load_config(
         data_card=_build(DataCardConfig, section("data_card"), "data_card"),
         baseline=_build(BaselineConfig, section("baseline"), "baseline"),
         evaluation=_build(EvaluationConfig, section("evaluation"), "evaluation"),
-        training=_build(TrainingConfig, merged.get("training", {}), "training"),
         benchmark=_build(BenchmarkConfig, merged.get("benchmark", {}), "benchmark"),
         figures=_build(FigureConfig, merged.get("figures", {}), "figures"),
         stage2=_build(Stage2Config, merged.get("stage2", {}), "stage2"),

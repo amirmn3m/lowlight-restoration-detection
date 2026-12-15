@@ -1440,7 +1440,6 @@ def test_the_expected_baseline_rows_follow_the_detectors_being_measured(tmp_path
     the three it was never going to produce, and stop before training - and it only fired once
     the six-row Drive copy was gone, which is exactly what the recovery path exists for.
     """
-    import json
 
     from src.baseline_restore import baseline_rows_for, restore_baseline_rows
 

@@ -60,7 +60,6 @@ import torch
 from torch import nn
 
 from src.checkpoint import (
-    CheckpointError,
     decode_rng_state,
     encode_rng_state,
     load_payload,
