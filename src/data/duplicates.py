@@ -39,7 +39,9 @@ decide.
 
 :func:`find_duplicates` still groups on hashes alone, with the threshold as an
 argument, so a stricter or looser run can be compared rather than believed. Every
-caller reports the threshold and the similarity it used.
+caller reports the threshold and the similarity it used. Both functions group
+through one private union-find, :func:`_group_by_union`, so the transitive reading
+of a group cannot drift between them; they differ only in which pairs they hand it.
 
 What this does not catch: a crop, a flip or a colour re-grade of the same frame
 survives neither dHash nor this pixel comparison, and no threshold in this module
@@ -185,6 +187,59 @@ def similarity(left: np.ndarray, right: np.ndarray) -> float:
     return float(np.sum(left * right))
 
 
+def _group_by_union(
+    names: Sequence[str],
+    values: np.ndarray,
+    pairs: Iterable[tuple[int, int]],
+    splits: Mapping[str, str] | None,
+) -> list[DuplicateGroup]:
+    """Union the given index pairs and turn each connected component into a group.
+
+    The one grouper in this module: :func:`find_duplicates` hands it every candidate
+    pair, :func:`scan_duplicates` hands it only the pairs the pixels confirmed. The
+    transitive reading of "the same picture under three names" and the widest
+    distance inside a group are therefore the same code on both paths.
+
+    Returns:
+        Groups with more than one member, unsorted; each caller orders them for its
+        own report.
+    """
+    parent = list(range(len(names)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for left, right in pairs:
+        left_root, right_root = find(left), find(right)
+        if left_root != right_root:
+            parent[max(left_root, right_root)] = min(left_root, right_root)
+
+    members: dict[int, list[int]] = {}
+    for index in range(len(names)):
+        members.setdefault(find(index), []).append(index)
+
+    groups: list[DuplicateGroup] = []
+    for indices in members.values():
+        if len(indices) < 2:
+            continue
+        group_names = [names[index] for index in indices]
+        distance = 0
+        for position, left in enumerate(indices):
+            for right in indices[position + 1 :]:
+                distance = max(distance, hamming(int(values[left]), int(values[right])))
+        groups.append(
+            DuplicateGroup(
+                names=tuple(sorted(group_names)),
+                splits=tuple(sorted({splits[name] for name in group_names}) if splits else ()),
+                max_distance=distance,
+            )
+        )
+    return groups
+
+
 def find_duplicates(
     hashes: Mapping[str, int],
     splits: Mapping[str, str] | None = None,
@@ -214,44 +269,7 @@ def find_duplicates(
     if len(names) < 2:
         return []
     values = np.array([hashes[name] for name in names], dtype=np.uint64)
-    parent = np.arange(len(names))
-
-    def find(index: int) -> int:
-        while parent[index] != index:
-            parent[index] = parent[parent[index]]
-            index = int(parent[index])
-        return index
-
-    def union(left: int, right: int) -> None:
-        left_root, right_root = find(left), find(right)
-        if left_root != right_root:
-            parent[max(left_root, right_root)] = min(left_root, right_root)
-
-    for left, right in candidate_pairs(names, values, threshold):
-        union(left, right)
-
-    members: dict[int, list[int]] = {}
-    for index in range(len(names)):
-        members.setdefault(find(index), []).append(index)
-
-    groups: list[DuplicateGroup] = []
-    for indices in members.values():
-        if len(indices) < 2:
-            continue
-        group_names = [names[index] for index in indices]
-        distance = 0
-        for position, left in enumerate(indices):
-            for right in indices[position + 1 :]:
-                distance = max(distance, hamming(int(values[left]), int(values[right])))
-        groups.append(
-            DuplicateGroup(
-                names=tuple(sorted(group_names)),
-                splits=tuple(
-                    sorted({splits[name] for name in group_names}) if splits else ()
-                ),
-                max_distance=distance,
-            )
-        )
+    groups = _group_by_union(names, values, candidate_pairs(names, values, threshold), splits)
     groups.sort(key=lambda group: (-group.max_distance, -len(group.names), group.names))
     if logger is not None:
         logger.info(
@@ -383,44 +401,14 @@ def scan_duplicates(
             thumbnails[name] = thumbnail(by_name[name])
         return thumbnails[name]
 
-    parent = list(range(len(names)))
-
-    def find(index: int) -> int:
-        while parent[index] != index:
-            parent[index] = parent[parent[index]]
-            index = parent[index]
-        return index
-
-    confirmed = 0
+    confirmed_pairs: list[tuple[int, int]] = []
     for left, right in pairs:
-        left_name, right_name = names[left], names[right]
-        if similarity(thumb(left_name), thumb(right_name)) < min_similarity:
+        if similarity(thumb(names[left]), thumb(names[right])) < min_similarity:
             continue
-        confirmed += 1
-        left_root, right_root = find(left), find(right)
-        if left_root != right_root:
-            parent[max(left_root, right_root)] = min(left_root, right_root)
+        confirmed_pairs.append((left, right))
+    confirmed = len(confirmed_pairs)
 
-    members: dict[int, list[int]] = {}
-    for index in range(len(names)):
-        members.setdefault(find(index), []).append(index)
-
-    groups: list[DuplicateGroup] = []
-    for indices in members.values():
-        if len(indices) < 2:
-            continue
-        group_names = [names[index] for index in indices]
-        distance = 0
-        for position, left in enumerate(indices):
-            for right in indices[position + 1 :]:
-                distance = max(distance, hamming(int(values[left]), int(values[right])))
-        groups.append(
-            DuplicateGroup(
-                names=tuple(sorted(group_names)),
-                splits=tuple(sorted({splits[name] for name in group_names}) if splits else ()),
-                max_distance=distance,
-            )
-        )
+    groups = _group_by_union(names, values, confirmed_pairs, splits)
     groups.sort(key=lambda group: (-len(group.names), group.names))
     scan = DuplicateScan(
         groups=tuple(groups),
