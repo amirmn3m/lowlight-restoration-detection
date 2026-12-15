@@ -135,3 +135,33 @@ def test_the_working_size_is_checked_again_once_the_data_is_on_disk(monkeypatch,
     argv = ["--smoke", "--data-root", str(tmp_path / "data")]
     assert run_grid.main(argv) == 0
     assert seen == [False, True], seen
+
+
+def test_the_recipe_refusal_says_what_differs_not_only_what_to_do(monkeypatch) -> None:
+    """The gate returned three things and the grid used two.
+
+    expected_recipe_check hands back (ok, detail, fix). The grid raised with `fix` alone, so a
+    refusal named the action and never said which setting had moved or which fingerprint it
+    read - the one thing the person running it needs to decide whether the change was theirs.
+    """
+    import src.preflight as preflight
+    import run_grid
+
+    monkeypatch.setattr(
+        preflight,
+        "expected_recipe_check",
+        lambda *a, **k: (False, "configs/x.yaml is recipe aaaa, not the approved bbbb", "Fix the config."),
+    )
+
+    class Args:
+        smoke = False
+        config = None
+        override: list = []
+        device = "cuda"
+
+    with pytest.raises(run_grid.StepFailed) as excinfo:
+        run_grid.training_step(Args())
+
+    message = str(excinfo.value)
+    assert "recipe aaaa, not the approved bbbb" in message
+    assert "Fix the config." in message
