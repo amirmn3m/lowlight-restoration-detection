@@ -75,3 +75,26 @@ def test_describe_is_readable() -> None:
     assert describe(PreprocessSpec(name="none")) == "none"
     assert describe(PreprocessSpec(name="gamma", gamma=0.6)) == "gamma(0.6)"
     assert "clahe" in describe(PreprocessSpec(name="clahe"))
+
+
+def test_validation_refuses_a_clahe_setting_outside_its_range() -> None:
+    """The CLAHE bounds, which nothing could test before.
+
+    Inverting the ``if spec.name == "clahe"`` guard in :func:`validate_specs` left the whole
+    suite green: the branch that checks the clip limit and the tile size was never entered by
+    a test, so it could have been lost in any refactor without a failure. A clip limit of 0
+    makes CLAHE a no-op, and a tile size outside 1..64 is refused by OpenCV itself, with a
+    message that does not say which configuration key caused it.
+    """
+    validate_specs(
+        [
+            PreprocessSpec(name="none"),
+            PreprocessSpec(name="clahe", clahe_clip_limit=2.0, clahe_tile_size=8),
+        ]
+    )
+    with pytest.raises(ValueError, match="clahe_clip_limit"):
+        validate_specs([PreprocessSpec(name="none"), PreprocessSpec(name="clahe", clahe_clip_limit=0.0)])
+    with pytest.raises(ValueError, match="clahe_tile_size"):
+        validate_specs([PreprocessSpec(name="none"), PreprocessSpec(name="clahe", clahe_tile_size=200)])
+    with pytest.raises(ValueError, match="clahe_tile_size"):
+        validate_specs([PreprocessSpec(name="none"), PreprocessSpec(name="clahe", clahe_tile_size=0)])
