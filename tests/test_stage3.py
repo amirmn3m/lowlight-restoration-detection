@@ -2236,6 +2236,135 @@ def _per_image_script():
     return module
 
 
+def _refusal_run(tmp_path: Path, monkeypatch, rows: list[dict], cache_dir: Path | None):
+    """A Stage 3 run whose per_image.json names ``rows``, with a config pointed at tmp_path."""
+    import json
+
+    module = _per_image_script()
+    run_dir = tmp_path / "20260101-000000_stage3"
+    run_dir.mkdir()
+    (run_dir / "per_image.json").write_text(
+        json.dumps({"note": "test", "rows": rows}), encoding="utf-8"
+    )
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml",
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}", "device=cpu"],
+    )
+    monkeypatch.setattr(module, "read_config", lambda args: config)
+    return module, run_dir
+
+
+def test_the_table_refuses_every_shape_of_missing_or_unreadable_cache(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Each way a cache can be absent or unreadable ends in the sentence, not a traceback.
+
+    Two shapes were named when this script was written and the rest escaped as exceptions. A
+    reader running it on a damaged run is the one person who needs to be told which row is
+    wrong, so every shape takes the same path: one log line, no CSV, exit 2.
+    """
+    shapes: list[tuple[str, list[dict], str | None, str]] = [
+        (
+            "a row that records no cache at all",
+            [{"detector": "yolo26s", "preprocessing": "none", "seed": 0, "images": 2}],
+            None,
+            "names no cache",
+        ),
+        (
+            "a cache directory that holds no chunk",
+            [
+                {
+                    "detector": "yolo26s",
+                    "preprocessing": "ae(seed=0)",
+                    "seed": 0,
+                    "images": 2,
+                    "cache": "empty_cache",
+                }
+            ],
+            "empty_cache",
+            "cannot be read",
+        ),
+        (
+            "a chunk that is not a readable archive",
+            [
+                {
+                    "detector": "yolo26s",
+                    "preprocessing": "ae(seed=0)",
+                    "seed": 0,
+                    "images": 2,
+                    "cache": "damaged_cache",
+                }
+            ],
+            "damaged_cache",
+            "cannot be read",
+        ),
+    ]
+    for index, (description, rows, cache_name, expected) in enumerate(shapes):
+        case = tmp_path / f"case{index}"
+        case.mkdir()
+        cache = case / cache_name if cache_name else None
+        if cache_name:
+            # The record is read relative to the project root, so name the cache absolutely.
+            for row in rows:
+                row["cache"] = str(cache)
+        module, run_dir = _refusal_run(case, monkeypatch, rows, cache)
+        if cache_name == "damaged_cache":
+            (cache / "chunk_0000.npz").write_bytes(b"not an archive")
+        code = module.main(["--stage3-run", str(run_dir)])
+        assert code == 2, description
+        assert list(case.rglob("per_image_scores.csv")) == [], description
+        log = " ".join(
+            path.read_text(encoding="utf-8", errors="replace") for path in case.rglob("*.log")
+        )
+        assert expected in log, f"{description}: the refusal never reached the log"
+
+
+def test_the_table_refuses_a_per_image_index_it_cannot_read(tmp_path: Path, monkeypatch) -> None:
+    """An unparsable per_image.json is a refusal, not a traceback."""
+    module = _per_image_script()
+    run_dir = tmp_path / "20260101-000000_stage3"
+    run_dir.mkdir()
+    (run_dir / "per_image.json").write_text("{not json", encoding="utf-8")
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml",
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}", "device=cpu"],
+    )
+    monkeypatch.setattr(module, "read_config", lambda args: config)
+
+    assert module.main(["--stage3-run", str(run_dir)]) == 2
+    assert list(tmp_path.rglob("per_image_scores.csv")) == []
+
+
+def test_the_table_refuses_a_frame_that_appears_twice() -> None:
+    """A frame counted twice would double it in every interval recomputed from the CSV."""
+    import pandas as pd
+
+    module = _per_image_script()
+    row = {
+        "detector": "yolo26s",
+        "arm": "ae(seed=0)",
+        "seed": 0,
+        "frame": "2015_00001",
+        "coco_id": 18,
+    }
+    clean = pd.DataFrame([row, {**row, "frame": "2015_00002"}])
+    repeated = pd.DataFrame([row, row, {**row, "frame": "2015_00002"}])
+
+    assert module.duplicate_frames(clean) == []
+    assert module.duplicate_frames(pd.DataFrame()) == []
+    assert module.duplicate_frames(repeated) == [
+        {
+            "detector": "yolo26s",
+            "arm": "ae(seed=0)",
+            "seed": 0,
+            "frame": "2015_00001",
+            "coco_id": 18,
+        }
+    ]
+
+
 def test_a_row_scores_the_frame_with_the_functions_the_paired_tests_use() -> None:
     """The table and the test cannot disagree: same matcher, same AP, same class set.
 
