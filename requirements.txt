@@ -26,7 +26,12 @@ pandas==2.3.3
 # section 2, step 4: uninstall all four OpenCV distributions, then reinstall this wheel last with
 # --force-reinstall --no-deps. The VS Code setup task does it for you.
 opencv-contrib-python==4.14.0.94
-pillow==12.3.0
+# pillow 13.0.0 is the first release with fixes for the 62 advisories OSV reports against
+# 12.3.0 (5 of them critical, all in decoders this project feeds ExDark JPEGs to). It needs
+# Python 3.11+, which is what this project already asks for. Nothing else in this file changes
+# with it: pillow 13 still accepts the top-level Image.BILINEAR/Image.FLIP_LEFT_RIGHT names, and
+# this project's uses are written against Image.Resampling/Image.Transpose anyway.
+pillow==13.0.0
 matplotlib==3.10.9
 # scipy: the notebook's import check requires it, and pandas' statistical helpers
 # pull it in anyway; pinned here so the file is the whole story.
@@ -43,7 +48,10 @@ einops==0.8.2
 tqdm==4.70.1
 
 # --- gui ---------------------------------------------------------------------
-streamlit==1.65.0
+# streamlit has to move with pillow: 1.65.0 declares pillow<13, so leaving it pinned would make
+# the resolver walk pillow back to 12.3.0 (and the advisories with it). 1.66.1 is the first
+# release that allows pillow 13.
+streamlit==1.66.1
 
 # --- Stage 2 evaluation ------------------------------------------------------
 # LPIPS, the learned perceptual distance the restoration models are scored with.

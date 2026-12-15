@@ -127,7 +127,7 @@ def _resample():
     """PIL's bilinear filter, imported here so the module needs no PIL at import time."""
     from PIL import Image  # noqa: PLC0415 - PIL is already a dependency of the loader
 
-    return Image.BILINEAR
+    return Image.Resampling.BILINEAR
 
 
 def hamming(left: int, right: int) -> int:

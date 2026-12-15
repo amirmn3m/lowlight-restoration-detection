@@ -121,8 +121,8 @@ def test_without_the_new_knobs_the_recipe_is_the_old_one() -> None:
         rng_old = np.random.default_rng(seed)
         old_low, old_high = _image(scene), _image(scene)
         if rng_old.random() < 0.5:
-            old_low = old_low.transpose(Image.FLIP_LEFT_RIGHT)
-            old_high = old_high.transpose(Image.FLIP_LEFT_RIGHT)
+            old_low = old_low.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            old_high = old_high.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         factor = float(1.0 + rng_old.uniform(-0.1, 0.1))
         old_low = _image(np.asarray(old_low, dtype=np.float32) * factor)
         old_high = _image(np.asarray(old_high, dtype=np.float32) * factor)
