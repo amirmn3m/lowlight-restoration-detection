@@ -48,6 +48,7 @@ __all__ = [
     "LPIPSUnavailable",
     "ScoreAccumulator",
     "gaussian_window",
+    "lpips_version",
     "psnr",
     "ssim",
     "ssim_map",
@@ -56,6 +57,23 @@ __all__ = [
 
 class LPIPSUnavailable(RuntimeError):
     """Raised when LPIPS is requested and the ``lpips`` package is not installed."""
+
+
+def lpips_version() -> str | None:
+    """The installed ``lpips`` package version, or ``None`` when it is not importable.
+
+    The number this project reports as LPIPS is the package's network with the package's
+    bundled linear weights, so the version is part of the metric's definition, not a
+    detail of the environment. ``requirements.txt`` pins ``0.1.4``; a run that records the
+    backbone but not the version cannot say which definition it reported if an
+    environment drifts, which is exactly the case a thesis table has to survive.
+    """
+    try:
+        from importlib.metadata import version  # noqa: PLC0415 - only needed here
+
+        return version("lpips")
+    except Exception:  # noqa: BLE001 - any failure means "not installed, no version"
+        return None
 
 
 def gaussian_window(size: int, sigma: float, channels: int, device: torch.device | None = None) -> torch.Tensor:
