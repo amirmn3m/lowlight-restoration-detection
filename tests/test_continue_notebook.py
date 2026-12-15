@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from src.config import load_config
+from src.config import Config, load_config
+from src.data.exclusions import configured_split_sizes, count_splits, split_membership
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOK = ROOT / "notebooks" / "colab_continue.ipynb"
@@ -140,24 +141,54 @@ def test_the_copy_cell_marks_its_folder_canonical() -> None:
 
 
 def test_the_data_cell_counts_every_extension_and_takes_the_total_from_the_config() -> None:
-    """Two numbers a reader acts on: the frame count and the split size.
-
-    The data cell printed ``len(list(EXDARK.rglob("*.jpg")))``, which is 6,195 of the
-    7,363 frames on the mirror this project downloads, and the baseline cell carried
-    ``EXPECTED_FRAMES = 2563``, a second authority for a number that lives in
-    ``configs/stage1.yaml``.
+    """The data cell printed ``len(list(EXDARK.rglob("*.jpg")))``, which is 6,195 of the
+    7,363 frames on the mirror this project downloads.
     """
-    cells = _cells()
-    data = next(s for s in cells if "data already on disk" in s)
+    data = next(s for s in _cells() if "data already on disk" in s)
     assert "count_images" in data
     assert "rglob('*.jpg')" not in data and 'rglob("*.jpg")' not in data
     assert "glob('*.png')" not in data and 'glob("*.png")' not in data
 
-    baseline = next(s for s in cells if "EXPECTED_FRAMES" in s)
-    assert "EXPECTED_FRAMES = 2563" not in baseline
-    assert "data.exdark.expected.test_images" in baseline
-    config = load_config(ROOT / "configs" / "stage1.yaml", [])
-    assert config.data.exdark.expected.test_images == 2563
+
+def test_the_baseline_check_counts_the_membership_and_not_the_download(config: Config) -> None:
+    """Every baseline row must cover the frames a run measures, and no run measures 2,563.
+
+    The check read ``data.exdark.expected.test_images``: the download's total, ten frames
+    more than the test split holds once the duplicate exclusions are applied. A correct
+    pass over the split therefore failed its own check, after the 21-minute recompute, on
+    the recovery path. The count now comes from the membership the converter, the verifier
+    and the data card read, so a new exclusion moves the check with it.
+    """
+    baseline = next(s for s in _cells() if "EXPECTED_FRAMES" in s)
+    assignment = [line for line in baseline.splitlines() if line.startswith("EXPECTED_FRAMES")]
+    assert len(assignment) == 1, f"the cell has {len(assignment)} expected-frame assignments"
+    assert "expected.test_images" not in assignment[0], "the check still counts the download"
+    assert "configured_split_sizes" in baseline
+
+    # Run the notebook's own two lines against the fixture tree.
+    lines = [
+        line
+        for line in baseline.splitlines()
+        if line.startswith(("SPLIT_SIZES", "EXPECTED_FRAMES"))
+    ]
+    namespace: dict[str, object] = {
+        "configured_split_sizes": configured_split_sizes,
+        "STAGE1": config,
+    }
+    exec("\n".join(lines), namespace)  # noqa: S102 - the notebook's own source
+    counted = namespace["EXPECTED_FRAMES"]
+    assert counted == namespace["SPLIT_SIZES"]["test"]  # type: ignore[index]
+
+    # The same number the converter and the verifier get from the membership on disk.
+    membership, _ = split_membership(
+        config.paths.exdark_raw / config.data.exdark.classlist_filename,
+        config.data.split_map,
+        config.project_root,
+        config.data.exdark.exclusions_file,
+    )
+    assert counted == count_splits(membership)["test"]
+    assert counted == configured_split_sizes(config)["test"]
+    assert counted != config.data.exdark.expected.test_images
 
 
 def test_the_counter_the_data_cell_uses_sees_every_extension(tmp_path) -> None:
