@@ -2162,3 +2162,108 @@ def test_an_unpinned_detector_is_identified_by_its_tensors(tmp_path: Path) -> No
     assert source == "loaded tensors"
     assert digest == stage3.state_dict_sha256(Model().state_dict())
     assert len(digest) == 64
+
+
+# --------------------------------------------------------------------------------------
+# The per-image table: the units behind every paired comparison, written out.
+# --------------------------------------------------------------------------------------
+
+
+def _per_image_script():
+    """The script under test, imported by path so its argparse does not run."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "make_per_image_table.py"
+    spec = importlib.util.spec_from_file_location("make_per_image_table", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_row_scores_the_frame_with_the_functions_the_paired_tests_use() -> None:
+    """The table and the test cannot disagree: same matcher, same AP, same class set.
+
+    ``stats.md``'s intervals are computed from ``per_image_scores``; if the table reimplemented
+    any of it, a reader recomputing an interval from the CSV would get a different answer from
+    the report and have no way to tell which was right.
+    """
+    from src.metrics import COCO_IOU_THRESHOLDS, match_predictions, score_dataset
+    from src.stats import per_image_scores
+
+    module = _per_image_script()
+    record = ImageRecord(
+        image_id="2015_00000",
+        gt_boxes=np.array([[10.0, 10.0, 40.0, 40.0], [50.0, 12.0, 80.0, 44.0]]),
+        gt_classes=np.array([EXDARK_TO_COCO_ID["people"], EXDARK_TO_COCO_ID["car"]]),
+        pred_boxes=np.array([[11.0, 11.0, 39.0, 39.0], [0.0, 0.0, 5.0, 5.0]]),
+        pred_classes=np.array([EXDARK_TO_COCO_ID["people"], EXDARK_TO_COCO_ID["car"]]),
+        pred_scores=np.array([0.9, 0.4]),
+        brightness=0.31,
+        image_area=64.0 * 48.0,
+    )
+    scores = per_image_scores([record], classes=list(module.CLASSES))
+
+    rows = module.rows_for_frame(
+        record, {"detector": "yolo26s", "preprocessing": "ae(seed=0)", "seed": 0},
+        {"map50": scores["map50"][:1], "map50_95": scores["map50_95"][:1]},
+    )
+
+    match = match_predictions([record], list(module.CLASSES), list(COCO_IOU_THRESHOLDS))
+    scored = score_dataset(match)
+    by_class = {row["class"]: row for row in rows}
+    assert set(by_class) == {"people", "car"}, "only the classes this frame holds"
+    for name, row in by_class.items():
+        coco_id = EXDARK_TO_COCO_ID[name]
+        assert row["ap50"] == float(scored[coco_id][0])
+        assert row["ap50_95"] == float(scored[coco_id][1])
+        assert row["ground_truth"] == 1
+        assert row["matched"] + row["missed"] == row["ground_truth"]
+        # The frame number is the report's own per-image number, not a second computation.
+        assert row["frame_map50"] == float(scores["map50"][0])
+        assert row["frame_map50_95"] == float(scores["map50_95"][0])
+    assert by_class["people"]["matched"] == 1 and by_class["people"]["missed"] == 0
+    assert by_class["car"]["matched"] == 0 and by_class["car"]["missed"] == 1
+
+
+def test_the_table_refuses_a_run_whose_cache_is_missing(tmp_path: Path, monkeypatch) -> None:
+    """A shorter table is the failure that matters: a reader would recompute a wrong interval.
+
+    The whole point of the artifact is that someone else can recompute the interval from it.
+    A run whose cache is gone would produce a table over fewer frames with nothing in it
+    saying so, so the script stops instead and names the row.
+    """
+    import json
+
+    module = _per_image_script()
+    run_dir = tmp_path / "20260101-000000_stage3"
+    run_dir.mkdir()
+    (run_dir / "per_image.json").write_text(
+        json.dumps(
+            {
+                "note": "test",
+                "rows": [
+                    {
+                        "detector": "yolo26s",
+                        "preprocessing": "ae(seed=0)",
+                        "seed": 0,
+                        "images": 2,
+                        "cache": "data/smoke/outputs/runs/gone/stage3/yolo26s__last",
+                        "kind": "restoration",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml",
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}", "device=cpu"],
+    )
+    monkeypatch.setattr(module, "read_config", lambda args: config)
+
+    code = module.main(["--stage3-run", str(run_dir)])
+
+    assert code == 2
+    written = list((tmp_path / "outputs").rglob("per_image_scores.csv"))
+    assert written == [], "a table was written for a run whose records are missing"
