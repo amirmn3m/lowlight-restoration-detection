@@ -51,6 +51,7 @@ from src.logging_utils import read_json_or_none, write_json, write_text  # noqa:
 from src.paths import resolve_recorded_path  # noqa: E402
 from src.stage3 import (  # noqa: E402
     read_cached_records,
+    recorded_cache,
     require_same_frames,
     require_same_geometry,
 )
@@ -965,7 +966,15 @@ def main(argv: list[str] | None = None) -> int:
         key = (str(entry["detector"]), str(entry["preprocessing"]))
         if key in row_records:
             continue
-        stored = read_json_or_none(Path(str(entry["cache"])) / "row.json")
+        try:
+            # Resolved against the project root like every other reader of the index, so the
+            # sidecar is found from any directory and not only from the project root.
+            cache = recorded_cache(entry, cfg.project_root)
+        except FileNotFoundError:
+            # A row whose chunks are on another machine has no row.json here either. The
+            # per-image pass below reports the row as a missing cache, with the reason.
+            continue
+        stored = read_json_or_none(cache / "row.json")
         if isinstance(stored, dict) and stored:
             row_records[key] = stored
 

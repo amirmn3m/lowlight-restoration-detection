@@ -65,7 +65,7 @@ if str(ROOT) not in sys.path:
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
 from src.logging_utils import write_json, write_text  # noqa: E402
-from src.stage3 import read_cached_records, require_same_frames  # noqa: E402
+from src.stage3 import read_cached_records, recorded_cache, require_same_frames  # noqa: E402
 from src.stats import per_image_scores, wilcoxon_signed_rank  # noqa: E402
 
 #: The two per-image metrics the report carries, and the name each is printed under.
@@ -291,6 +291,7 @@ def arm_differences(
     detector: str,
     baseline: str,
     metrics: Sequence[str],
+    root: Path,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Per-image differences between each restoration row and the baseline, one detector.
 
@@ -299,6 +300,10 @@ def arm_differences(
         detector: Which detector's rows to pair.
         baseline: The baseline arm to difference against, usually ``none``.
         metrics: The per-image metrics to compute, in one pass over the same records.
+        root: Project root the index's recorded cache paths are relative to. Read from the
+            configuration, not from the working directory: this script is run from wherever
+            the person happens to be, and a cache opened as a plain path is found only from
+            the project root.
 
     Returns:
         ``(arms, notes)``. Each arm holds its label, its differences per metric and its
@@ -330,11 +335,11 @@ def arm_differences(
     classes = list(EXDARK_TO_COCO_ID.values())
     baseline_label = str(reference[0]["preprocessing"])
     try:
-        baseline_records = read_cached_records(Path(str(reference[0]["cache"])))
-    except FileNotFoundError:
+        baseline_records = read_cached_records(recorded_cache(reference[0], root))
+    except FileNotFoundError as exc:
         notes.append(
-            f"{detector}/{baseline_label}: no cached chunks in {reference[0]['cache']}, so the "
-            "baseline has no per-image data and nothing can be differenced against it"
+            f"{detector}/{baseline_label}: {exc}, so the baseline has no per-image data and "
+            "nothing can be differenced against it"
         )
         return [], notes
     baseline_scores = per_image_scores(baseline_records, classes=classes)
@@ -342,13 +347,12 @@ def arm_differences(
     arms: list[dict[str, Any]] = []
     for entry in treatments:
         label = str(entry["preprocessing"])
-        cache = Path(str(entry.get("cache")))
         try:
-            records = read_cached_records(cache)
-        except FileNotFoundError:
+            records = read_cached_records(recorded_cache(entry, root))
+        except FileNotFoundError as exc:
             notes.append(
-                f"{detector}/{label}: no cached chunks in {cache}, so this row has no "
-                "per-image data to size the design on"
+                f"{detector}/{label}: {exc}, so this row has no per-image data to size the "
+                "design on"
             )
             continue
         try:
@@ -689,7 +693,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         for detector in detectors:
             arms, arm_notes = arm_differences(
-                run_dir, detector=detector, baseline=args.baseline, metrics=metrics
+                run_dir,
+                detector=detector,
+                baseline=args.baseline,
+                metrics=metrics,
+                root=cfg.project_root,
             )
             notes.extend(arm_notes)
             for arm in arms:
