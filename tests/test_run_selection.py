@@ -164,6 +164,25 @@ def test_the_table_never_lists_a_partial_run(tree: Path, capsys) -> None:
     assert [path.name for path in kept] == ["20261213-090000_stage2-ae"]
 
 
+def test_the_example_in_the_test_step_docstring_is_the_primary_checkpoint() -> None:
+    """The default and the config make the last epoch the reported result.
+
+    The example in the docstring passed ``--checkpoint best``, so the first thing a reader
+    copied scored the alternative, and the tables it wrote would not have been the thesis's
+    primary numbers. Any example showing the alternative has to say what it is.
+    """
+    evaluate = _load_script("evaluate_stage2")
+    lines = (evaluate.__doc__ or "").splitlines()
+    assert evaluate.parse_args([]).checkpoint == "last"
+    primary = [line for line in lines if "evaluate_stage2.py --family ae" in line]
+    assert primary, "the docstring has to show the primary path"
+
+    for index, line in enumerate(lines):
+        if "--checkpoint best" not in line:
+            continue
+        assert "not the primary" in lines[index - 1], line
+
+
 def _load_notebook_helper(name: str):
     if str(NOTEBOOKS) not in sys.path:
         sys.path.insert(0, str(NOTEBOOKS))

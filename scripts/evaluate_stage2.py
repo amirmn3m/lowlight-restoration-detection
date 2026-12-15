@@ -20,7 +20,12 @@ Examples
     # score every completed Stage 2 run under outputs/runs
     python scripts/evaluate_stage2.py
 
-    # score one family's runs, from the best-by-validation checkpoints
+    # score one family's runs, from the primary checkpoint (the last epoch of the
+    # fixed budget, which is the number the tables report)
+    python scripts/evaluate_stage2.py --family ae
+
+    # the same, from the best-by-validation checkpoint instead, and only for a
+    # question about what validation selection would have picked: not the primary result
     python scripts/evaluate_stage2.py --family ae --checkpoint best
 
     # a specific run
