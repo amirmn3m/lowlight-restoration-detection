@@ -1001,6 +1001,26 @@ def load_config(
             "stage4.transfer_min_points must be at least 2, got "
             f"{config.stage4.transfer_min_points}"
         )
+    # The restoration trainer builds one optimiser and one schedule whatever the config says
+    # (src/train.py builds torch.optim.AdamW, and its rate function is linear warmup into
+    # cosine decay), while the config's names are what every run summary records as the
+    # recipe. A name the trainer does not build would be written into that record while a
+    # different optimiser ran, so it is refused here instead.
+    restoration_optimiser = config.stage2.restoration.optimizer
+    if restoration_optimiser.name != "AdamW":
+        raise ConfigError(
+            "stage2.restoration.optimizer.name must be 'AdamW', got "
+            f"{restoration_optimiser.name!r}. src/train.py builds torch.optim.AdamW for the "
+            "generator and the discriminator and has no other optimiser to build, so any "
+            "other name would be recorded as the recipe while AdamW ran."
+        )
+    if restoration_optimiser.schedule != "cosine":
+        raise ConfigError(
+            "stage2.restoration.optimizer.schedule must be 'cosine', got "
+            f"{restoration_optimiser.schedule!r}. src/train.py's learning-rate function is "
+            "linear warmup into cosine decay, so any other name would be recorded as the "
+            "recipe while cosine ran."
+        )
     if config.data.classes != tuple(config.data.coco_class_map):
         raise ConfigError(
             "data.classes and data.coco_class_map must list the same classes in the same order"
