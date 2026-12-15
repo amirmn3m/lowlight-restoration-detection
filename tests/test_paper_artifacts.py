@@ -519,3 +519,13 @@ def test_the_mde_table_has_one_cell_per_column() -> None:
 
     assert cells(header) == cells(separator), header
     assert r"\|observed\| / MDE" in header
+
+
+def test_the_mde_report_states_the_frame_count_it_measured() -> None:
+    """The sentence used to say 2,563 whatever the rows held, which is not this table's number."""
+    module = load("make_mde")
+    text = module.mde_markdown(
+        mde_rows(32), alpha=0.05, power=0.8, run_dir=None, basis="measured", notes=[]
+    )
+    assert "2,563" not in text
+    assert "about these 32 frames" in text
