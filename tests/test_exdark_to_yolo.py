@@ -148,3 +148,46 @@ def test_visual_samples_are_written(config: Config, tmp_path: Path) -> None:
         assert path.is_file()
         assert path.suffix == ".png"
         assert path.stat().st_size > 0
+
+
+def test_an_exclusion_added_without_reconverting_fails_loudly(
+    config: Config, tmp_path: Path
+) -> None:
+    """Evaluation re-derives the membership instead of trusting the converted tree.
+
+    The tree under ``paths.exdark_coco`` is derived: the converter applies the committed
+    exclusions once, and nothing downstream re-reads the official list. An exclusion added
+    after that conversion leaves the dropped frame in the tree, and evaluation used to score
+    it - which is the duplicate the exclusion exists to keep out of the results.
+    """
+    from src.evaluate import build_ground_truth
+
+    convert_exdark_to_yolo(config, LOGGER)
+    build_coco_space_dataset(config, LOGGER)
+    test_images = sorted((config.paths.exdark_coco / "images" / "test").iterdir())
+    assert test_images, "the fixture converted no test frames"
+    dropped = test_images[0].name
+    kept = sorted((config.paths.exdark_coco / "images" / "train").iterdir())[0].name
+    exclusions = tmp_path / "exclusions.json"
+    exclusions.write_text(
+        json.dumps(
+            {
+                "excluded": [
+                    {
+                        "image": dropped,
+                        "split": "test",
+                        "duplicate_of": kept,
+                        "duplicate_split": "train",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    import dataclasses
+
+    exdark = dataclasses.replace(config.data.exdark, exclusions_file=str(exclusions))
+    config = dataclasses.replace(config, data=dataclasses.replace(config.data, exdark=exdark))
+
+    with pytest.raises(RuntimeError, match="not the split's membership"):
+        build_ground_truth(config, LOGGER)
