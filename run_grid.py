@@ -78,6 +78,12 @@ BASELINE_VARIANTS: tuple[str, ...] = ("none", "gamma", "clahe")
 #: run time; this is only what the report expects to see.
 RUNS = ROOT / "outputs" / "runs"
 
+#: The share of the card's total memory above which the probe warns. A step that fits is not a
+#: run that fits: the validation pass, allocator fragmentation over a hundred epochs and
+#: whatever else the desktop holds all come on top of the one step the probe measures. On a
+#: 6 GB laptop card with a browser open, 0.3-1 GB is already gone before torch starts.
+HEADROOM_WARNING_SHARE = 0.85
+
 
 # ---------------------------------------------------------------------------------------------
 # console
@@ -513,6 +519,36 @@ def data_step(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------------------------
 # step 2: the VRAM probe
 # ---------------------------------------------------------------------------------------------
+def headroom_warning(family: str, peak: float, total: float) -> str | None:
+    """What to say when a probe that fits is nonetheless close to the card's total.
+
+    The probe's refusal is an out-of-memory error, which is the only honest hard gate: a step
+    that fits is a fact. A step that fits at 90 percent of a 6 GB card is not the same as a run
+    that fits, because the validation pass at native resolution, the allocator's fragmentation
+    over a hundred epochs and the Windows desktop's own use of the card all come after it. This
+    is a warning and not a refusal, so a machine that will simply be slow is not stopped.
+
+    Args:
+        family: Which arm the probe measured.
+        peak: The peak the one-step probe measured, in bytes.
+        total: The card's total memory, in bytes.
+
+    Returns:
+        The sentence to print, or ``None`` when there is comfortable room.
+    """
+    if not total or not peak:
+        return None
+    share = float(peak) / float(total)
+    if share < HEADROOM_WARNING_SHARE:
+        return None
+    return (
+        f"  {family:<4} this is {share * 100:.0f} % of the card, which is tight: the validation "
+        "pass, fragmentation over a hundred epochs and anything else using the GPU all come on "
+        "top of it. Close other GPU users (a browser with hardware acceleration counts) before "
+        "training. The batch size is part of the approved recipe and is not changed here."
+    )
+
+
 def probe_step(args: argparse.Namespace) -> None:
     """One real training step per family, reporting the peak VRAM it needed.
 
@@ -596,6 +632,9 @@ def probe_step(args: argparse.Namespace) -> None:
                     f"  {family:<4} {parameters / 1e6:.2f} M parameters   peak {peak / 1024 ** 3:.2f} GB "
                     f"of {total_vram / 1024 ** 3:.1f} GB ({share * 100:.0f} %)"
                 )
+                warning = headroom_warning(family, peak, total_vram)
+                if warning:
+                    say(warning)
             else:
                 say(f"  {family:<4} {parameters / 1e6:.2f} M parameters   peak VRAM not measurable on the CPU")
             del model, objective, optimiser, discriminator, disc_optimiser

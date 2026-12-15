@@ -40,3 +40,29 @@ def test_the_stage1_config_otherwise_names_the_committed_list() -> None:
     cfg = load_config(ROOT / "configs" / "stage1.yaml", [])
     assert cfg.data.exdark.exclusions_file == "configs/exdark_excluded_images.json"
     assert (ROOT / cfg.data.exdark.exclusions_file).is_file()
+
+
+def test_a_probe_that_fits_but_is_tight_says_so() -> None:
+    """6 GB is the card this project is run on, and a step that fits is not a run that fits.
+
+    The probe refuses only on an out-of-memory error, which is right: a step that fits is a
+    fact. But a peak at 90 percent leaves nothing for the validation pass, for the allocator's
+    fragmentation over a hundred epochs, or for the desktop's own use of the card, and the run
+    then dies hours in. The warning is a sentence, not a refusal.
+    """
+    from run_grid import HEADROOM_WARNING_SHARE, headroom_warning
+
+    gb = 1024 ** 3
+    total = 6 * gb
+
+    assert headroom_warning("gan", 0.5 * total, total) is None
+    assert headroom_warning("gan", HEADROOM_WARNING_SHARE * total * 0.99, total) is None
+
+    tight = headroom_warning("gan", HEADROOM_WARNING_SHARE * total, total)
+    assert tight is not None
+    assert "85 % of the card" in tight or "86 % of the card" in tight, tight
+    assert "Close other GPU users" in tight
+
+    # Nothing to compare against on the CPU, and nothing measured: no warning either way.
+    assert headroom_warning("gan", 5.4 * gb, 0) is None
+    assert headroom_warning("gan", 0.0, total) is None
