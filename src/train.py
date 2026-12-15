@@ -67,7 +67,7 @@ from src.checkpoint import (
     record_digest,
 )
 from src.config import config_fingerprint, recipe_fingerprint, Config, RestorationConfig
-from src.data.datamodule import PairedAugment, _list_images, build_lol_loader
+from src.data.datamodule import PairedAugment, _list_images, build_lol_loader, set_loader_epoch
 from src.data.lol_split import LolSplit, describe_split, resolve_split
 from src.diagnostics import diagnose_training
 from src.ema import ModelEMA
@@ -617,13 +617,13 @@ class _Trainer:
         self.model.train()
         if self.discriminator is not None:
             self.discriminator.train()
-        # The augmentation is keyed on the seed, the sample and the epoch, so the
-        # epoch has to reach the dataset before the loader is iterated. Every family
-        # and seed is handed the same value at the same epoch, which is what keeps
-        # the three runs seeing the same crops of the same frames.
-        dataset = getattr(self.train_loader, "dataset", None)
-        if hasattr(dataset, "set_epoch"):
-            dataset.set_epoch(self.state.epoch)
+        # The augmentation and the shuffle order are both keyed on the seed and the
+        # epoch, so the epoch has to reach the loader before it is iterated. Every
+        # family and seed is handed the same value at the same epoch, which is what
+        # keeps the three runs seeing the same crops of the same frames in the same
+        # order - and a run resumed at epoch 60 seeing the order the uninterrupted
+        # run saw at epoch 60 rather than the one epoch 1 saw.
+        set_loader_epoch(self.train_loader, self.state.epoch)
         totals: dict[str, float] = {}
         batches = 0
         limit = self.limit_batches if self.limit_batches is not None else len(self.train_loader)

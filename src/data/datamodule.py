@@ -23,23 +23,84 @@ import logging
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 import numpy as np
 import torch
 from PIL import Image
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, Sampler
 
 from src.config import Config
 from src.constants import IMAGE_EXTENSIONS, IGNORED_FILENAMES
 
 __all__ = [
+    "EpochRandomSampler",
     "ExDarkImageDataset",
     "LOLPairDataset",
     "PairedAugment",
     "build_exdark_loader",
     "build_lol_loader",
+    "epoch_seed",
+    "set_loader_epoch",
 ]
+
+
+def epoch_seed(base_seed: int, epoch: int) -> int:
+    """The seed everything an epoch draws is keyed on: ``(run seed, epoch)``.
+
+    Two strides, both prime and far apart, so no ``(seed, epoch)`` pair can collide with
+    another one. The per-sample augmentation and the shuffle order are mixed from this
+    one number, which is what makes an epoch reproducible from the two values a
+    checkpoint stores rather than from how many draws happened to come before it.
+    """
+    return int(base_seed) * 1_000_003 + int(epoch) * 104_729
+
+
+class EpochRandomSampler(Sampler[int]):
+    """A shuffle order that is a function of ``(run seed, epoch)``, not of history.
+
+    ``torch.utils.data.RandomSampler`` draws the next permutation from a generator that
+    advances once per epoch, so it hands the first permutation to whichever epoch asks
+    first. A run resumed at epoch 60 therefore drew the order epoch 1 would have drawn:
+    same seed, same crops, different order of batches, and so a different run from the
+    one an uninterrupted session produced. Seeding a fresh generator from
+    :func:`epoch_seed` makes the order reproducible from the epoch number alone, which
+    is the one thing the checkpoint stores.
+
+    Args:
+        data_source: The dataset, read for its length.
+        base_seed: The run's seed.
+    """
+
+    def __init__(self, data_source: Sequence[Any], base_seed: int) -> None:
+        self.num_samples = len(data_source)
+        self.base_seed = int(base_seed)
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int) -> None:
+        """Choose which epoch's order :meth:`__iter__` hands out."""
+        self.epoch = int(epoch)
+
+    def __iter__(self) -> Iterator[int]:
+        generator = torch.Generator()
+        generator.manual_seed(epoch_seed(self.base_seed, self.epoch))
+        yield from torch.randperm(self.num_samples, generator=generator).tolist()
+
+    def __len__(self) -> int:
+        return self.num_samples
+
+
+def set_loader_epoch(loader: DataLoader, epoch: int) -> None:
+    """Point a loader at one epoch: its augmentation and its shuffle order together.
+
+    Both are keyed on the epoch, so a caller that sets one and not the other trains
+    epoch N's crops in epoch M's order. The trainer and the tests both come through
+    here so the two can never be set apart.
+    """
+    for holder in (getattr(loader, "dataset", None), getattr(loader, "sampler", None)):
+        set_epoch = getattr(holder, "set_epoch", None)
+        if callable(set_epoch):
+            set_epoch(epoch)
 
 
 def _list_images(directory: Path) -> list[Path]:
@@ -399,9 +460,7 @@ class LOLPairDataset(Dataset):
         The three strides are distinct primes so that no (index, epoch) pair can
         collide with another one, which an additive mix without them can do.
         """
-        return np.random.default_rng(
-            self.seed * 1_000_003 + index * 7_919 + self.epoch * 104_729
-        )
+        return np.random.default_rng(epoch_seed(self.seed, self.epoch) + index * 7_919)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         stem = self.stems[index]
@@ -465,9 +524,7 @@ class ExDarkImageDataset(Dataset):
         with Image.open(path) as image:
             picture = image.convert("RGB")
             if self.augment:
-                rng = np.random.default_rng(
-                    self.seed * 1_000_003 + index * 7_919 + self.epoch * 104_729
-                )
+                rng = np.random.default_rng(epoch_seed(self.seed, self.epoch) + index * 7_919)
                 picture, _ = _augment(
                     picture, None, rng, self.flip_probability, self.brightness_range
                 )
@@ -522,20 +579,18 @@ def build_lol_loader(
     if logger is not None:
         logger.info("LOL %s: %d pairs", split, len(dataset))
     base_seed = cfg.seed if seed is None else seed
-    # The shuffle order comes from its own generator, seeded from the run seed, so it
-    # does not depend on how many draws the augmentation happened to make first. With
-    # the per-worker seeding below, worker count and worker ordering cannot change
-    # which batches a run sees.
-    generator = torch.Generator()
-    generator.manual_seed(base_seed)
+    # The shuffle order is a function of (seed, epoch) and of nothing else, so it does not
+    # depend on how many draws the augmentation happened to make first, on how many
+    # workers there are, or on how many epochs an earlier session already ran. That last
+    # one is what makes a resumed run the same run: see EpochRandomSampler.
+    sampler = EpochRandomSampler(dataset, base_seed) if shuffle else None
     return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=shuffle,
+        sampler=sampler,
         num_workers=cfg.num_workers,
         pin_memory=torch.cuda.is_available(),
         worker_init_fn=_worker_init(base_seed),
-        generator=generator,
         drop_last=False,
     )
 
@@ -563,7 +618,7 @@ def build_exdark_loader(
     return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=shuffle,
+        sampler=EpochRandomSampler(dataset, cfg.seed) if shuffle else None,
         num_workers=cfg.num_workers,
         pin_memory=torch.cuda.is_available(),
         worker_init_fn=_worker_init(cfg.seed),
