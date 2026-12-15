@@ -202,8 +202,13 @@ does not hold, so the table cannot imply a claim it did not check.
 
 ## Part 2 - Running the four new scripts after the grid
 
-They are not steps in `run_grid.py`: the grid is the measurement, and these read what it
-wrote. Run them in this order once the grid has finished, from the project root.
+They are not steps in `run_grid.py`'s `main`: the grid is the measurement, and these read what it
+wrote. `notebooks/colab_full_grid.ipynb` runs all four of them, in this order, in its section 13
+(through `run_grid.artifact_step`, which is the one place their command lines are written) and
+packs what they produce into the zip's `numbers/` as `capacity_table.md`, `mde_table.md`,
+`failure_cases.md` and `runtime_table.md`. The commands below are the same ones, for a machine
+where the grid was run by hand; run them in this order once the grid has finished, from the
+project root.
 
 ```bash
 # 1. capacity - no data, no GPU, and it can be run before the grid

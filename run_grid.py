@@ -19,6 +19,12 @@ the steps that cannot are cheap enough to repeat.
                       each drawn into a run directory of its own under outputs/runs, beside the
                       numbers it describes
 
+The four scripts that read what the grid measured - the capacity table, the minimum detectable
+effect, the failure cases and the compute table - are not steps of ``main``: they read a finished
+run instead of measuring, and two of them cannot be produced once the per-image chunks are gone.
+``artifact_step`` is the one place their command line is written, so the notebook that runs them
+and the README that documents them cannot drift from the code.
+
 What it does not do, on purpose:
 
 * It never measures the reference detector (yolo11s). The grid that was agreed is the primary
@@ -51,6 +57,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Sequence
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -1022,6 +1029,51 @@ def figures_step(args: argparse.Namespace, stage3_run: Path) -> list[Path]:
         ),
     )
     return written
+
+
+# ---------------------------------------------------------------------------------------------
+# step 8: the four artifacts that read what the grid measured
+# ---------------------------------------------------------------------------------------------
+def artifact_step(
+    args: argparse.Namespace,
+    *,
+    script: str,
+    suffix: str,
+    name: str,
+    marker: str,
+    advice: str,
+    argv: Sequence[str] = (),
+) -> tuple[Path, int]:
+    """Run one paper-artifact script and return its run directory and its exit code.
+
+    Same shape as every other step - a subprocess of the project's own script, its output in our
+    log, the run directory found by diffing the runs tree around the call - with one difference:
+    the exit code of these four is not only a pass or a fail. ``make_capacity_table.py`` writes its
+    table and exits 1 when the 5 percent capacity claim does not hold, and the MDE and the failure
+    cases write their report and exit 1 when no row could be computed. Those are findings about
+    the numbers, and the table that carries them is the artifact.
+
+    So 0 and 1 both mean "the table is there", and the code is returned so the caller can say what
+    the script concluded. 2 and above is a refusal - a missing Stage 3 run, an unusable run root -
+    and that is the case that leaves no table, so it is the case that raises.
+
+    Returns:
+        The run directory the script created, and the exit code it returned.
+
+    Raises:
+        StepFailed: when the script refused to start, or wrote no ``marker`` at all.
+    """
+    runs = runs_root(args)
+    before = _run_names(runs)
+    code = child(script, [*argv, *override_flags(args)], args=args, step=name)
+    run_dir = _newest_run(runs, before, suffix)
+    table = None if run_dir is None else Path(run_dir) / marker
+    if code >= 2 or table is None or not table.is_file():
+        raise StepFailed(name, code, advice)
+    if code != 0:
+        say(f"-> {name} exited {code} and wrote {table.name} anyway: that code is the script's "
+            "verdict on the table, not a missing artifact")
+    return Path(run_dir), code
 
 
 # ---------------------------------------------------------------------------------------------
