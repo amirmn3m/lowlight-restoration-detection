@@ -330,3 +330,16 @@ def test_the_membership_is_byte_identical_in_two_fresh_processes(tmp_path: Path)
     assert produced["members"] == [f"{name}\t{kept[name]}" for name in sorted(kept)]
     assert produced["sizes"] == count_splits(kept)
     assert produced["dropped"] == sorted(exclusion.image for exclusion in dropped)
+
+
+def test_an_exclusion_list_that_is_not_a_list_is_refused(tmp_path: Path) -> None:
+    """A wrong type is not an empty list.
+
+    The guard reads ``not isinstance(entries, list) or not entries``, and no test passed it
+    anything but a list, so mutation showed the type half of that check was never exercised:
+    ``{"excluded": "2015_00001.jpg"}`` would have been iterated as characters.
+    """
+    path = tmp_path / "excluded.json"
+    path.write_text(json.dumps({"excluded": "2015_00001.jpg"}), encoding="utf-8")
+    with pytest.raises(ExclusionError, match="non-empty list"):
+        load_exclusions(path)

@@ -347,17 +347,6 @@ def report_partials(
     return lines
 
 
-def matches(run_dir: Path, family: str | None, seed: int | None) -> bool:
-    """Whether a run directory is a run of this family and seed."""
-    summary = _summary(run_dir)
-    if summary is None:
-        return False
-    if family is not None and summary.get("family") != family:
-        return False
-    recorded = summary.get("seed")
-    return seed is None or recorded is None or int(recorded) == int(seed)
-
-
 def names(paths: Iterable[Path]) -> Sequence[str]:
     """Directory names only, for a log line."""
     return [Path(path).name for path in paths]

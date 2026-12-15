@@ -144,9 +144,10 @@ Items 1, 2 and 3 of section 6's order are done. Read this before touching the ad
   every row, and amp forced off. The 640 working size is also what removes the above-budget
   problem for Retinexformer, which refuses tiling: no frame is large any more.
 
-**Not started, in this order:** the amp-off grid that produces the rows (needs Amir at the
-machine), the baseline re-measurement at 640, and the docs reconciliation. Section 6 still
-holds the detail.
+**Not started:** the amp-off grid that produces the rows, which needs Amir at the machine. The
+baseline re-measurement at 640 is what Stage 3 does on every run now (`--baseline-only` measures
+it without the restoration rows), and the docs reconciliation is item 7 of section 6, done
+2026-12-14. Section 6 still holds the detail.
 Main has also asked for amp off for the external arms in that wiring, and for the
 above-budget frame path to be recorded in the row and printed by the report generator.
 
@@ -288,7 +289,9 @@ variance - item 6 above only made it honest about being unevaluable, it did not 
 statistic); and the paired interval is an interval for a different estimand than the headline
 number.
 
-Order of work (items 1-3 are done; section 1b says what they produced):
+Order of work. Items 1-3 and 7 are done, and items 4-6 are built and tested but have produced no
+row yet. Section 1b carries the evidence for each, by D-number; what is left of this list is not
+code, it is the grid run that needs a checkpoint and the detector at the machine.
 
 1. ~~**Zero-DCE adapter**~~ **DONE.** Weights: `Epoch99.pth`, 320,017 B, committed in the
    official repo `Li-Chongyi/Zero-DCE` at `Zero-DCE_code/snapshots/Epoch99.pth`, downloaded at
@@ -318,10 +321,13 @@ Order of work (items 1-3 are done; section 1b says what they produced):
    takes `[B, 3, H, W]` and returns an object with `.restored`, so `RestorerTransform`,
    the cache, the tiling and the scoring all work unchanged. `RestorationCheckpoint` takes
    `family`, `seed`, `run_dir`, `which`, `epoch`, `weights`, `parameters`, `weights_sha256`.
-4. **Alpha-blend dose response.** In the restore path: detector on `alpha * restored +
-   (1 - alpha) * raw` for alpha in 0.25, 0.5, 0.75, 1.0. Turns a binary collapse into a curve
-   and separates "this restorer's output is wrong" from "any change to the frame hurts".
-5. **Statistics rebuild**, all of it:
+4. ~~**Alpha-blend dose response.**~~ **BUILT (D21).** `--blend` on `scripts/run_stage3.py`
+   measures one row per value of `stage3.blend_alphas` (0.25/0.5/0.75/1.0), with the alpha in
+   the cache fingerprint, the row directory and the row name. In the restore path: detector on
+   `alpha * restored + (1 - alpha) * raw`. Turns a binary collapse into a curve and separates
+   "this restorer's output is wrong" from "any change to the frame hurts". No row produced yet.
+5. ~~**Statistics rebuild**, all of it:~~ **BUILT (D22-D26).** The bullets below are the spec
+   that was implemented; section 1b says which D-number carries which part.
    - Transfer coefficient and Spearman at the **image** level, not family-by-seed. n = 2,557,
      not 3. x primary is **BRISQUE on the restored frame minus BRISQUE on the raw frame**
      (settled by the user): a no-reference score is the only honest quality measure for a frame
@@ -340,7 +346,10 @@ Order of work (items 1-3 are done; section 1b says what they produced):
    - The between-seed condition compared against the between-seed **standard deviation**.
    - Refuse a row where a per-image value is NaN instead of producing a finite interval around a
      NaN mean.
-6. **Stage 3 wiring** so an external arm is a row like any other, and the alpha arms likewise.
+6. ~~**Stage 3 wiring**~~ **BUILT (D28 and D21).** `--external zero_dce retinexformer` measures
+the published checkpoints through the same loop, with `published: true`, the licence verbatim on
+every row and amp forced off, so an external arm is a row like any other; the alpha arms are rows
+for the same reason. No row from an external adapter has been produced yet.
 7. **Docs reconciliation.** **DONE 2026-12-14.** `TRUSTED.md` withdraws every restoration number,
    and `DEFECTS.md` Part 2C marks each figure it quotes as withdrawn while keeping the qualitative
    reading (the collapse is a property of the checkpoint that was measured) as provisional until
@@ -351,9 +360,12 @@ Order of work (items 1-3 are done; section 1b says what they produced):
    classical baselines are two operators at one setting each, so "classical enhancement does not
    help" is the weakest available sentence until they are swept.
 
-**Not started, and worth knowing:** the adapter and alpha-blend code is written and tested, but no
-run has produced a row from either - they need a checkpoint and the detector. The tree is clean on
-purpose so a successor starts green.
+**What is actually not started:** the amp-off grid that produces the rows, which needs Amir at the
+machine. The adapter and alpha-blend code is written and tested, but no run has produced a row
+from either - they need a checkpoint and the detector. The baseline re-measurement at 640 is not
+outstanding either: Stage 3 re-measures its own `none` / `gamma` / `clahe` rows at `stage3.
+working_size` on every run and writes them to `baseline_reproduction.csv`, comparing them with a
+Stage 1 run only when one exists. The tree is clean on purpose so a successor starts green.
 
 ## 7. Colab facts a successor needs
 

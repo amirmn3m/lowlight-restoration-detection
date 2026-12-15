@@ -681,7 +681,7 @@ python scripts/run_stage3.py --checkpoints outputs/runs/<stamp>_stage2-ae `
 
 A free Colab session holds that comfortably, and nothing about it has to fit in one session: the run is chunked and resumable.
 
-**Resumable, by chunk.** The split is processed `stage3.chunk_images` images at a time (512 by default, so five chunks over the 2,557 test images). Each chunk's per-image detections are cached beside the checkpoint that produced them, in `outputs/runs/<stage2-run>/stage3/<detector>__<checkpoint>/chunks/`, together with a fingerprint of the settings that produced them. Re-running the same command skips every finished chunk and finishes a row in seconds; a chunk from another detector, another checkpoint or another image size is discarded rather than mixed in. `--no-cache` keeps nothing on disk, `--no-resume` recomputes, `--force` re-measures a row that already exists, and `--cache-dir` puts the cache somewhere else. Nothing else is cached: re-scoring a fully cached row is what a table rebuild costs.
+**Resumable, by chunk.** The split is processed `stage3.chunk_images` images at a time (512 by default, so five chunks over the 2,557 test images). Each chunk's per-image detections are cached beside the checkpoint that produced them, in `outputs/runs/<stage2-run>/stage3/<detector>__<checkpoint>/`, one `chunk_*.npz` per range of images, together with a fingerprint of the settings that produced them. Re-running the same command skips every finished chunk and finishes a row in seconds; a chunk from another detector, another checkpoint or another image size is discarded rather than mixed in. `--no-cache` keeps nothing on disk, `--no-resume` recomputes, `--force` re-measures a row that already exists, and `--cache-dir` puts the cache somewhere else. Nothing else is cached: re-scoring a fully cached row is what a table rebuild costs.
 
 **Frames larger than one forward pass.** At the default working size this cannot happen: a frame whose long side is at most 2048 has an area of at most 2048^2 = 4,194,304 px, which is exactly `stage3.max_restore_pixels`, so no frame reaches the tiling path. The path is still there for a run that raises the working size: a frame above `max_restore_pixels` is restored **at its own resolution in overlapping 1024 px tiles with 128 px of context**, never downscaled. Tiling is exact except within the network's receptive field of a tile seam, which the margin covers, and `tests/test_stage3.py` pins bit-equality with a single pass for the shared backbone; a restorer that declares global context is refused rather than tiled. Before the working-size rule existed, 69 of the 2,563 test frames of the pre-exclusion split took that path, the largest being 4320x3240. Stage 4 refuses to run unless every row, restored and baseline, was scored on exactly the same frames in the same order and at the same working size.
 
@@ -701,7 +701,7 @@ outputs/runs/<stage2-run>/stage3/<detector>__<checkpoint>/
   results.csv          this row, in the baseline table's columns
   results_strata.csv   this row's strata
   figures/             confidence curves and confusion matrices, as in Stage 1
-  chunks/              the resumable per-image detections
+  chunk_*.npz          the resumable per-image detections, one file per image range
 ```
 
 The table reports one line per family as the mean and the sample standard deviation over seeds, because a single run says nothing about how much the number moves between runs. Two checkpoints of the same seed (a run and its resumed continuation, or `last` next to `best`) count once, and the extra rows are named in the notes instead of being averaged in as if they were another seed. A row measured on part of the split (`--limit`) is marked as a subset everywhere it appears.
@@ -1173,7 +1173,7 @@ honest one - what exists today, what is withdrawn, and what the grid has not pro
 | The primary restoration number: the last epoch of the fixed budget, PSNR / SSIM / LPIPS with the EMA weights, beside best-by-validation, the guard verdict, the parameter budget and the KL series | `scripts/train_restoration.py` | `<stamp>_stage2-<family>/results.json` and `summary.md` | withdrawn (amp-on); the amp-off grid has not run |
 | eval15 test numbers per family and seed, with the mean and spread across seeds | `scripts/evaluate_stage2.py` | `<stamp>_stage2-test/test_table.csv`, `test_table.md`, `test_results.json` | withdrawn (amp-on) |
 | Detection on restored frames: mAP@0.5 and mAP@0.5:0.95 with intervals, per-class AP, per-image timings, the metric cross-check, the working size and the count of tiled or downscaled frames | `scripts/run_stage3.py` | `<stamp>_stage3/results.csv` and `stage3.json`; per row `<stage2-run>/stage3/<detector>__<checkpoint>/row.json` | the one measured row (0.6509 to 0.2586 mAP@0.5) is **withdrawn**: its checkpoint was amp-on |
-| The per-image detections every paired test reads | `scripts/run_stage3.py` | `<stamp>_stage3/per_image.json` and each row's `chunks/*.npz` | same status as the row above |
+| The per-image detections every paired test reads | `scripts/run_stage3.py` | `<stamp>_stage3/per_image.json` and each row's `chunk_*.npz` | same status as the row above |
 | Per-image BRISQUE on the raw and the restored frame, and LPIPS between them | `scripts/run_stage3.py` (quality observer) | `<row dir>/quality.json` | **does not exist yet** |
 | The detection table the paper prints: baseline rows, then one line per family with the spread over seeds | `scripts/run_stage3.py` | `<stamp>_stage3/stage3_table.md` and `stage3_table.csv` | does not exist yet |
 | Two levels per comparison: the headline at one point per training run (mean per-seed difference, bootstrap interval, no significance test claimed at three runs) and the descriptive image-level row (Wilcoxon signed-rank p, uncorrected, labelled as not independent replicates), each with rank-biserial, Cohen's dz and a verdict | `scripts/run_stats.py` | `<stamp>_stage4/stats.csv`, `stats.json` and `stats.md` | does not exist yet |
@@ -1195,21 +1195,26 @@ their own: the baseline rows they describe are the native-size ones the paper do
 against, and the latency table is machine specific. Training curves and per-row detection figures
 are not missing either - the training and Stage 3 steps write them into their own run directories.
 
-**Four artifacts this table does not list, because the run does not produce them:** the
-capacity table (parameters and MACs), the minimum detectable effect, the failure-case table and
-the compute table. They are built as `scripts/make_capacity_table.py`, `scripts/make_mde.py`,
-`scripts/find_failure_cases.py` and `scripts/make_runtime_table.py`, each writing a run directory
-of its own, and `docs/PAPER_ARTIFACTS.md` lists every table and figure the paper needs in the
-order it appears, with what produces each one, the filename it lands as, and its status today -
-including the questions that are not artifacts at all.
+**Eight artifacts this table does not list, because the run does not produce them.** Four are
+paper tables: the capacity table (parameters and MACs), the minimum detectable effect, the
+failure-case table and the compute table, built as `scripts/make_capacity_table.py`,
+`scripts/make_mde.py`, `scripts/find_failure_cases.py` and `scripts/make_runtime_table.py`. Four
+are the tables a reader rebuilds to check a number rather than to print it:
+`scripts/make_per_image_table.py` (one row per frame, arm and class), `scripts/make_frame_list.py`
+(each row's frames with their sha256), `scripts/make_claim_index.py` (every printed number and the
+field it came from) and `scripts/make_restoration_pixel_summary.py` (what each arm did to the
+pixels). Each writes a run directory of its own; none is a step in `run_grid.py`, and
+`RUN_STAGE3.md` section 4 carries the four reader tables' commands. `docs/PAPER_ARTIFACTS.md` lists
+every table and figure the paper needs in the order it appears, with what produces each one, the
+filename it lands as, and its status today - including the questions that are not artifacts at
+all.
 
-One distinction in that table is easy to get wrong. The control lines printed at the top of
-`stage3_table.md` (`none`, `gamma`, `clahe`) are measured by the Stage 3 run itself at the working
-size, and `baseline_reproduction.csv` compares them field by field against a Stage 1 baseline run
-when one is in the tree. A Stage 1 row is the native-size measurement, so it is not the same number
-as a control row at 640 and the two must not be quoted as one; the baseline the paired statistics
-compare against is the Stage 3 run's own, which is what `per_image.json` holds under
-`kind: baseline` and what `require_same_geometry` checks.
+One distinction in that table is easy to get wrong. The baseline lines printed at the top of
+`stage3_table.md` are the run's **own** re-measurement of `none` / `gamma` / `clahe` at
+`stage3.working_size`, the same rows it writes to `baseline_reproduction.csv` and the same ones the
+paired statistics compare against; `require_same_geometry` refuses a table that mixes sizes. The
+Stage 1 rows are the native-size ones, they are not the comparison baseline, and nothing in Stage 3
+reads them into the table. The two must not be quoted as the same number.
 
 A new run's files still never enter the tree: `outputs/` is git-ignored, and a results file left
 there would be a number nobody can re-derive from the code beside it. The seven Stage 1 runs of
