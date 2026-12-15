@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import pytest
+
 import run_grid
 from src.config import load_config
 
@@ -66,3 +68,46 @@ def test_a_probe_that_fits_but_is_tight_says_so() -> None:
     # Nothing to compare against on the CPU, and nothing measured: no warning either way.
     assert headroom_warning("gan", 5.4 * gb, 0) is None
     assert headroom_warning("gan", 0.0, total) is None
+
+
+def _mismatched_tree(root: Path, side: int = 800) -> Path:
+    """A raw ExDark tree whose frames are all ``side`` px on the long side."""
+    import numpy as np
+    from PIL import Image
+
+    images = root / "raw" / "exdark" / "JPEGImages" / "IMGS"
+    images.mkdir(parents=True, exist_ok=True)
+    for index in range(3):
+        frame = np.full((side * 3 // 4, side, 3), 40, dtype=np.uint8)
+        Image.fromarray(frame).save(images / f"2015_1000{index}.jpg")
+    return root
+
+
+def test_the_grid_refuses_a_working_size_the_split_does_not_support(tmp_path, monkeypatch) -> None:
+    """Step 0 applies the rule the Colab preflight always did, on the script route too.
+
+    run_grid.py never called the data gate, so a run started there could measure at a size the
+    split does not support while the notebook route refused.
+    """
+    root = _mismatched_tree(tmp_path)
+    monkeypatch.setattr(run_grid, "runs_root", lambda args: tmp_path / "runs")
+    args = run_grid.parse_args(["--allow-cpu", "--data-root", str(root)])
+    with pytest.raises(run_grid.StepFailed, match="points at 800 px"):
+        run_grid._check_working_size(args)
+
+
+def test_the_working_size_gate_can_be_passed_and_records_why(tmp_path, monkeypatch) -> None:
+    """A gate he cannot pass on his own data would be a wall; the flag makes it a record."""
+    import json
+
+    root = _mismatched_tree(tmp_path)
+    monkeypatch.setattr(run_grid, "runs_root", lambda args: tmp_path / "runs")
+    args = run_grid.parse_args(
+        ["--allow-cpu", "--data-root", str(root), "--allow-working-size-mismatch"]
+    )
+    run_grid._check_working_size(args)
+    record = json.loads((tmp_path / "runs" / "working_size_override.json").read_text())
+    assert record["configured_px"] == 640
+    assert record["recommended_px"] == 800
+    assert record["flag"] == "--allow-working-size-mismatch"
+    assert "points at 800 px" in record["reason"]
