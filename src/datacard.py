@@ -325,7 +325,12 @@ def build_exdark_data_card(
             files = kept
         if limit_per_split > 0:
             files = files[:limit_per_split]
-            logger.info("%s: data card limited to %d image(s)", split, len(files))
+            logger.info(
+                "%s: data card limited to %d image(s); the label-anomaly count still covers "
+                "every label file in the split",
+                split,
+                len(files),
+            )
         frame, per_class = _describe_split(
             files, labels_dir, class_names, split, sample_size, seed, logger
         )
@@ -334,7 +339,12 @@ def build_exdark_data_card(
         # Annotations a run will not use as written: an out-of-range class id is dropped from
         # the ground truth and a repeated box is counted twice. Carried in the card so the
         # number sits beside the counts it distorts.
-        anomalies[str(split)] = label_anomalies(labels_dir, range(len(class_names)))
+        counted = label_anomalies(labels_dir, range(len(class_names)))
+        # The count is of the split's label files, not of the frames this card measured: it is
+        # read whether or not --limit cut the sample, so it says so beside the number rather
+        # than leaving a reader to attribute it to the frames the card counted.
+        counted["covers"] = "every label file in the split, not only the frames this card measured"
+        anomalies[str(split)] = counted
 
     if not image_frames:
         raise FileNotFoundError(f"no split directories found under {yolo_root}")
