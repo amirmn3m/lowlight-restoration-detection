@@ -157,7 +157,7 @@ does not hold, so the table cannot imply a claim it did not check.
 
 | | |
 | --- | --- |
-| What it shows | Whether image quality transfers to detection: the slope of the per-image change in AP on the per-image change in BRISQUE, paired by image over 2,563 frames, with LPIPS as the secondary axis and the sign check between them. Plus the seed-level coefficient, labelled as a cross-family slope at one seed. |
+| What it shows | Whether image quality transfers to detection: the slope of the per-image change in AP on the per-image change in BRISQUE, paired by image over 2,557 frames, with LPIPS as the secondary axis and the sign check between them. Plus the seed-level coefficient, labelled as a cross-family slope at one seed. |
 | Produced by | `scripts/run_stats.py` (`image_level_transfer`, `transfer_coefficient`, `two_axis_sign_check`); the per-image quality scores come from `scripts/run_stage3.py`'s quality observer |
 | Filename | `<stamp>_stage4/stats.json` (`image_level`, `transfer_coefficients`) and `stats.md`; the inputs are `<row dir>/quality.json` |
 | Status | **Grid** for the coefficient. **Missing** as a figure: the quality axis is reported as a slope and a correlation, and nothing draws the scatter the slope is read from. |
