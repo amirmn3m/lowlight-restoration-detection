@@ -262,6 +262,17 @@ def _row_dir(
     return base / f"{detector}__{which}{suffix}"
 
 
+def baseline_reproduction_csv(entry: dict[str, Any]) -> str:
+    """The per-variant CSV's file name, from the entry's own recorded fields.
+
+    Built from the same two fields the JSON entry records - the detector and the variant's
+    short name - so a reader can find the CSV from the entry. The CSV used to be named with
+    the short variant while the entry labelled it with the long one ("gamma" against
+    "gamma(0.6)"), and joining the two by label lost both non-none baselines without saying so.
+    """
+    return f"baseline_reproduction_{entry['detector']}_{entry['variant']}.csv"
+
+
 def reproduction_baseline_rows(entries: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """The baseline lines of the headline table: this run's own re-measurement at working size.
 
@@ -589,6 +600,10 @@ def main(argv: list[str] | None = None) -> int:
                     "detector_weights_sha256": result.weights_sha256,
                     "detector_weights_digest_source": result.weights_digest_source,
                     "preprocessing": label,
+                    # The variant's short name, which is what the per-variant CSV is called:
+                    # the CSV used this and the entry used the long label, so a reader
+                    # joining the two by variant silently lost both non-none baselines.
+                    "variant": preprocess.name,
                     "images": len(records),
                     "chunks": counts,
                     # The geometry this baseline was measured at, recorded for the same
@@ -701,8 +716,7 @@ def main(argv: list[str] | None = None) -> int:
                 frame = with_geometry(result_frame(result), entry)
                 baseline_reproduction[f"{spec.name}|{label}"] = entry
                 write_frame_csv(
-                    frame,
-                    context.run_dir / f"baseline_reproduction_{spec.name}_{preprocess.name}.csv",
+                    frame, context.run_dir / baseline_reproduction_csv(entry)
                 )
         write_json(context.run_dir / "baseline_reproduction.json", baseline_reproduction)
         # One row per baseline arm, in the summary layout Stage 4 reads, and carrying the

@@ -687,6 +687,43 @@ def _row(model: str, family: str, seed: int, map50: float, epoch: int = 100) -> 
     }
 
 
+def test_a_baseline_entry_names_its_own_csv() -> None:
+    """The CSV and the JSON entry must share one label, or a reader's join loses rows.
+
+    The per-variant CSV was named with the variant's short name while the entry carried the
+    long one, so joining baseline_reproduction.json to baseline_reproduction_<detector>_<x>.csv
+    by variant label found neither gamma(0.6) nor clahe(clip=2.0, tile=8).
+    """
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "run_stage3.py"
+    spec = importlib.util.spec_from_file_location("run_stage3_helpers", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(module)
+
+    entries = {
+        "yolo26s|gamma(0.6)": {
+            "detector": "yolo26s",
+            "preprocessing": "gamma(0.6)",
+            "variant": "gamma",
+            "images": 2563,
+            "map50": 0.12,
+            "map50_ci": [0.10, 0.14],
+            "map50_95": 0.06,
+            "map50_95_ci": [0.05, 0.07],
+            "working_size": 640,
+        }
+    }
+
+    assert module.baseline_reproduction_csv(entries["yolo26s|gamma(0.6)"]) == (
+        "baseline_reproduction_yolo26s_gamma.csv"
+    )
+    rows = module.reproduction_baseline_rows(entries)
+    assert rows[0]["preprocessing"] == "gamma(0.6)"
+    assert rows[0]["working_size"] == 640
+
+
 def test_the_table_refuses_a_baseline_measured_at_another_frame_size() -> None:
     """A restored row at 640 beside a baseline at native size is not one experiment.
 
