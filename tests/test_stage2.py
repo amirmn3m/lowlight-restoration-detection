@@ -569,3 +569,48 @@ def test_every_family_trains_on_the_same_crops_and_a_new_view_each_epoch(
     assert not torch.equal(epoch_one["ae"], epoch_two["ae"]), (
         "the second epoch handed the network the same crop as the first"
     )
+
+
+def test_resuming_refuses_a_checkpoint_from_another_split(stage2_config, tmp_path: Path) -> None:
+    """The split file's path is in the recipe; the pairs inside it are not.
+
+    Regenerating the split, or adding a pair to ``our485``, leaves the recipe fingerprint
+    unchanged, so a resume used to continue a run on a different train and validation
+    set: the rest of the budget is spent on frames the checkpoint never saw, and
+    ``best.pt`` is chosen on a validation half the earlier epochs never scored against.
+    """
+    from src.data.lol_split import resolve_split
+
+    data = stage2_config.stage2.restoration.data
+    train_dir = stage2_config.paths.lol_root / "our485"
+
+    def split_fingerprint() -> str:
+        stems = sorted(path.stem for path in (train_dir / "low").glob("*.png"))
+        split, _source = resolve_split(
+            stems, split_file=None, val_count=data.val_count, seed=data.split_seed
+        )
+        return split.fingerprint()
+
+    first = tmp_path / "first"
+    train_family("ae", 0, stage2_config, get_logger("test"), first)
+    before = split_fingerprint()
+
+    # A pair the first run never had. The split is generated from the stems on disk, so
+    # the validation half moves with them.
+    for side in ("low", "high"):
+        source = sorted((train_dir / side).glob("*.png"))[0]
+        (train_dir / side / "extra.png").write_bytes(source.read_bytes())
+    assert split_fingerprint() != before, (
+        "the added pair left the split unchanged, so this test cannot tell a split check "
+        "from no check at all"
+    )
+
+    with pytest.raises(ValueError, match="trained on the split"):
+        train_family(
+            "ae",
+            0,
+            stage2_config,
+            get_logger("test"),
+            tmp_path / "second",
+            resume=first / "last.pt",
+        )
