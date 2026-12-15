@@ -515,7 +515,7 @@ The GAN's discriminator is a conditional 70x70 PatchGAN (2.77 M parameters, thre
 | Family | Loss | Where it is defined |
 | --- | --- | --- |
 | `ae` | `1.0 * L1 + 1.0 * (1 - SSIM)` | `src/losses.py` |
-| `vae` | the same reconstruction `+ 1e-3 * KL` | `src/losses.py` |
+| `vae` | the same reconstruction `+ 1.5e-4 * KL`, the KL summed over the latent dimensions | `src/losses.py` |
 | `gan` | `1.0 * L1 + 1.0 * (1 - SSIM) + 0.1 * perceptual(VGG16) + 0.1 * BCE(D(low, restored), real)` | `src/losses.py` |
 
 The SSIM term is added for every family, `gan` included (`src/losses.py`): the GAN's objective is the autoencoder's reconstruction term plus the perceptual and adversarial ones, and there is no family without it. The weights are `stage2.restoration.loss` in `configs/stage2.yaml`, not constants in a function, so the recipe is part of the run's record. PSNR and SSIM are implemented in `src/image_metrics.py` rather than imported, so the window, the range and the reduction are written down and unit-tested; LPIPS uses the published `lpips` package, because the learned linear weights are what make LPIPS LPIPS, and a run without the package records `null` and says so instead of reporting a different distance under the same name.
@@ -550,9 +550,11 @@ Two things are kept beside it:
 
 ### The VAE, and the question it invites
 
-The VAE is spatially latent: the bottleneck produces a mean map and a log-variance map at `128 x H/8 x W/8`, the KL is averaged **per latent element** (a per-image sum is in the thousands of nats and 1e-3 would swamp the reconstruction), the reconstruction term is L1 + SSIM like the autoencoder, and evaluation uses the mean rather than a sample. That is the only formulation that keeps the backbone identical across the three families.
+The VAE is spatially latent: the bottleneck produces a mean map and a log-variance map at `128 x H/8 x W/8`, the KL is summed over the latent dimensions and averaged over the batch (the textbook formulation), the reconstruction term is L1 + SSIM like the autoencoder, and evaluation uses the mean rather than a sample. That is the only formulation that keeps the backbone identical across the three families.
 
-The obvious question - "then how is this different from the autoencoder?" - has a number behind it: the KL is recorded every epoch (`train_kl` in `history.csv`) and summarised in `results.json` and `summary.md` as its mean over the run and its value at the last epoch, next to beta. The configured ablation is `stage2.restoration.ablation.beta_kl: [0.001, 0.0001, 0.01]`, run one value at a time with `--beta-kl`; nothing is swept unless it is asked for.
+`beta_kl` is 1.5e-4, and it was chosen by a stated criterion rather than tuned: the KL should be about 10 percent of the loss on the first batch at initialisation, visible enough to shape the latent and not dominant enough to stop the reconstruction training. Measured through the real pipeline at initialisation, the reconstruction is 0.350 (L1 0.183 + 1-SSIM 0.167) and the KL 252.6 nats, so `0.10 * 0.350 / 252.6 = 1.4e-4`, taken as 1.5e-4. The log-variance is not clamped - only `exp(logvar)` is bounded, for overflow - because a clamp on logvar has zero gradient past the bound, so a collapsed posterior could sit on it and stop paying; unclamped, the `-logvar` term grows linearly with a gradient of -0.5 per element. The criterion, the measurement and the reasoning are in `configs/stage2.yaml` and `docs/PAPER_NOTES.md`.
+
+The obvious question - "then how is this different from the autoencoder?" - has a number behind it: the KL is recorded every epoch (`train_kl`, `train_kl_share`, `train_kl_saturated` in `history.json`) and summarised in `results.json` and `summary.md` as its mean over the run, its value at the last epoch, the share it actually took and the fraction of elements at the numerical floor, next to beta. If the first real epoch comes out outside 5 to 15 percent, re-derive beta from that run's own numbers rather than tuning it by hand. The configured ablation is `stage2.restoration.ablation.beta_kl: [0.00015, 0.00003, 0.00075]`, one order of magnitude around the chosen value, run one value at a time with `--beta-kl`; nothing is swept unless it is asked for.
 
 ### What the dry run proves, and what it does not
 
