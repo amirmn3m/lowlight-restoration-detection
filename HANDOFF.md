@@ -299,8 +299,9 @@ Order of work (items 1-3 are done; section 1b says what they produced):
    Input RGB float [0, 1], any size. Vendoring the class with attribution is allowed; the
    weights are not.
 2. ~~**Retinexformer adapter.**~~ **DONE.** Weights: HuggingFace `CaiYuanhao/Retinexformer`, ungated, 73 MB
-   total, per-dataset checkpoints; use `LOL_v1.pth` because it matches our training data. MIT
-   licence. Arch file `basicsr/models/archs/RetinexFormer_arch.py` needs only `torch` and
+   total, per-dataset checkpoints; use `LOL_v1.pth` because it matches our training data. The
+   code is MIT; the checkpoint repository declares no licence of its own (section 1b, D19).
+   Arch file `basicsr/models/archs/RetinexFormer_arch.py` needs only `torch` and
    `einops` (pin einops in both requirements files). Input RGB float [0, 1], padded to a
    multiple of 4 and cropped back - reproduce their pad/crop exactly or the edges shift.
    `SIZE_MULTIPLE` in `src/stage3.py` is 8, which satisfies it.
@@ -340,18 +341,19 @@ Order of work (items 1-3 are done; section 1b says what they produced):
    - Refuse a row where a per-image value is NaN instead of producing a finite interval around a
      NaN mean.
 6. **Stage 3 wiring** so an external arm is a row like any other, and the alpha arms likewise.
-7. **Docs reconciliation.** **DONE 2026-12-14.** `TRUSTED.md` withdraws every restoration number
-   while `DEFECTS.md` Part 2C argues the collapse stands as a finding; the second is wrong, given
-   the three defects in that measurement. Fix `README.md` and the config docstring too: the SSIM term is added
+7. **Docs reconciliation.** **DONE 2026-12-14.** `TRUSTED.md` withdraws every restoration number,
+   and `DEFECTS.md` Part 2C marks each figure it quotes as withdrawn while keeping the qualitative
+   reading (the collapse is a property of the checkpoint that was measured) as provisional until
+   the amp-off re-run. `README.md` and the config docstring state that the SSIM term is added
    unconditionally for every family, so the GAN objective is
-   `L1 + (1 - SSIM) + perceptual + adversarial`, not what the docs say. Also state in the docs
-   that the GAN arm has a critic and an ImageNet perceptual loss, so "capacity matched" is true
-   of generator parameters only, and that the classical baselines are two operators at one
-   setting each, so "classical enhancement does not help" is the weakest available sentence
-   until they are swept.
+   `L1 + (1 - SSIM) + perceptual + adversarial`; that the GAN arm has a critic and an ImageNet
+   perceptual loss, so "capacity matched" is true of generator parameters only; and that the
+   classical baselines are two operators at one setting each, so "classical enhancement does not
+   help" is the weakest available sentence until they are swept.
 
-**Not started, and worth knowing:** nothing of the adapter or alpha-blend work is written. The
-tree is clean on purpose so a successor starts green.
+**Not started, and worth knowing:** the adapter and alpha-blend code is written and tested, but no
+run has produced a row from either - they need a checkpoint and the detector. The tree is clean on
+purpose so a successor starts green.
 
 ## 7. Colab facts a successor needs
 
