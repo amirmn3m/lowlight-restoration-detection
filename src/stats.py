@@ -52,6 +52,7 @@ __all__ = [
     "MIN_SPEARMAN_PAIRS",
     "percentile_interval",
     "cohens_dz",
+    "as_descriptive",
     "compare_grid",
     "per_image_ap",
     "per_image_scores",
@@ -78,6 +79,22 @@ MIN_PAIRS = 6
 
 #: Two-sided alpha the project uses everywhere.
 ALPHA = 0.05
+
+#: What a comparison's unit of analysis makes it. The experimental unit is the training run:
+#: that is what the treatment was assigned to, and every image of an arm is one run's output.
+#: A comparison over those images is descriptive, because the images are not independent
+#: replicates of the family and a p-value over them counts one run as thousands of pieces of
+#: evidence. The distinction is carried on the row so no reader has to know the design to see it.
+HEADLINE = "headline"
+DESCRIPTIVE = "descriptive"
+
+#: The verdict an image-level row carries. It is not a decision and it never reads as one.
+DESCRIPTIVE_VERDICT = "descriptive only: images are not independent replicates"
+
+#: The verdict the headline carries at this design's three training runs. A signed-rank test on
+#: three pairs cannot produce a two-sided p below 0.25, so no test is claimed and the interval is
+#: the result.
+NO_TEST_VERDICT = "no significance test claimed: too few training runs"
 
 #: Fewest pairs a Spearman p-value is reported for. Below this the permutation distribution is
 #: too coarse for the t approximation, and the smallest attainable two-sided p is above 0.05
@@ -143,6 +160,10 @@ class PairedTest:
     mean_difference: float
     median_difference: float
     interval: Interval
+    #: :data:`HEADLINE` when this is the comparison the report's claim rests on, or
+    #: :data:`DESCRIPTIVE` when it is an image-level description that cannot decide anything.
+    #: The field exists because the numbers alone do not say which unit is the experimental one.
+    role: str = HEADLINE
     statistic: float | None = None
     p_value: float | None = None
     method: str = "not run"
@@ -176,6 +197,7 @@ class PairedTest:
     def to_dict(self) -> dict[str, Any]:
         return {
             "label": self.label,
+            "role": self.role,
             "unit": self.unit,
             "n": self.n,
             "mean_difference": self.mean_difference,
@@ -207,8 +229,12 @@ class PairedTest:
     def sentence(self) -> str:
         """One line a reader can quote, with the verdict spelled out."""
         direction = "higher" if self.mean_difference > 0 else "lower"
+        label = self.label
+        if self.role == DESCRIPTIVE:
+            # A log line is where a number gets quoted from, so the label travels with it.
+            label = f"{label} [descriptive only: images are not independent replicates]"
         head = (
-            f"{self.label}: {direction} by {abs(self.mean_difference):.4f} "
+            f"{label}: {direction} by {abs(self.mean_difference):.4f} "
             f"(95% interval {self.interval}) over {self.n} {self.unit}"
             f"{'' if self.n == 1 else 's'}"
         )
@@ -236,6 +262,8 @@ VERDICTS = (
     "not evaluable: non-finite per-image values",
     "not evaluable: no variance in the differences",
     "untestable: too few pairs",
+    NO_TEST_VERDICT,
+    DESCRIPTIVE_VERDICT,
     "untested",
 )
 
@@ -1520,11 +1548,37 @@ def seed_level_compare(
     seed: int = 0,
     alpha: float = ALPHA,
 ) -> list[PairedTest]:
-    """The fallback when per-image records do not exist: compare seed means.
+    """The headline comparison: one point per training run.
 
-    The verdict for these tests is always "untestable: too few pairs" with three seeds,
-    and the interval and effect size are still reported, because an interval over three
-    seeds says something honest about the spread even when no test can.
+    The experimental unit is the training run. The treatment was assigned to a run, and the
+    images an arm was measured on are that one run's output, so a comparison whose n is the
+    number of images treats one run as thousands of independent pieces of evidence. Here n is
+    the number of runs behind the comparison - three on this design - and the interval is a
+    percentile bootstrap over those points.
+
+    No significance test is claimed. The smallest two-sided p three pairs can produce is 0.25,
+    so the row reports the mean difference, its interval and the spread across runs, and says in
+    its verdict that no test is claimed rather than leaving a p-value's absence to be read as an
+    oversight.
+
+    Args:
+        means: ``{label: values}`` for the family seeds and the baselines. One value per label is
+            the usual case; a label measured over more than one unit per run is averaged into its
+            point, so a caller can pass either the row's own metric or its per-image scores.
+        families: ``{family: [labels, one per seed]}``.
+        baselines: The baseline labels to compare against.
+        iterations: Bootstrap resamples for each interval.
+        confidence: Interval coverage.
+        seed: Bootstrap seed.
+        alpha: Two-sided level, applied only if a design ever carries enough runs for a test.
+
+    Returns:
+        One :class:`PairedTest` per family per baseline, in family order then baseline order,
+        each with ``role`` :data:`HEADLINE` and ``unit`` ``seed``.
+
+    Raises:
+        ValueError: when a baseline is missing, because a comparison against a row that is not
+            there is not a comparison.
     """
     tests: list[PairedTest] = []
     for family, labels in families.items():
@@ -1532,7 +1586,10 @@ def seed_level_compare(
             if baseline not in means:
                 raise ValueError(f"baseline {baseline} has no seed means")
             reference = np.asarray(means[baseline], dtype=np.float64)
-            treatment = np.asarray([np.mean(means[label]) for label in labels], dtype=np.float64)
+            treatment = np.asarray(
+                [float(np.nanmean(np.asarray(means[label], dtype=np.float64))) for label in labels],
+                dtype=np.float64,
+            )
             if reference.size == 1:
                 reference = np.repeat(reference, treatment.size)
             test = paired_test(
@@ -1543,8 +1600,50 @@ def seed_level_compare(
                 iterations=iterations,
                 confidence=confidence,
                 seed=seed,
+                # No seed means: at the seed level the points being compared are the seed
+                # means, so applying the between-seed spread to the same numbers would judge
+                # the sample against its own variance.
                 seed_means=None,
                 min_pairs=MIN_PAIRS,
             )
-            tests.append(decide(test, alpha=alpha))
+            test.role = HEADLINE
+            decide(test, alpha=alpha)
+            if test.p_value is None and test.verdict == "untestable: too few pairs":
+                test.verdict = NO_TEST_VERDICT
+                test.reasons = [
+                    f"the unit of analysis is the training run and this comparison has "
+                    f"{test.n} of them, so the smallest two-sided p it could produce is "
+                    f"{minimum_attainable_p(test.n):.3f}; no significance test is claimed and "
+                    "the mean difference with its interval is the result"
+                ]
+            tests.append(test)
     return tests
+
+
+def as_descriptive(test: PairedTest) -> PairedTest:
+    """Relabel an image-level comparison as a descriptive statistic.
+
+    The numbers stay: the mean paired difference and its interval are what a reader wants, and
+    they describe the test split. The verdict stops being a decision, and the Holm adjustment is
+    dropped rather than carried, because a corrected p reads as a test result and nothing here is
+    one. The row says in words that images are not independent replicates, so the label does not
+    depend on a reader knowing the design.
+
+    Args:
+        test: A test over images, from :func:`compare_grid`.
+
+    Returns:
+        The same test, relabelled: ``role`` :data:`DESCRIPTIVE`, the descriptive verdict, no
+        adjusted p-value and no correction size.
+    """
+    test.role = DESCRIPTIVE
+    test.verdict = DESCRIPTIVE_VERDICT
+    test.p_adjusted = None
+    test.holm_tests = None
+    test.reasons = [
+        "the images in one arm were all produced by one training run, so they are not "
+        "independent replicates and the signed-rank p describes this split rather than the "
+        "family; the mean difference and its interval are descriptive statistics and no claim "
+        "rests on this row"
+    ]
+    return test

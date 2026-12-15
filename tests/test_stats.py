@@ -15,9 +15,14 @@ import pytest
 
 from src.metrics import ImageRecord
 from src.stats import (
+    DESCRIPTIVE,
+    DESCRIPTIVE_VERDICT,
+    HEADLINE,
     MIN_PAIRS,
+    NO_TEST_VERDICT,
     Interval,
     PairedTest,
+    as_descriptive,
     bootstrap_interval,
     cohens_dz,
     compare_grid,
@@ -262,13 +267,53 @@ def test_compare_grid_refuses_to_pair_different_images():
         )
 
 
-def test_the_seed_level_fallback_never_reports_a_significant_difference():
+def test_the_seed_level_headline_never_reports_a_significant_difference():
+    """The headline's unit is the training run, and three runs claim no test at all.
+
+    A signed-rank test on three pairs cannot produce a two-sided p below 0.25, so the row
+    reports the difference and its interval and says in words that no test is claimed.
+    "Not significant" would read as a weak result; there is no result of that kind here.
+    """
     means = {"none": [0.65], "ae(seed=0)": [0.66], "ae(seed=1)": [0.665], "ae(seed=2)": [0.67]}
     tests = seed_level_compare(means, families={"ae": ["ae(seed=0)", "ae(seed=1)", "ae(seed=2)"]}, baselines=["none"])
     assert len(tests) == 1
-    assert tests[0].verdict == "untestable: too few pairs"
+    assert tests[0].verdict == NO_TEST_VERDICT
+    assert "difference supported" not in tests[0].verdict
+    assert tests[0].role == HEADLINE
     assert tests[0].unit == "seed"
     assert tests[0].n == 3
+    # The interval and the point estimate are still there: they are the result.
+    assert tests[0].mean_difference == pytest.approx(0.015, abs=1e-9)
+    assert tests[0].interval.low <= tests[0].mean_difference <= tests[0].interval.high
+    assert "no significance test is claimed" in tests[0].reasons[0]
+
+
+def test_an_image_level_comparison_can_be_relabelled_as_descriptive():
+    """The numbers survive the relabelling; the decision and the correction do not.
+
+    An image-level p-value is printed as a description of the split, so it must not carry a
+    Holm adjustment: a corrected p reads as a test result, and this row is not one.
+    """
+    rng = np.random.default_rng(5)
+    baseline = rng.normal(0.4, 0.1, 40)
+    per_image = {
+        "none": baseline,
+        "ae(seed=0)": baseline + 0.05 + rng.normal(0, 0.01, 40),
+    }
+    test = compare_grid(
+        per_image, families={"ae": ["ae(seed=0)"]}, baselines=["none"], unit="image", seed=0
+    )[0]
+    descriptive = as_descriptive(test)
+    assert descriptive is test
+    assert descriptive.role == DESCRIPTIVE
+    assert descriptive.verdict == DESCRIPTIVE_VERDICT
+    assert "not independent replicates" in descriptive.verdict
+    assert descriptive.p_value is not None, "the descriptive p-value has to stay in the output"
+    assert descriptive.p_adjusted is None, "a descriptive p must not carry a Holm adjustment"
+    assert descriptive.holm_tests is None
+    assert descriptive.mean_difference == pytest.approx(test.mean_difference)
+    assert "not independent replicates" in descriptive.sentence()
+    assert descriptive.to_dict()["role"] == DESCRIPTIVE
 
 
 def test_min_pairs_is_the_boundary_the_module_documents():
@@ -1382,3 +1427,4 @@ def test_the_table_prints_the_effect_size_with_its_interval(tmp_path: Path) -> N
     assert "rank-biserial [95%]" in report
     cell = f"{row['rank_biserial']:+.2f} [{row['rank_biserial_low']:+.2f}, {row['rank_biserial_high']:+.2f}]"
     assert cell in report, f"the effect size reached the table without its interval: {cell}"
+
