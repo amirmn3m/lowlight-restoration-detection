@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from src.imaging import ImageDecodeError, image_size, image_size_or_none
+from src.imaging import image_size_or_none
 
 __all__ = ["PreflightError", "run_preflight", "expected_recipe_check", "writable_check"]
 
