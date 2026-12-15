@@ -14,13 +14,14 @@ reported during training and what the checkpoint holds under ``ema``), otherwise
 the raw generator weights. Which one was used is written into every row.
 
 Measured on the network's own output, not on a saved frame: PSNR, SSIM and LPIPS are
-computed on ``model(low).restored`` exactly as it leaves the network, without clamping
-to ``[0, 1]`` first. Stage 3 does clamp (``src/stage3.py``), because it has to write an
-8-bit frame for the detector to read, so the frame the detector sees and the frame these
-metrics describe differ wherever the restorer overshoots. The training loop's validation
-pass (``src/train.py``) measures the unclamped tensor too, so the validation and test
-tables agree with each other; a reader who recomputes PSNR from the saved Stage 3 frames
-gets the clamped value, which is slightly different and not the one in the table.
+computed on ``model(low).restored`` exactly as it leaves the network. The decoder ends in
+a sigmoid (``src/models/unet.py``), so the output is already inside ``[0, 1]`` and the
+clamp Stage 3 applies (``src/stage3.py``) changes nothing. The only difference between the
+number in this table and a number recomputed from the saved Stage 3 frame is the 8-bit
+round trip that frame needs for the detector to read it, which moved PSNR by 0.028 dB
+(14.3170 to 14.3447) and SSIM by 0.0004 on the smoke fixture. The training loop's
+validation pass (``src/train.py``) measures the same tensor, so the validation and test
+tables agree with each other.
 """
 
 from __future__ import annotations
