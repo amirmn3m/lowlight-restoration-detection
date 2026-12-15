@@ -41,7 +41,7 @@ import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Sequence, Mapping, Sequence
 
 import cv2
 import numpy as np
@@ -90,7 +90,9 @@ __all__ = [
     "compare_baseline_rows",
     "count_cached_frames",
     "per_image_index",
+    "UnmeasurableArmsError",
     "discover_restoration_runs",
+    "load_arms",
     "load_restoration",
     "measure_row",
     "read_baseline_rows",
@@ -297,6 +299,60 @@ def load_restoration(
             f"{info.parameters:,}",
         )
     return model, info
+
+
+class UnmeasurableArmsError(RuntimeError):
+    """Raised when a Stage 2 run this pass was asked to measure cannot be loaded.
+
+    A Stage 3 pass that quietly measures the arms it could load reports a table that reads
+    exactly like a complete one: two families instead of three, or two seeds of one family,
+    with the missing row simply absent. The arm is the treatment, so a table short of one is
+    not a smaller result - it is a different experiment, and nothing in the table says so.
+    """
+
+
+def load_arms(
+    runs: Sequence[Path],
+    which: str,
+    device: str | None,
+    logger: Any,
+    *,
+    trusted: bool = False,
+) -> list[tuple[torch.nn.Module, RestorationCheckpoint]]:
+    """Load every requested Stage 2 run, or raise naming each one that cannot be loaded.
+
+    Args:
+        runs: The run directories this pass was asked to measure.
+        which: ``last`` or ``best``, the checkpoint to rebuild.
+        device: Torch device string.
+        logger: Logger; the failure is logged per run as well as raised.
+        trusted: Allow ``weights_only=False`` for this project's older checkpoints.
+
+    Returns:
+        One ``(model, checkpoint)`` pair per run, in the order the runs were given.
+
+    Raises:
+        UnmeasurableArmsError: when any run cannot be loaded. Nothing is measured then: the
+            caller stops before the first frame, so no partial table is written.
+    """
+    arms: list[tuple[torch.nn.Module, RestorationCheckpoint]] = []
+    failed: list[str] = []
+    for run_dir in runs:
+        try:
+            arms.append(load_restoration(run_dir, which, device, logger, trusted=trusted))
+        except (FileNotFoundError, ValueError) as exc:
+            if logger is not None:
+                logger.error("%s cannot be measured: %s", Path(run_dir).name, exc)
+            failed.append(f"{Path(run_dir).name}: {exc}")
+    if failed:
+        raise UnmeasurableArmsError(
+            f"{len(failed)} of {len(runs)} run(s) this pass was asked to measure cannot be "
+            "loaded, so its table would be missing an arm with nothing in it saying so. "
+            + " | ".join(failed)
+            + ". Fix the checkpoint, or pass --checkpoints with exactly the runs you mean to "
+            "measure: a subset you chose is a result, a subset that failed to load is not."
+        )
+    return arms
 
 
 # ---------------------------------------------------------------------------
