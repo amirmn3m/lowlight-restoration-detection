@@ -125,19 +125,49 @@ def test_the_training_cell_selects_a_finished_run_by_recipe() -> None:
     assert "recipe=RECIPE" in training
 
 
-def test_the_copy_cell_marks_its_folder_canonical() -> None:
+def test_the_copy_cell_goes_to_the_configured_folder() -> None:
     """One implementation, called after each stage and again at the end.
 
     The copy used to be inline in the last cell only, so a crash in Stage 3 or Stage 4 lost the
-    session's training. The marking now lives in ``copy_results_to_drive``, and every copy cell
-    calls it.
+    session's training. Every copy cell now calls ``copy_results_to_drive``, which resolves the
+    folder from the one setting and refuses to guess one.
     """
     cells = _cells()
     copy_cells = [s for s in cells if "copy_results_to_drive(" in s]
     assert len(copy_cells) >= 3, f"the copy is not called after each stage: {len(copy_cells)} cell(s)"
     helper = (ROOT / "notebooks" / "colab_helpers.py").read_text(encoding="utf-8")
-    assert "mark_results_folder(" in helper
+    assert "target = results_folder(drive, results, create=True)" in helper
     assert "def copy_results_to_drive(" in helper
+
+
+def test_the_restore_reads_the_configured_folder_and_never_searches_the_drive() -> None:
+    """A folder found by name or by contents can be somebody else's.
+
+    The restore cell walked the whole mount for any folder of a familiar name - in any account
+    that shared one with this one - and restored whatever baseline cache was inside. A cache
+    measured on another split is a wrong number in a table, so the cell now reads the folder
+    named in section 1 and nothing else, and no cell writes a Drive path of its own.
+    """
+    cells = _cells()
+    restore = next(s for s in cells if "restore_baseline_rows(" in s)
+    assert "restore_baseline_rows(RESULTS," in restore
+    assert "restore_stage2_runs(RESULTS," in restore
+    assert "RESULTS = results_folder()" in restore
+    for source in cells:
+        assert "find_results_folder" not in source, "a cell still searches for the folder"
+        # The mount point itself is fine; a folder under it is a choice the code has made,
+        # and the configuration cell is the only place that choice may be made.
+        named = set(re.findall(r"MyDrive/[^\s\"'`)]+", source))
+        assert not named, f"a cell names a folder under My Drive: {sorted(named)}"
+
+
+def test_the_configuration_cell_is_the_one_place_the_folder_is_named() -> None:
+    """It is filled in once, and every other cell reads it from the environment."""
+    cells = _cells()
+    configuration = [s for s in cells if "DRIVE_RESULTS_DIR" in s]
+    assert len(configuration) == 1, f"the folder is named in {len(configuration)} cells"
+    assert 'DRIVE_RESULTS_DIR = ""' in configuration[0], "the cell ships a default folder"
+    assert 'os.environ["LOWLIGHT_RESULTS_DIR"]' in configuration[0]
 
 
 def test_the_data_cell_counts_every_extension_and_takes_the_total_from_the_config() -> None:

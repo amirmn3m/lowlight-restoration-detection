@@ -261,7 +261,8 @@ def restore_stage2_runs(
     on the folder's name or on anything the session remembers.
 
     Args:
-        root: The Drive tree to search (``My Drive/lowlight-results``).
+        root: The Drive tree to search: the results folder this project is configured with, and
+            nothing above it.
         runs_root: The session's ``outputs/runs``.
         log: Callable used for the report lines.
         recipe: The fingerprint a run must carry. The default is the project's approved

@@ -552,21 +552,135 @@ def test_find_data_cache_recognises_the_archive_by_its_contents(tmp_path: Path) 
     assert helpers.find_data_cache(drive) == archive
 
 
-def test_find_results_folder_recognises_a_renamed_folder_of_runs(tmp_path: Path) -> None:
+def test_the_results_folder_is_the_one_setting_and_has_no_default(tmp_path: Path) -> None:
+    """Unset, the cell stops and names the cell to edit.
+
+    The notebook used to look for a folder by its name and by what was inside it. A search
+    cannot tell the folder this project writes from a folder somebody else shared with the
+    account, and reading the second one means reusing a baseline cache measured on another
+    split - a wrong number in a table, not a missing file. So the folder is named once, in
+    one cell, and nothing guesses it.
+    """
     helpers = load_colab_helpers()
-    drive = tmp_path / "drive"
-    renamed = drive / "MyDrive" / "thesis results"
-    (renamed / "20261213-073612_stage2-ae").mkdir(parents=True)
+    drive = tmp_path / "drive" / "MyDrive"
+    drive.mkdir(parents=True)
 
-    assert helpers.find_results_folder(drive) == renamed
+    with pytest.raises(RuntimeError, match="DRIVE_RESULTS_DIR"):
+        helpers.results_folder(drive)
+    with pytest.raises(RuntimeError, match="will not guess one"):
+        helpers.results_folder(drive, "   ")
 
 
-def test_find_results_folder_is_none_when_the_drive_holds_no_runs(tmp_path: Path) -> None:
+def test_the_results_folder_is_a_path_under_my_drive(tmp_path: Path) -> None:
     helpers = load_colab_helpers()
-    drive = tmp_path / "drive"
-    (drive / "MyDrive").mkdir(parents=True)
+    drive = tmp_path / "drive" / "MyDrive"
+    drive.mkdir(parents=True)
 
-    assert helpers.find_results_folder(drive) is None
+    assert helpers.results_folder(drive, "thesis-results") == drive / "thesis-results"
+    assert helpers.results_folder(drive, "thesis/results") == drive / "thesis" / "results"
+
+
+def test_the_results_folder_refuses_a_folder_id(tmp_path: Path) -> None:
+    """A pasted id is the mistake this names: a path is never 33 characters of that alphabet."""
+    helpers = load_colab_helpers()
+    drive = tmp_path / "drive" / "MyDrive"
+    drive.mkdir(parents=True)
+
+    # Built rather than written out: a literal one would trip the gate that keeps ids out of the
+    # tree, and this test is about the shape, not about any particular folder.
+    pasted_id = "1" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+
+    with pytest.raises(RuntimeError, match="folder id"):
+        helpers.results_folder(drive, pasted_id)
+
+
+@pytest.mark.parametrize("name", ["/content/drive/MyDrive/results", "../results", "a/../../b"])
+def test_the_results_folder_refuses_a_path_that_leaves_my_drive(tmp_path: Path, name: str) -> None:
+    helpers = load_colab_helpers()
+    drive = tmp_path / "drive" / "MyDrive"
+    drive.mkdir(parents=True)
+
+    with pytest.raises(RuntimeError):
+        helpers.results_folder(drive, name)
+
+
+def test_the_results_folder_is_made_only_when_asked(tmp_path: Path) -> None:
+    helpers = load_colab_helpers()
+    drive = tmp_path / "drive" / "MyDrive"
+    drive.mkdir(parents=True)
+    folder = drive / "thesis" / "results"
+
+    assert helpers.results_folder(drive, "thesis/results") == folder
+    assert not folder.exists(), "reading the setting created a folder"
+
+    assert helpers.results_folder(drive, "thesis/results", create=True) == folder
+    assert folder.is_dir()
+
+
+def test_the_results_folder_refuses_to_create_one_on_an_unmounted_drive(tmp_path: Path) -> None:
+    """A plain folder at /content/drive/MyDrive takes the results and loses them with the session."""
+    helpers = load_colab_helpers()
+    drive = tmp_path / "drive" / "MyDrive"
+
+    with pytest.raises(RuntimeError, match="is not mounted"):
+        helpers.results_folder(drive, "thesis-results", create=True)
+    assert not drive.exists()
+
+
+def test_the_copy_lands_in_the_configured_folder_and_nowhere_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The end of the path the notebook actually takes: runs, the baseline cache, the record.
+
+    A second folder with a familiar name sits beside the configured one, which is the case the
+    search used to get wrong. Nothing may land in it.
+    """
+    helpers = load_colab_helpers()
+    monkeypatch.setattr(helpers, "project_ready", lambda: tmp_path / "project")
+    project = tmp_path / "project"
+    (project / "outputs" / "runs" / "20261213-073612_stage2-ae").mkdir(parents=True)
+    (project / "outputs" / "runs" / "20261213-073612_stage2-ae" / "results.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    (project / "outputs" / "cache" / "stage3-baseline" / "yolo26s-none").mkdir(parents=True)
+    (project / "outputs" / "archive_source.json").write_text("{}", encoding="utf-8")
+    drive = tmp_path / "drive" / "MyDrive"
+    decoy = drive / "thesis-results-backup"
+    decoy.mkdir(parents=True)
+
+    target = helpers.copy_results_to_drive(project, drive, "thesis-results")
+
+    assert target == drive / "thesis-results"
+    assert (target / "20261213-073612_stage2-ae" / "results.json").is_file()
+    assert (target / "cache" / "stage3-baseline" / "yolo26s-none").is_dir()
+    assert (target / "archive_source.json").is_file()
+    assert list(decoy.iterdir()) == [], "the copy went into a folder it was not given"
+
+
+def test_the_copy_stops_when_the_folder_is_not_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helpers = load_colab_helpers()
+    monkeypatch.delenv(helpers.RESULTS_DIR_ENV, raising=False)
+    project = tmp_path / "project"
+    (project / "outputs" / "runs" / "20261213-073612_stage2-ae").mkdir(parents=True)
+    drive = tmp_path / "drive" / "MyDrive"
+    drive.mkdir(parents=True)
+
+    with pytest.raises(RuntimeError, match="DRIVE_RESULTS_DIR"):
+        helpers.copy_results_to_drive(project, drive)
+
+
+def test_the_setting_is_read_from_the_environment_when_no_name_is_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The configuration cell writes the environment; every later cell reads it there."""
+    helpers = load_colab_helpers()
+    drive = tmp_path / "drive" / "MyDrive"
+    drive.mkdir(parents=True)
+    monkeypatch.setenv(helpers.RESULTS_DIR_ENV, "  thesis-results  ")
+
+    assert helpers.results_folder(drive) == drive / "thesis-results"
 
 
 @pytest.mark.parametrize("name", NOTEBOOK_FILES)
