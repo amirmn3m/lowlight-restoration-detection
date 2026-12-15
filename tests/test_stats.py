@@ -1308,3 +1308,77 @@ def test_a_non_finite_transfer_point_refuses_the_slope_instead_of_dropping_it() 
     assert result["slope"] is None, result
     assert result["refused_points"] == 1, result
     assert "not a finite number" in result["note"], result
+
+
+def test_an_effect_size_is_reported_with_an_interval_that_narrows_with_n() -> None:
+    """A point effect size beside a p-value reads as exact, and it is not.
+
+    The table printed ``+0.62`` for a comparison over 440 images and would have printed
+    the same characters for one over 15. Both effect sizes are now resampled over the
+    paired differences the same way the interval on the mean is, so a row can quote the
+    estimate and how well the sample pins it down.
+    """
+    rng = np.random.default_rng(11)
+    small = list(rng.normal(0.05, 0.10, 20))
+    large = list(rng.normal(0.05, 0.10, 400))
+
+    few = paired_test(small, [0.0] * len(small), label="ae vs none", unit="image",
+                      iterations=500, seed=0, seed_means=[0.05, 0.06])
+    many = paired_test(large, [0.0] * len(large), label="ae vs none", unit="image",
+                       iterations=500, seed=0, seed_means=[0.05, 0.06])
+
+    for test in (few, many):
+        assert test.rank_biserial_interval is not None
+        assert test.dz_interval is not None
+        for interval in (test.rank_biserial_interval, test.dz_interval):
+            assert interval.low <= interval.high
+            assert interval.confidence == 0.95
+            assert "percentile bootstrap" in interval.method
+        # An effect size for this design is bounded; an interval outside those bounds is
+        # not an interval for the quantity the table names.
+        assert -1.0 <= test.rank_biserial_interval.low
+        assert test.rank_biserial_interval.high <= 1.0
+
+    width = lambda test: test.rank_biserial_interval.high - test.rank_biserial_interval.low
+    assert width(many) < width(few) / 2.0, (
+        "twenty times the pairs has to pin the effect size down much more tightly; "
+        f"widths were {width(few):.3f} and {width(many):.3f}"
+    )
+
+
+def test_a_refused_comparison_has_no_effect_interval_to_quote() -> None:
+    """A row that reports no difference must not report an interval for one either."""
+    flat = paired_test([0.02] * 12, [0.0] * 12, label="ae vs none", unit="image",
+                       iterations=200, seed=0, seed_means=[0.02, 0.02])
+    assert flat.verdict == "not evaluable: no variance in the differences"
+    assert flat.rank_biserial_interval is None
+    assert flat.dz_interval is None
+    assert flat.to_dict()["rank_biserial_interval"] is None
+
+
+def test_the_table_prints_the_effect_size_with_its_interval(tmp_path: Path) -> None:
+    """The interval has to reach the report, not only the object it is computed on."""
+    module = pytest.importorskip("scripts.run_stats")
+    rng = np.random.default_rng(5)
+    baseline = rng.uniform(0.2, 0.6, 40)
+    per_image = {
+        "none": list(baseline),
+        "ae(seed=0)": list(baseline + 0.05 + rng.normal(0, 0.01, 40)),
+        "ae(seed=1)": list(baseline + 0.04 + rng.normal(0, 0.01, 40)),
+    }
+    tests = compare_grid(
+        per_image,
+        families={"ae": ["ae(seed=0)", "ae(seed=1)"]},
+        baselines=["none"],
+        unit="image",
+        iterations=300,
+        seed=0,
+    )
+    table = module.comparison_table(tests, "mAP@0.5", "yolo26s")
+    assert "rank_biserial_low" in table.columns
+    row = table.iloc[0]
+    assert not pd.isna(row["rank_biserial_low"])
+    report = module.markdown_report(tmp_path, {"mAP@0.5": table}, [], [], [], 300, 0.95)
+    assert "rank-biserial [95%]" in report
+    cell = f"{row['rank_biserial']:+.2f} [{row['rank_biserial_low']:+.2f}, {row['rank_biserial_high']:+.2f}]"
+    assert cell in report, f"the effect size reached the table without its interval: {cell}"
