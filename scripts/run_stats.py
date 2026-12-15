@@ -640,7 +640,11 @@ def markdown_report(
             if pd.isna(row["rank_biserial"]):
                 effect = "n/a"
             elif pd.isna(row.get("rank_biserial_low")) or pd.isna(row.get("rank_biserial_high")):
-                effect = f"{row['rank_biserial']:+.2f}"
+                # The column header promises a 95% interval. A row whose interval could not be
+                # estimated - fewer than MIN_PAIRS usable resamples - used to print the bare
+                # point under that header, which reads as an exact effect size, the one thing
+                # the interval exists to prevent. The cell says so instead.
+                effect = f"{row['rank_biserial']:+.2f} (no interval)"
             else:
                 effect = (
                     f"{row['rank_biserial']:+.2f} "

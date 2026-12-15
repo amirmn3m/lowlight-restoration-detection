@@ -1549,3 +1549,39 @@ def test_the_image_level_row_is_labelled_descriptive(tmp_path) -> None:
     assert DESCRIPTIVE_VERDICT in row
     assert "images are **not independent replicates**" in report
     assert "No row in this table enters a Holm correction" in report
+
+
+def test_an_effect_size_without_an_interval_says_so_in_the_table(tmp_path) -> None:
+    """The column header promises a 95% interval; a bare point under it reads as exact.
+
+    A rank-biserial whose bootstrap interval could not be estimated - fewer than MIN_PAIRS
+    usable resamples - printed as "+0.62" under a header that says [95%], which is exactly
+    the reading the interval exists to prevent.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    from src.stats import DESCRIPTIVE, Interval, PairedTest
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "run_stats.py"
+    spec = importlib.util.spec_from_file_location("_run_stats_effect", script)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+
+    test = PairedTest(
+        label="ae vs none",
+        unit="image",
+        n=40,
+        mean_difference=0.02,
+        median_difference=0.02,
+        interval=Interval(0.01, 0.03),
+        rank_biserial=0.62,
+        rank_biserial_interval=None,
+        role=DESCRIPTIVE,
+        verdict=DESCRIPTIVE,
+    )
+    table = module.comparison_table([test], "mAP@0.5", "yolo26s")
+    report = module.markdown_report(tmp_path, {"mAP@0.5": table}, [], [], [], 1000, 0.95)
+    assert "+0.62 (no interval)" in report
+    assert "| +0.62 |" not in report
