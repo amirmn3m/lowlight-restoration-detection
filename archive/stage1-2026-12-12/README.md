@@ -20,7 +20,7 @@ Each directory is one run of one script, written the way `outputs/README.md` des
 | `20261212-111151_download` | `scripts/download_data.py` | the download log and the mirrors it used |
 | `20261212-113252_verify` | `scripts/verify_data.py` | `verification.json`: totals, split and per-class checks |
 | `20261212-113259_convert` | `scripts/convert_labels.py` | the conversion report and the label samples |
-| `20261212-113321_datacard` | `scripts/make_data_card.py` | the data card CSVs, the JSON and six figures |
+| `20261212-113321_datacard` | `scripts/make_data_card.py` | the data card CSVs, the JSON and six figures on ExDark (the LOL pair figure was removed: see the licence section of the main README) |
 | `20261212-113742_baseline` | `scripts/run_baseline.py` | `results.csv`, `results_strata.csv`, `results.json`, `summary.md` and the figures |
 | `20261212-115436_benchmark` | `scripts/benchmark_latency.py` | `benchmark.csv`, `benchmark.json`, `benchmark.md` |
 | `20261212-115610_detection_grid` | `scripts/make_detection_grid.py` | `figures/fig_detection_grid.png` |
