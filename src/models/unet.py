@@ -26,8 +26,10 @@ the same range the dataloader produces. That keeps PSNR, SSIM and L1 in one
 space, with no rescaling between training and evaluation to get wrong.
 
 The VAE's latent is a spatial map, not a vector: the bottleneck is
-``channels[-1] x H/4 x W/4``, the head produces two of those maps, and the KL
-term is averaged per latent element. A vector latent would need a fully connected
+``channels[-1] x H/8 x W/8`` (three down blocks halve the resolution three
+times), the head produces two of those maps, and the KL is summed over the latent
+dimensions and averaged over the batch - the textbook formulation, in
+``src.losses.kl_divergence``. A vector latent would need a fully connected
 head and would break the shared backbone, which is the one thing this design
 cannot give up.
 """
