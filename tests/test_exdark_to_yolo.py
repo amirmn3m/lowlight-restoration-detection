@@ -242,3 +242,24 @@ def test_reconverting_removes_a_frame_that_left_its_split(config: Config, tmp_pa
     assert not (config.paths.exdark_coco / "images" / "test" / dropped).exists()
     ground_truth = build_ground_truth(config, LOGGER)
     assert dropped.split(".")[0] not in {path.stem for path in ground_truth.image_paths}
+
+
+def test_label_anomalies_counts_what_a_run_would_drop_or_double(tmp_path: Path) -> None:
+    """Two annotations that a run silently loses or double-counts, counted by file and line."""
+    from src.data.exdark_to_yolo import label_anomalies
+
+    labels = tmp_path / "labels"
+    labels.mkdir()
+    (labels / "a.txt").write_text("2 0.5 0.5 0.2 0.2\n2 0.5 0.5 0.2 0.2\n99 0.5 0.5 0.2 0.2\n")
+    (labels / "b.txt").write_text("3 0.5 0.5 0.2 0.2\n")
+
+    found = label_anomalies(labels, range(12))
+
+    assert found["duplicate"] == 1
+    assert found["out_of_range"] == 1
+    assert found["duplicate_files"] == ["a.txt:2"]
+    assert found["out_of_range_files"] == ["a.txt:3"]
+
+    # The COCO-space tree is written in COCO ids, so the same file is clean when those are
+    # the classes the split scores: a range check would call every class above 11 an error.
+    assert label_anomalies(labels, [2, 3, 99])["out_of_range"] == 0

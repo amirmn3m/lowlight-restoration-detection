@@ -801,6 +801,10 @@ def main(argv: list[str] | None = None) -> int:
                 for key, entry in baseline_reproduction.items()
             },
             "per_image_rows": len(entries),
+            # Annotations the split holds but no row uses as written: an out-of-range class
+            # id is dropped from the ground truth and a repeated box is counted twice. In
+            # the summary so it cannot stay in a log nobody reads.
+            "label_anomalies": gt.anomalies,
         },
     )
     return 0

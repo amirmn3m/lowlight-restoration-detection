@@ -26,7 +26,7 @@ from tqdm import tqdm  # noqa: E402
 from src.constants import IMAGE_EXTENSIONS, LIGHTING_TYPES  # noqa: E402
 from src.imaging import open_image  # noqa: E402
 from src.logging_utils import write_json  # noqa: E402
-from src.data.exdark_to_yolo import load_lighting  # noqa: E402
+from src.data.exdark_to_yolo import label_anomalies, load_lighting  # noqa: E402
 from src.data.exclusions import split_membership  # noqa: E402
 from src.plots import (  # noqa: E402
     apply_style,
@@ -240,6 +240,7 @@ def build_exdark_data_card(
 
     image_frames: list[pd.DataFrame] = []
     class_frames: list[pd.DataFrame] = []
+    anomalies: dict[str, dict[str, Any]] = {}
     for split in SPLIT_ORDER:
         images_dir = yolo_root / "images" / split
         labels_dir = yolo_root / "labels" / split
@@ -255,6 +256,10 @@ def build_exdark_data_card(
         )
         image_frames.append(frame)
         class_frames.append(per_class)
+        # Annotations a run will not use as written: an out-of-range class id is dropped from
+        # the ground truth and a repeated box is counted twice. Carried in the card so the
+        # number sits beside the counts it distorts.
+        anomalies[str(split)] = label_anomalies(labels_dir, range(len(class_names)))
 
     if not image_frames:
         raise FileNotFoundError(f"no split directories found under {yolo_root}")
@@ -342,6 +347,7 @@ def build_exdark_data_card(
             name: int(per_class.loc[per_class["class_name"] == name, "boxes"].sum())
             for name in class_names
         },
+        "label_anomalies": anomalies,
         "csv": {key: str(path) for key, path in csv_paths.items()},
         "figures": [str(path) for path in figure_paths],
     }

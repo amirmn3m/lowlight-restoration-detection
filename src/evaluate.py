@@ -62,7 +62,11 @@ from src.crosscheck import (  # noqa: E402
     score_with_ultralytics,
     ultralytics_per_class,
 )
-from src.data.exdark_to_yolo import build_coco_space_dataset, count_boxes_per_class  # noqa: E402
+from src.data.exdark_to_yolo import (  # noqa: E402
+    build_coco_space_dataset,
+    count_boxes_per_class,
+    label_anomalies,
+)
 from src.logging_utils import log_mapping, write_json, write_text  # noqa: E402
 from src.metrics import (  # noqa: E402
     COCO_IOU_THRESHOLDS,
@@ -280,6 +284,9 @@ class GroundTruthIndex:
     classes: list[np.ndarray]
     brightness: np.ndarray
     image_area: np.ndarray
+    #: Annotations the split holds but a run will not use as written; see
+    #: :func:`src.data.exdark_to_yolo.label_anomalies`. Empty for a clean tree.
+    anomalies: dict[str, Any] = field(default_factory=dict)
 
     @property
     def instances(self) -> int:
@@ -510,6 +517,24 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
         )
     if not paths:
         raise RuntimeError(f"no labelled images found in {labels_dir}")
+    anomalies = label_anomalies(labels_dir, sorted(set(EXDARK_TO_COCO_ID.values())))
+    if anomalies["out_of_range"]:
+        logger.warning(
+            "%d annotated box(es) carry a class id outside the twelve ExDark classes and "
+            "are not in the ground truth at all (%s). A conversion that shifted the ids would "
+            "look like this; check the labels before the numbers mean anything: "
+            "python scripts/verify_data.py",
+            anomalies["out_of_range"],
+            ", ".join(anomalies["out_of_range_files"][:5]) or "no file named",
+        )
+    if anomalies["duplicate"]:
+        logger.warning(
+            "%d annotation(s) repeat a box already written in the same file and are counted "
+            "twice (%s): the instance count is inflated and the second copy can never be "
+            "matched, so recall is quietly lower than it should be",
+            anomalies["duplicate"],
+            ", ".join(anomalies["duplicate_files"][:5]) or "no file named",
+        )
     logger.info(
         "ground truth: %d images, %d annotated objects, mean luminance %.3f",
         len(paths),
@@ -522,6 +547,7 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
         classes=classes,
         brightness=np.asarray(brightness, dtype=np.float64),
         image_area=np.asarray(areas, dtype=np.float64),
+        anomalies=anomalies,
     )
 
 
