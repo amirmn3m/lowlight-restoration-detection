@@ -455,6 +455,19 @@ def mde_row(
     return row
 
 
+def _frame_count(rows: Sequence[dict[str, Any]]) -> str:
+    """How many paired frames these rows were computed on, as a phrase.
+
+    The sentence this fills used to say "these 2,563 frames" whatever had been measured, which is
+    the size of the full test split and not of this table: a row measured on a subset, or on a
+    split that changed, carried a count that came from nothing in the file.
+    """
+    counts = sorted({int(row["pairs"]) for row in rows if row.get("pairs")})
+    if not counts:
+        return "the frames it was computed on"
+    return "these " + " / ".join(f"{count:,}" for count in counts) + " frames"
+
+
 def mde_markdown(
     rows: Sequence[dict[str, Any]],
     *,
@@ -559,7 +572,7 @@ def mde_markdown(
     lines.append(
         "* **The variance is the study's own.** The standard deviation is estimated from the "
         "same frames the effect is measured on, so the MDE is itself an estimate with "
-        "sampling error. It is a design statement about these 2,563 frames, not a guarantee "
+        f"sampling error. It is a design statement about {_frame_count(rows)}, not a guarantee "
         "about a different split."
     )
     lines.append("")
