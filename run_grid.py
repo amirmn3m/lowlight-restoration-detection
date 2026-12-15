@@ -3,9 +3,9 @@
 
     python run_grid.py
 
-That is the whole thing. It runs the six steps the paper's table needs, in order, and it is
-safe to run again after a crash: every step that can be resumed is resumed, and the steps that
-cannot are cheap enough to repeat.
+That is the whole thing. It runs the seven steps the paper's table and its figures need, in
+order, and it is safe to run again after a crash: every step that can be resumed is resumed, and
+the steps that cannot are cheap enough to repeat.
 
     1  the data       download (skipped when present), verify, convert the labels, hash every
                       image into data/manifest.json
@@ -15,6 +15,9 @@ cannot are cheap enough to repeat.
     5  the detection  yolo26s on the raw, gamma and CLAHE frames and on the frames restored by
                       the three families and the two published arms
     6  the statistics the paired tests, the intervals and the transfer coefficients
+    7  the figures    the dataset's descriptive figures, the detection grid and the Stage 3 grid,
+                      each drawn into a run directory of its own under outputs/runs, beside the
+                      numbers it describes
 
 What it does not do, on purpose:
 
@@ -27,6 +30,13 @@ What it does not do, on purpose:
   person running it, not something to fix quietly here.
 * It does not fall back to the CPU. ``--device cuda`` is the default and a machine without a
   visible GPU stops at the first check with what to do about it.
+* It draws the figures its own results produce, and only those. The Stage 1 baseline figures
+  (``scripts/run_baseline.py``) and the latency figure (``scripts/benchmark_latency.py``) belong
+  to measurement stages of their own: the baseline figures describe the native-size rows the
+  paper does not compare against, and the latency table is machine specific. Running either here
+  would add a second, differently scoped measurement to a grid that is already the paper's table.
+  Training curves and the per-row detection figures are not missing: they are written by the
+  training and Stage 3 steps themselves, inside the run directories those steps create.
 
 Every step is a subprocess of the project's own scripts, with this script's arguments, so the
 commands are exactly the ones in the README and the notebook. Nothing is reimplemented here.
@@ -737,11 +747,11 @@ def _baseline_rows(path: Path) -> list[dict]:
         return [row for row in csv.DictReader(handle)]
 
 
-def stage3_step(args: argparse.Namespace) -> Path:
-    banner("5", "the detector on raw, gamma, CLAHE and restored frames")
-    runs = runs_root(args)
+def checkpoint_dirs(args: argparse.Namespace) -> list[Path]:
+    """The finished Stage 2 run directory of each family, as this grid measured them."""
     from src.config import load_config, recipe_fingerprint
 
+    runs = runs_root(args)
     recipe = recipe_fingerprint(load_config(ROOT / CONFIG, overrides(args)))
     epochs = 1 if args.smoke else EPOCHS
     checkpoints: list[Path] = []
@@ -749,12 +759,19 @@ def stage3_step(args: argparse.Namespace) -> Path:
         run = completed_training_run(runs, family, recipe, epochs)
         if run is None:
             raise StepFailed(
-                f"step 5 (checkpoints)",
+                "the checkpoints",
                 2,
                 f"there is no finished {family} run of the approved recipe under {runs}. Step 3 "
                 "should have produced one; run this command again and it will train it.",
             )
         checkpoints.append(run)
+    return checkpoints
+
+
+def stage3_step(args: argparse.Namespace) -> Path:
+    banner("5", "the detector on raw, gamma, CLAHE and restored frames")
+    runs = runs_root(args)
+    checkpoints = checkpoint_dirs(args)
     say("checkpoints:")
     for path in checkpoints:
         say(f"  {path.name}")
@@ -833,9 +850,186 @@ def stats_step(args: argparse.Namespace, stage3_run: Path) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
+# step 7: the figures
+# ---------------------------------------------------------------------------------------------
+def _run_names(runs: Path) -> set[str]:
+    """The run directories that are already there, so a step's own directory can be told apart."""
+    return {path.name for path in runs.iterdir() if path.is_dir()} if runs.is_dir() else set()
+
+
+def _newest_run(runs: Path, before: set[str], suffix: str) -> Path | None:
+    """The run directory a figure step just wrote: new since ``before``, ending in ``suffix``."""
+    if not runs.is_dir():
+        return None
+    fresh = [
+        path
+        for path in runs.iterdir()
+        if path.is_dir() and path.name not in before and path.name.endswith(suffix)
+    ]
+    return sorted(fresh)[-1] if fresh else None
+
+
+def _figure_paths(run_dir: Path | None) -> list[Path]:
+    """Every figure under one run directory, wherever inside it the script put them."""
+    if run_dir is None:
+        return []
+    return sorted(Path(run_dir).glob("**/fig_*.png"))
+
+
+def measured_checkpoints(stage3_run: Path) -> list[Path]:
+    """The Stage 2 run directories whose rows the Stage 3 run actually measured.
+
+    Read from the Stage 3 run's own per-image index rather than from the runs tree: a column of
+    the Stage 3 grid has to be a checkpoint whose row the statistics just analysed, and a newer
+    run the grid did not measure must never become a column. Each restoration row's per-image
+    cache lives inside the run it came from (``<stage2-run>/stage3/<detector>__<checkpoint>``),
+    so the row names its own directory. A row whose cache is not inside a Stage 2 run - the two
+    published arms keep theirs in the Stage 3 run - is not a column of this figure.
+    """
+    index = Path(stage3_run) / "per_image.json"
+    if not index.is_file():
+        return []
+    try:
+        rows = json.loads(index.read_text(encoding="utf-8")).get("rows") or []
+    except (OSError, ValueError):
+        return []
+    found: dict[str, Path] = {}
+    for row in rows:
+        if str(row.get("kind") or "") != "restoration":
+            continue
+        cache = Path(str(row.get("cache") or ""))
+        if not cache.name:
+            continue
+        run = cache.parent.parent
+        if not (run / "results.json").is_file():
+            continue
+        found[run.name] = run
+    return [found[name] for name in sorted(found)]
+
+
+def draw_step(
+    args: argparse.Namespace,
+    runs: Path,
+    script: str,
+    argv: list[str],
+    *,
+    suffix: str,
+    name: str,
+    advice: str,
+) -> list[Path]:
+    """Run one figure script and report the figures it wrote.
+
+    Same shape as every other step - a subprocess of the project's own script, its output in our
+    log, and a named failure carrying what to do next - with one difference: a figure script
+    writes a run directory of its own, so the figures are found by diffing the runs tree around
+    the call instead of assumed from a fixed path.
+    """
+    before = _run_names(runs)
+    code = child(script, [*argv, *override_flags(args)], args=args, step=script)
+    if code != 0:
+        raise StepFailed(name, code, advice)
+    run_dir = _newest_run(runs, before, suffix)
+    figures = _figure_paths(run_dir)
+    if not figures:
+        raise StepFailed(
+            name,
+            1,
+            f"it exited 0 but wrote no figure under a new {suffix} run directory in {runs}, which "
+            "should be impossible. Do not put a figure in the paper until this is understood.",
+        )
+    say("")
+    for path in figures:
+        say(f"   figure: {path}")
+    return figures
+
+
+def figures_step(args: argparse.Namespace, stage3_run: Path) -> list[Path]:
+    """Draw the paper's figures, each beside the run it describes.
+
+    A figure is an artifact of the run that produced the numbers it draws, so every one of these
+    lands in a run directory of its own under ``outputs/runs`` - ``<stamp>_datacard``,
+    ``<stamp>_detection_grid``, ``<stamp>_stage3-grid`` - next to the results it belongs to, and
+    never in a figures tree of its own.
+
+    The two detection grids draw from a Stage 3 run, so they run after the statistics, and the
+    Stage 3 grid draws exactly the checkpoints that run measured. The data card describes the
+    whole dataset, so it is gated like the download and the verification: a smoke run has four
+    synthetic frames and no dataset to describe.
+    """
+    banner("7", "the figures")
+    runs = runs_root(args)
+    say(f"the Stage 3 run these figures describe: {stage3_run}")
+    written: list[Path] = []
+
+    if args.smoke:
+        say("")
+        say("the data card is skipped in a smoke run: it describes the whole dataset, and four "
+            "synthetic frames would be a figure of noise. The two detection grids below draw from "
+            "whatever tree this run measured, so they do run.")
+    else:
+        written += draw_step(
+            args,
+            runs,
+            "make_data_card.py",
+            [],
+            suffix="_datacard",
+            name="the data card",
+            advice=(
+                "The data card only reads the converted dataset and writes a new run directory, so "
+                "nothing measured is lost. The log names the image or the file it could not read; "
+                "the tree it reads is the one scripts/convert_labels.py produced in step 1, and "
+                "running the same command again is safe."
+            ),
+        )
+
+    checkpoints = measured_checkpoints(stage3_run)
+    if not checkpoints:
+        checkpoints = checkpoint_dirs(args)
+        say("")
+        say(f"the Stage 3 run's per-image index names no Stage 2 run; falling back to the "
+            f"{len(checkpoints)} checkpoint(s) this grid trained")
+
+    written += draw_step(
+        args,
+        runs,
+        "make_detection_grid.py",
+        [],
+        suffix="_detection_grid",
+        name="the detection grid",
+        advice=(
+            "It only draws: it runs the frozen detector over a handful of frames and writes a new "
+            "run directory, so nothing measured is lost and running the same command again is "
+            "safe. If it failed on the detector weights, the log names the download that failed; "
+            "ultralytics fetches them on first use."
+        ),
+    )
+    say("")
+    say(f"the Stage 3 grid draws the {len(checkpoints)} checkpoint(s) the statistics analysed:")
+    for path in checkpoints:
+        say(f"  {path.name}")
+    written += draw_step(
+        args,
+        runs,
+        "make_stage3_grid.py",
+        ["--checkpoints", *[str(path) for path in checkpoints]],
+        suffix="_stage3-grid",
+        name="the Stage 3 grid",
+        advice=(
+            "It only draws: it restores a handful of frames with the checkpoints this grid trained "
+            "and writes a new run directory, so nothing measured is lost and running the same "
+            "command again is safe. If it failed loading a checkpoint, the log names the run "
+            "directory it could not read."
+        ),
+    )
+    return written
+
+
+# ---------------------------------------------------------------------------------------------
 # the summary
 # ---------------------------------------------------------------------------------------------
-def summarise(args: argparse.Namespace, stage3_run: Path | None, started: float) -> None:
+def summarise(
+    args: argparse.Namespace, stage3_run: Path | None, figures: list[Path], started: float
+) -> None:
     say("")
     say("=" * 78)
     say(f"done in {clock(time.time() - started)}")
@@ -854,6 +1048,11 @@ def summarise(args: argparse.Namespace, stage3_run: Path | None, started: float)
         report = sorted(runs.glob("*_stage4"))
         if report:
             say(f"the statistics report: {report[-1]}")
+    if figures:
+        say("")
+        say(f"the figures ({len(figures)}), each in the run directory that produced it:")
+        for path in figures:
+            say(f"  {path}")
     say("")
     say("These are one-checkpoint-per-family measurements at one seed: the between-seed spread, "
         "the seed-level transfer coefficient and any three-condition verdict are not evaluable "
@@ -872,6 +1071,7 @@ def main(argv: list[str] | None = None) -> int:
         args.allow_cpu = True
     started = time.time()
     stage3_run: Path | None = None
+    figures: list[Path] = []
     try:
         gate(args)
         data_step(args)
@@ -881,6 +1081,7 @@ def main(argv: list[str] | None = None) -> int:
         test_step(args)
         stage3_run = stage3_step(args)
         stats_step(args, stage3_run)
+        figures = figures_step(args, stage3_run)
     except StepFailed as failure:
         say("")
         say("=" * 78)
@@ -894,7 +1095,7 @@ def main(argv: list[str] | None = None) -> int:
         say("")
         say("interrupted. Run the same command again to continue from where this stopped.")
         return 130
-    summarise(args, stage3_run, started)
+    summarise(args, stage3_run, figures, started)
     return 0
 
 

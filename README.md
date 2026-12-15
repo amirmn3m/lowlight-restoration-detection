@@ -48,15 +48,23 @@ One command then runs the whole grid, in order, and is safe to run again after a
 python run_grid.py
 ```
 
-It runs the six steps as subprocesses of this project's own scripts, so the commands are exactly
+It runs the seven steps as subprocesses of this project's own scripts, so the commands are exactly
 the ones section 3 lists: the data (download when absent, verify, convert the labels, hash every image into a manifest), a
 one-step VRAM probe per family, training ae, vae and gan at seed 0 for 100 epochs each with
 resume, `eval15` once per trained model, the frozen detector on the raw, gamma, CLAHE and
-restored frames, and finally the paired statistics. That is three training runs and five
+restored frames, the paired statistics, and then the figures: the dataset's descriptive figures,
+the detection grid and the Stage 3 grid, each drawn into a run directory of its own under
+`outputs/runs` beside the numbers it describes. That is three training runs and five
 restoration rows - the three families and the two published arms - plus the three baseline
 variants re-measured at the same working size, at one seed, on `yolo26s`; the timing table in
 section 6 is for exactly this grid. It stops before training if the recipe in
 `configs/stage2_strong_stable.yaml` is not the approved one.
+
+The figures the training and Stage 3 steps write themselves - the per-epoch curves, the restored
+samples, the precision-recall curves and the confusion matrices - land inside the run directory
+of the step that produced them, so the figure step only adds the three that need their own run:
+the data card, the detection grid and the Stage 3 grid. A `--smoke` run skips the data card, which
+describes the whole dataset, and still draws both grids from its synthetic tree.
 
 **The grid measures one detector.** `run_grid.py` runs `yolo26s` only. The reference detector
 `yolo11s` is a deferred cross-check, not part of the grid: a second detector would double the
@@ -1034,7 +1042,19 @@ has not produced yet.
 | Image-level transfer coefficient: change in AP against change in BRISQUE, paired by image over the 2,563 frames, with LPIPS as the secondary axis and the sign check | `scripts/run_stats.py` | `<stamp>_stage4/stats.json` (`image_level`) and `stats.md` | does not exist yet |
 | Family-by-seed transfer coefficient: change in mAP against change in LPIPS at one point per family per seed | `scripts/run_stats.py` | `<stamp>_stage4/stats.json` (`transfer_coefficients`) | does not exist yet, and with one seed it is a cross-family slope |
 | Baseline reproduction: the re-measured baseline against the Stage 1 row, field by field | `scripts/run_stage3.py` | `<stamp>_stage3/baseline_reproduction.csv` and `.json` | does not exist yet |
-| The figures: baseline curves and confusion matrices, the detection grid, the Stage 3 grid | `run_baseline.py`, `make_detection_grid.py`, `make_stage3_grid.py` | `<stamp>_baseline/figures/...`, `<stamp>_detection_grid/figures/fig_detection_grid.png`, `<stamp>_stage3-grid/figures/fig_stage3_grid.png` | the Stage 1 figures exist (section 16); the Stage 3 grid does not |
+| The figures: the dataset's descriptive panels - per-class counts, brightness histogram, image sizes, box density, label distribution, lighting, LOL pair brightness | `scripts/make_data_card.py`, run by `run_grid.py`'s figure step | `<stamp>_datacard/exdark/fig_*.png`, `<stamp>_datacard/lol/fig_*.png` | measured on the real data; the 12 December copy is in `archive/stage1-2026-12-12/` (section 16), and a grid run draws them again |
+| Training curves and restored samples, per family and seed | `scripts/train_restoration.py`, inside the training step | `<stamp>_stage2-<family>/figures/fig_training_<family>_s<seed>.png` and `fig_samples_<family>_s<seed>.png` | drawn by every training run; the amp-off grid has not run |
+| Per-row detection curves and confusion matrices: precision-recall, F1 against confidence, the confusion matrix raw and normalised | `scripts/run_stage3.py`, inside the Stage 3 step | `<stamp>_stage3/figures/`, and each row's `<stage2-run>/stage3/<detector>__<checkpoint>/figures/` | does not exist yet |
+| The detection grid: the same scenes raw, gamma and CLAHE, the detector's boxes drawn on each | `scripts/make_detection_grid.py`, run by `run_grid.py`'s figure step after the statistics | `<stamp>_detection_grid/figures/fig_detection_grid.png` | the 12 December grid is in `archive/stage1-2026-12-12/20261212-115610_detection_grid/`; a grid run draws it again, from its own scenes |
+| The Stage 3 grid: the same scenes raw and restored, boxes drawn on each, one column per trained restorer | `scripts/make_stage3_grid.py`, run by `run_grid.py`'s figure step after the statistics, with the checkpoints the Stage 3 run measured | `<stamp>_stage3-grid/figures/fig_stage3_grid.png` | does not exist yet: it needs an amp-off Stage 3 run to draw from |
+| Baseline curves and confusion matrices at native frame size | `scripts/run_baseline.py` | `<stamp>_baseline/figures/...` | the 12 December figures are in `archive/stage1-2026-12-12/20261212-113742_baseline/`; not part of the grid |
+
+The figure step draws the figures whose numbers come from the grid's own runs: the data card, the
+detection grid and the Stage 3 grid. It does not draw the Stage 1 baseline figures or the latency
+figure, because those belong to `run_baseline.py` and `benchmark_latency.py`, measurement stages of
+their own: the baseline rows they describe are the native-size ones the paper does not compare
+against, and the latency table is machine specific. Training curves and per-row detection figures
+are not missing either - the training and Stage 3 steps write them into their own run directories.
 
 One distinction in that table is easy to get wrong. The baseline lines printed at the top of
 `stage3_table.md` are read from a Stage 1 baseline run's `results.csv`
