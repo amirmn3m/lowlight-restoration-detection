@@ -37,7 +37,6 @@ from src.data.exdark_to_yolo import (
     SPLITS,
     ConversionError,
     annotation_source_path,
-    load_classlist,
     load_coco_annotations,
     load_exdark_annotations,
     normalise_box,
