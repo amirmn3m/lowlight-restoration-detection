@@ -437,7 +437,7 @@ def write_data_yaml(path: Path, root: Path, class_names: Sequence[str], splits: 
     paths in ways that depend on the working directory, which is exactly the kind
     of silent difference that ruins a comparison.
     """
-    document = {"path": str(root)}
+    document: dict[str, object] = {"path": str(root)}
     for split in splits:
         document[split] = f"images/{split}"
     document["nc"] = len(class_names)
