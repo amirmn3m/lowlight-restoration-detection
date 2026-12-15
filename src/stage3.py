@@ -1713,7 +1713,7 @@ def table_markdown(table: dict[str, Any]) -> str:
             "restoration row is the frame that goes into the detector."
         ),
         "",
-        "| detector | frame | seeds | mAP@0.5 | mAP@0.5:0.95 | images |",
+        "| detector | frame | seed ids | mAP@0.5 | mAP@0.5:0.95 | images |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
     models = table.get("models") or []
@@ -1789,7 +1789,7 @@ def table_markdown(table: dict[str, Any]) -> str:
                 "on that row rests on."
             ),
             "",
-            "| detector | frame | alpha | seeds | mAP@0.5 | mAP@0.5:0.95 | frames changed |",
+            "| detector | frame | alpha | seed ids | mAP@0.5 | mAP@0.5:0.95 | frames changed |",
             "| --- | --- | --- | --- | --- | --- | --- |",
         ]
         for entry in sorted(
