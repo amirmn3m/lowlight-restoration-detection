@@ -1943,3 +1943,165 @@ def test_an_image_with_no_label_file_is_named_rather_than_silently_dropped(
     assert len(ground_truth.image_paths) == 2
     assert ground_truth.anomalies["missing_label_files"] == 1
     assert ground_truth.anomalies["missing_label_examples"] == [victim.stem]
+
+
+# --------------------------------------------------------------------------------------
+# load_restoration: which weights produced the number. Every other test stubs the arm, so
+# the one decision the whole paper rests on had no test of its own.
+# --------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def trained_ae_run(tmp_path: Path) -> Path:
+    """A real Stage 2 run on synthetic pairs: last.pt, best.pt, results.json, config.yaml."""
+    from src.data.synthetic import build_synthetic_lol
+    from src.train import train_family
+
+    data_root = tmp_path / "data"
+    build_synthetic_lol(
+        data_root / "raw" / "lol" / "lol_dataset", train_pairs=6, val_pairs=3, size=(96, 64)
+    )
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage2.yaml",
+        [
+            f"paths.data_root={data_root}",
+            "device=cpu",
+            "num_workers=0",
+            "stage2.restoration.batch=2",
+            "stage2.restoration.eval_batch=2",
+            "stage2.restoration.data.patch_size=64",
+            'stage2.restoration.data.split_file=""',
+            "stage2.restoration.data.val_count=2",
+            "stage2.restoration.preview_images=1",
+            "stage2.restoration.epochs=1",
+            "stage2.restoration.loss.perceptual_pretrained=false",
+            "stage2.restoration.eval_lpips=false",
+        ],
+    )
+    run_dir = tmp_path / "run"
+    train_family("ae", 0, config, get_logger("test-stage3"), run_dir)
+    return run_dir
+
+
+def test_load_restoration_reads_the_checkpoint_the_row_names(trained_ae_run: Path, monkeypatch) -> None:
+    """``which`` has to decide the file, and the weights have to be the ones in that file.
+
+    ``last`` and ``best`` are two different files and a Stage 2 run can keep them apart (its
+    primary row is the last epoch, its secondary the best one). A loader that ignored
+    ``which``, or that fell back to the other file when one was missing, would measure a
+    model the row does not name - and nothing downstream compares the file with the record.
+    """
+    import src.stage3 as stage3
+
+    opened: list[str] = []
+    real_load_payload = stage3.load_payload
+
+    def recording(path, *args, **kwargs):
+        opened.append(Path(path).name)
+        return real_load_payload(path, *args, **kwargs)
+
+    monkeypatch.setattr(stage3, "load_payload", recording)
+
+    model, info = stage3.load_restoration(trained_ae_run, "last", device="cpu")
+    assert opened == ["last.pt"], opened
+    assert info.which == "last"
+    assert info.run_dir == trained_ae_run
+    assert info.family == "ae"
+    assert info.epoch >= 1
+    assert info.parameters > 0
+    assert model.training is False
+    assert all(not parameter.requires_grad for parameter in model.parameters())
+    # The record describes the file: the hash is of the weights that were just loaded.
+    assert info.weights_sha256 == stage3.state_dict_sha256(model.state_dict())
+
+    opened.clear()
+    _, best = stage3.load_restoration(trained_ae_run, "best", device="cpu")
+    assert opened == ["best.pt"], opened
+    assert best.which == "best"
+    assert best.weights_sha256 == stage3.state_dict_sha256(
+        stage3.load_restoration(trained_ae_run, "best", device="cpu")[0].state_dict()
+    )
+
+
+def test_load_restoration_takes_the_weights_the_run_reported(trained_ae_run: Path) -> None:
+    """EMA when the run kept one, the raw weights otherwise: the Stage 2 table's own choice.
+
+    The Stage 2 table reports the EMA average when the config keeps one, so a Stage 3 row
+    measured from the raw weights would be a different model from the one the table
+    describes, and both would look right.
+    """
+    import src.stage3 as stage3
+    from src.checkpoint import load_payload
+
+    payload = load_payload(trained_ae_run / "last.pt", device="cpu")
+    run_config = stage3.read_run_config(trained_ae_run)
+    expected = "ema" if run_config.stage2.restoration.optimizer.ema else "raw"
+
+    model, info = stage3.load_restoration(trained_ae_run, "last", device="cpu")
+
+    assert info.weights == expected
+    reference = stage3._load_state(payload, expected)[0]
+    for name, tensor in model.state_dict().items():
+        assert torch.equal(tensor, reference[name]), name
+
+
+def test_load_restoration_refuses_a_family_the_run_does_not_list(
+    trained_ae_run: Path, monkeypatch
+) -> None:
+    """A checkpoint's family has to be one the run's own config names, or it is not that run.
+
+    The architecture is built from the run's config, so a family the config does not list is
+    a checkpoint from somewhere else: loading it would either fail obscurely or build the
+    wrong network and quietly measure something that is not the row.
+    """
+    import src.stage3 as stage3
+
+    real = stage3.read_run_config
+
+    def only_vae(run_dir):
+        import dataclasses
+
+        config = real(run_dir)
+        restoration = dataclasses.replace(config.stage2.restoration, families=("vae",))
+        stage2 = dataclasses.replace(config.stage2, restoration=restoration)
+        return dataclasses.replace(config, stage2=stage2)
+
+    monkeypatch.setattr(stage3, "read_run_config", only_vae)
+
+    with pytest.raises(ValueError, match=r"holds a 'ae' run, which that run's config does not list"):
+        stage3.load_restoration(trained_ae_run, "last", device="cpu")
+
+
+def test_load_restoration_refuses_a_checkpoint_the_run_did_not_write(trained_ae_run: Path) -> None:
+    """The record and the file have to agree: a swapped checkpoint is refused, not measured.
+
+    ``verify_digest`` is the only thing tying a row's number to the bytes it came from, and
+    nothing exercised it through this loader.
+    """
+    import shutil
+
+    from src.checkpoint import CheckpointError
+
+    copy = trained_ae_run.parent / "swapped"
+    shutil.copytree(trained_ae_run, copy)
+    # A valid checkpoint from the same run, in the other file's place: the payload loads, so
+    # only the digest can tell that this is not the file the run recorded under that name.
+    shutil.copy2(trained_ae_run / "best.pt", copy / "last.pt")
+
+    with pytest.raises(CheckpointError):
+        import src.stage3 as stage3
+
+        stage3.load_restoration(copy, "last", device="cpu")
+
+
+def test_load_restoration_refuses_a_checkpoint_name_it_does_not_have(trained_ae_run: Path) -> None:
+    """``which`` is not free text: an unknown name names the two that exist."""
+    import src.stage3 as stage3
+
+    with pytest.raises(ValueError, match=r"unknown checkpoint 'middle'"):
+        stage3.load_restoration(trained_ae_run, "middle", device="cpu")
+
+    empty = trained_ae_run.parent / "empty"
+    empty.mkdir()
+    with pytest.raises(FileNotFoundError, match=r"last\.pt does not exist"):
+        stage3.load_restoration(empty, "last", device="cpu")
