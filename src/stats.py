@@ -1648,9 +1648,9 @@ def as_descriptive(test: PairedTest) -> PairedTest:
     test.p_adjusted = None
     test.holm_tests = None
     test.reasons = [
-        "the images in one arm were all produced by one training run, so they are not "
-        "independent replicates and the signed-rank p describes this split rather than the "
-        "family; the mean difference and its interval are descriptive statistics and no claim "
-        "rests on this row"
+        "the arm is the family's mean over its seeds at each image, so its spread is smaller "
+        "than any single run's and the images are not independent replicates; the signed-rank p "
+        "describes this split rather than the family, and the mean difference and its interval "
+        "are descriptive statistics that no claim rests on"
     ]
     return test
