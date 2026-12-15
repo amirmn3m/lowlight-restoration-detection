@@ -1181,13 +1181,16 @@ def _markdown_summary(
 ) -> str:
     """A markdown report ready to be pasted into a thesis draft."""
     confidence = int(round(float(cfg.evaluation.bootstrap_confidence) * 100))
+    # The classes the split actually annotates: the sentence said "12 classes" whatever the
+    # ground truth held, and a class with no annotated object has no AP to report.
+    present_classes = sum(1 for value in gt_instances.values() if value)
     lines = [
         "# Stage 1 baseline: frozen COCO detector on raw ExDark",
         "",
         (
             f"Protocol A (frozen detector), ExDark `{cfg.baseline.split}` split, "
             f"{sum(gt_instances.values())} annotated objects over "
-            f"{sum(1 for value in gt_instances.values() if value)} classes, "
+            f"{present_classes} class{'es' if present_classes != 1 else ''}, "
             f"imgsz {cfg.baseline.imgsz}, conf {cfg.baseline.conf}, NMS IoU {cfg.baseline.iou}."
         ),
         "",
