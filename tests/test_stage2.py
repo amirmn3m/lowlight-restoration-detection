@@ -244,7 +244,8 @@ def test_the_guard_fires_when_the_loss_explodes(stage2_config, tmp_path: Path) -
         {"epoch": 2.0, "train_loss": 6.0, "val_psnr": 10.0},
     ]
     reason = trainer._guard_reason()
-    assert reason is not None and "explode" in reason.lower() or "more than" in reason
+    assert reason is not None
+    assert "explode" in reason.lower() or "more than" in reason
 
 
 def test_the_guard_does_not_fire_on_a_plateau(stage2_config, tmp_path: Path) -> None:
