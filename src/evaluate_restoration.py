@@ -12,6 +12,15 @@ which may have moved on since.
 Reported weights: the EMA average when the run kept one (that is what the run
 reported during training and what the checkpoint holds under ``ema``), otherwise
 the raw generator weights. Which one was used is written into every row.
+
+Measured on the network's own output, not on a saved frame: PSNR, SSIM and LPIPS are
+computed on ``model(low).restored`` exactly as it leaves the network, without clamping
+to ``[0, 1]`` first. Stage 3 does clamp (``src/stage3.py``), because it has to write an
+8-bit frame for the detector to read, so the frame the detector sees and the frame these
+metrics describe differ wherever the restorer overshoots. The training loop's validation
+pass (``src/train.py``) measures the unclamped tensor too, so the validation and test
+tables agree with each other; a reader who recomputes PSNR from the saved Stage 3 frames
+gets the clamped value, which is slightly different and not the one in the table.
 """
 
 from __future__ import annotations
