@@ -164,3 +164,93 @@ def test_the_two_names_for_a_text_or_json_write_are_both_atomic(tmp_path: Path) 
         logging_utils.write_json(tmp_path / "results.json", {"ok": True})
 
     assert calls == ["summary.md", "results.json"]
+
+
+# --------------------------------------------------------------------------------------
+# The JSON artifacts are read by whatever the reader has, and a bare NaN is not JSON.
+# --------------------------------------------------------------------------------------
+
+
+def test_a_not_evaluable_number_is_written_as_null_and_reads_back_as_absent(
+    tmp_path: Path,
+) -> None:
+    """``NaN`` is Python's, not JSON's: a strict parser refuses the whole document.
+
+    A Stage 3 row with an interval it could not compute and a Stage 4 comparison with a
+    rank-biserial it could not evaluate are ordinary, and both used to be written as bare
+    ``NaN`` tokens - which jq and Python read and JavaScript, Go and Rust do not. The number
+    is written as ``null`` now: absent, and visibly so.
+    """
+    import json
+
+    from src.logging_utils import write_json
+
+    path = tmp_path / "artifact.json"
+    write_json(
+        path,
+        {
+            "comparisons": [
+                {
+                    "mean_difference": 0.0,
+                    "ci_low": 0.0,
+                    "rank_biserial_low": float("nan"),
+                    "rank_biserial_high": float("nan"),
+                    "cohens_dz": None,
+                    "notes": ["no interval: one training run", float("inf")],
+                }
+            ]
+        },
+    )
+
+    text = path.read_text(encoding="utf-8")
+    assert "NaN" not in text and "Infinity" not in text
+
+    def refuse(token: str):
+        raise ValueError(f"{token} is not JSON")
+
+    document = json.loads(text, parse_constant=refuse)
+    row = document["comparisons"][0]
+    assert row["mean_difference"] == 0.0
+    assert row["rank_biserial_low"] is None and row["rank_biserial_high"] is None
+    assert row["cohens_dz"] is None
+    assert row["notes"] == ["no interval: one training run", None]
+
+
+def test_a_metric_that_was_not_computed_reads_back_as_not_a_number(tmp_path: Path) -> None:
+    """The one reader that does arithmetic on a possibly-null number still gets a float.
+
+    ``run_stats`` reads a Stage 2 run's PSNR and LPIPS out of results.json and compares
+    them; with the artifact now carrying null for a metric the run could not compute, the
+    reader has to turn that back into the "not a number" it has always reported rather than
+    raise on ``float(None)``.
+    """
+    import importlib.util
+
+    from src.logging_utils import write_json
+
+    run_dir = tmp_path / "20260101-000000_stage2-ae"
+    run_dir.mkdir()
+    write_json(
+        run_dir / "results.json",
+        {
+            "metrics": {
+                "primary": {"psnr": 21.5, "lpips": float("nan")},
+                "input_baseline": {"psnr": 15.25, "lpips": float("nan")},
+            }
+        },
+    )
+
+    spec = importlib.util.spec_from_file_location(
+        "run_stats_module", Path(__file__).resolve().parents[1] / "scripts" / "run_stats.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    row = {"restoration_run": str(run_dir)}
+    metrics = module.stage2_metrics(row, "last", Path("/"))
+
+    assert metrics["psnr"] == 21.5
+    assert metrics["input_psnr"] == 15.25
+    assert metrics["lpips"] != metrics["lpips"]  # NaN, and not an exception
+    assert metrics["input_lpips"] != metrics["input_lpips"]
