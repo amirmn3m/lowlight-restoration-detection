@@ -68,7 +68,7 @@ from src.data.exdark_to_yolo import (  # noqa: E402
     count_boxes_per_class,
     label_anomalies,
 )
-from src.logging_utils import log_mapping, write_json, write_text  # noqa: E402
+from src.logging_utils import log_mapping, write_frame_csv, write_json, write_text  # noqa: E402
 from src.metrics import (  # noqa: E402
     COCO_IOU_THRESHOLDS,
     ImageRecord,
@@ -1525,10 +1525,10 @@ def write_results(
     """Write the CSV, the JSON, the markdown summary and the figures."""
     frame = results_frame(results)
     csv_path = run_dir / "results.csv"
-    frame.to_csv(csv_path, index=False)
+    write_frame_csv(frame, csv_path)
 
     strata_path = run_dir / "results_strata.csv"
-    strata_frame(results).to_csv(strata_path, index=False)
+    write_frame_csv(strata_frame(results), strata_path)
 
     figures_dir = run_dir / "figures"
     figures_dir.mkdir(parents=True, exist_ok=True)

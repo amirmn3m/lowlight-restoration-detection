@@ -67,7 +67,12 @@ from src.evaluate_restoration import (
     _load_state,
     read_run_config,
 )
-from src.logging_utils import read_json_or_none, write_json, write_json_atomic
+from src.logging_utils import (
+    read_json_or_none,
+    write_frame_csv,
+    write_json,
+    write_json_atomic,
+)
 from src.metrics import COCO_IOU_THRESHOLDS, ImageRecord
 from src.paths import record_path, resolve_recorded_path
 from src.preprocess import describe as describe_preprocess
@@ -1577,8 +1582,8 @@ def write_row_outputs(
     row_dir.mkdir(parents=True, exist_ok=True)
     results_csv = row_dir / "results.csv"
     strata_csv = row_dir / "results_strata.csv"
-    with_geometry(result_frame(result), row).to_csv(results_csv, index=False)
-    strata_frame(result).to_csv(strata_csv, index=False)
+    write_frame_csv(with_geometry(result_frame(result), row), results_csv)
+    write_frame_csv(strata_frame(result), strata_csv)
     row_path = row_dir / "row.json"
     write_json(row_path, row)
     return {

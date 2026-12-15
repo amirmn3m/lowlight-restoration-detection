@@ -31,6 +31,7 @@ __all__ = [
     "get_logger",
     "replace_file",
     "write_csv_table",
+    "write_frame_csv",
     "write_json",
     "write_text",
 ]
@@ -164,13 +165,15 @@ def replace_file(source: Path, target: Path, *, attempts: int = 20, delay: float
 
 
 def write_json(path: Path, payload: Any) -> Path:
-    """Write ``payload`` as UTF-8 JSON with a trailing newline."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n",
-        encoding="utf-8",
-    )
-    return path
+    """Write ``payload`` as UTF-8 JSON with a trailing newline, atomically.
+
+    There used to be two of these, one of them a plain in-place write, and twenty callers -
+    metadata.json, results.json and every report among them - picked the in-place one. A crash
+    mid-write left a truncated file that is present and unparsable, and the next reader raised
+    on it or treated the run as absent. This is now the atomic one under the name every caller
+    already uses.
+    """
+    return write_json_atomic(path, payload)
 
 
 def write_json_atomic(path: Path, payload: Any) -> Path:
@@ -244,11 +247,45 @@ def write_csv_table(
     return path
 
 
-def write_text(path: Path, text: str) -> Path:
-    """Write ``text`` as UTF-8, creating parent directories."""
+def write_frame_csv(frame: Any, path: Path) -> Path:
+    """Write a DataFrame as CSV through a temporary file and a rename.
+
+    ``DataFrame.to_csv`` truncates the target in place. A run that dies mid-write therefore
+    leaves a table that parses: pandas reads it without an error either as one row fewer or as
+    a last row whose missing fields are NaN, so the artifact looks complete. ``results.csv`` is
+    what every later stage parses - run_stats, make_mde and find_failure_cases all build their
+    report from it - so the missing row reaches a report that reads as normal.
+
+    Written beside the target and renamed, a reader sees the previous table or the whole new
+    one, and a crash leaves the previous one in place.
+
+    Args:
+        frame: The DataFrame to write.
+        path: Where the finished table must end up.
+
+    Returns:
+        ``path``, written.
+    """
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    part = path.with_suffix(path.suffix + ".part")
+    try:
+        frame.to_csv(part, index=False)
+        replace_file(part, path)
+    finally:
+        # A failed write leaves nothing behind: a .part beside the table would be a file no
+        # reader picks up and no one deletes, and the next write would overwrite it anyway.
+        part.unlink(missing_ok=True)
     return path
+
+
+def write_text(path: Path, text: str) -> Path:
+    """Write ``text`` as UTF-8, atomically.
+
+    The same story as :func:`write_json`: the in-place version sat beside an atomic one and
+    callers picked it for files a reader comes back to (summary.md). Both names are now atomic.
+    """
+    return write_text_atomic(path, text)
 
 
 def write_text_atomic(path: Path, text: str) -> Path:
