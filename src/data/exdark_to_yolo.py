@@ -462,6 +462,25 @@ def count_boxes_per_class(labels_dir: Path, n_classes: int) -> list[int]:
     return counts
 
 
+def conversion_report(root: Path) -> dict[str, Any]:
+    """The report ``convert_exdark_to_yolo`` wrote beside a tree, or ``{}`` when it has none.
+
+    The counts in it - boxes per class and split, clipped, dropped for having no area - are
+    taken from the authors' annotations at conversion time, so they are the authoritative
+    record of what the conversion did. A tree converted by an older converter, or a tree whose
+    labels were edited afterwards, has no such report or a stale one; callers fall back to
+    counting the tree itself and say which of the two they used.
+    """
+    path = Path(root) / "conversion_report.json"
+    if not path.is_file():
+        return {}
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
 def label_anomalies(labels_dir: Path, allowed: Iterable[int], *, examples: int = 5) -> dict[str, Any]:
     """Count the annotations in a YOLO tree that a run will not use as written.
 

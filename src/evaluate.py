@@ -64,6 +64,7 @@ from src.crosscheck import (  # noqa: E402
 )
 from src.data.exdark_to_yolo import (  # noqa: E402
     build_coco_space_dataset,
+    conversion_report,
     count_boxes_per_class,
     label_anomalies,
 )
@@ -506,7 +507,22 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
         brightness.append(_mean_luminance(image))
         areas.append(float(width * height))
 
-    if clipped_boxes:
+    # Which clip count is authoritative, decided once so the next reader does not have to work
+    # it out. The conversion's own report wins when the tree has one: those counts were taken
+    # from the authors' annotations at conversion time, before any label file existed. The
+    # count taken above is then a cross-check (a mismatch means the tree was edited after it
+    # was converted) and the only count for a tree that has no report beside it.
+    report = conversion_report(Path(cfg.paths.exdark_yolo))
+    if report:
+        if clipped_boxes and clipped_boxes != int(report.get("clipped_boxes") or 0):
+            logger.warning(
+                "the labels hold %d box(es) outside their frame but the conversion recorded "
+                "%d: the tree was edited after it was converted, so the conversion report no "
+                "longer describes these labels",
+                clipped_boxes,
+                int(report.get("clipped_boxes") or 0),
+            )
+    elif clipped_boxes:
         logger.warning(
             "%d annotated box(es) extend past their frame by more than one pixel and were "
             "clipped to it (largest overshoot %.1f px). A box wholly outside its image "
@@ -518,6 +534,20 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
     if not paths:
         raise RuntimeError(f"no labelled images found in {labels_dir}")
     anomalies = label_anomalies(labels_dir, sorted(set(EXDARK_TO_COCO_ID.values())))
+    if report:
+        anomalies["clipped_boxes"] = int(report.get("clipped_boxes") or 0)
+        anomalies["dropped_boxes"] = int(report.get("dropped_boxes") or 0)
+        anomalies["clip_source"] = "conversion_report"
+        logger.info(
+            "conversion report: %d box(es) clipped to their frame and %d dropped for having "
+            "no area (authoritative; the labels themselves show %d clipped now)",
+            anomalies["clipped_boxes"],
+            anomalies["dropped_boxes"],
+            clipped_boxes,
+        )
+    else:
+        anomalies["clipped_boxes"] = clipped_boxes
+        anomalies["clip_source"] = "measured at ground-truth build (no conversion report)"
     if anomalies["out_of_range"]:
         logger.warning(
             "%d annotated box(es) carry a class id outside the twelve ExDark classes and "
