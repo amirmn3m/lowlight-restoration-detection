@@ -1579,6 +1579,10 @@ def main(argv: list[str] | None = None) -> int:
                 "significance_test_claimed": False,
             },
             "comparisons": combined.to_dict("records"),
+            # The geometry the report's own paragraph states, so a reader checking "was
+            # anything resampled, and at what size?" has a field to check it against instead
+            # of a sentence and no number. The paragraph and this block are the same dict.
+            "geometry": geometry,
             "transfer_coefficients": coefficients,
             "correlations": correlations,
             "notes": notes,
