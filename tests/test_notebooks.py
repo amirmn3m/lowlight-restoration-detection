@@ -99,7 +99,7 @@ def _names_a_cell_uses(tree) -> set:
     }
 
 
-@pytest.mark.parametrize("name", ("colab_continue.ipynb",) + NOTEBOOK_FILES)
+@pytest.mark.parametrize("name", ("colab_continue.ipynb", "colab_full_grid.ipynb") + NOTEBOOK_FILES)
 def test_every_cell_imports_every_name_it_uses(name: str) -> None:
     """A cell that uses a name it never imported dies at that line, after the work above it.
 

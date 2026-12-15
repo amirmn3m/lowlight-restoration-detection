@@ -113,10 +113,13 @@ the second commit on `main` (`3d83cdf`, 136 files), which is the frozen Stage 1-
 commit (`b5df650`) holds one file, a one-line README: it is the repository's initial commit, not
 the snapshot. The tag's name is historical - the snapshot it marks covers Stages 1 to 4.
 
-What the tag marks is the frozen migrated tree, and there are no measured results in it: no run
-artifact is in the repository, and `TRUSTED.md` withdraws every measured restoration number
-produced before the amp-off re-run. Checking it out gives you the code exactly as frozen, which
-is what a reader needs to see the code a later run was made from; it does not reproduce a result.
+What the tag marks is the frozen migrated tree, and there is no run artifact in that tree:
+`TRUSTED.md` withdraws every measured restoration number produced before the amp-off re-run.
+Checking it out gives you the code exactly as frozen, which is what a reader needs to see the code
+a later run was made from; it does not reproduce a result. The measured Stage 1 runs of 12 December
+2026 arrived on `main` after the tag and are kept there as a frozen copy under
+`archive/stage1-2026-12-12/` - seven run directories, with their own README as the provenance -
+which is a record of numbers already measured, not an input to anything (section 16).
 
 ```bash
 git checkout frozen-stage1-2026-12-14
@@ -856,16 +859,18 @@ The sidebar takes a config path and an optional data root, so the GUI follows th
 ## 8. Tests
 
 ```powershell
-pytest                       # fast suite: 567 tests, 2 deselected, no downloads, no GPU
+pytest                       # the fast suite: everything but the slow tests, no downloads, no GPU
 pytest -m slow               # the end-to-end runs that load a real detector
 pytest -m ""                 # everything, slow included
 ```
 
-A full environment reports **567 passed, 2 deselected**. The two deselected are the tests marked
-`slow`, which load a real frozen detector and fetch its weights; `-m slow` runs them and
-`-m ""` runs everything. `pytest.ini` deselects the `slow` marker by default, so the plain command
-never downloads weights. The suite is CPU-bound: measured 567 tests in about three minutes on a
-single CPU core, less on a laptop with more.
+A full environment reports every test passing, with the two `slow` ones deselected. The count is
+not repeated here on purpose: it changes whenever a test is added, and a number written into this
+file went stale exactly that way. `pytest -q` prints it in the last line. The two deselected are
+the tests marked `slow`, which load a real frozen detector and fetch its weights; `-m slow` runs
+them and `-m ""` runs everything. `pytest.ini` deselects the `slow` marker by default, so the plain
+command never downloads weights. The suite is CPU-bound: it takes about three minutes on a single
+CPU core, less on a laptop with more.
 
 The suite covers the label geometry against hand-computed values, the official split, the failure paths that matter (missing image, stem collision, missing LOL pair, out-of-range coordinates), configuration validation, and an end-to-end run over a small synthetic dataset that converts, builds the data card, remaps the labels into COCO space and (in the slow test) evaluates a real frozen detector.
 
@@ -873,10 +878,9 @@ The suite covers the label geometry against hand-computed values, the official s
 in the tree - code, notebooks, configs and this prose - and fails on a Google Drive file id, on a
 Drive download URL in a notebook, or on an absolute path into somebody's home directory. The
 project used to travel as a zip addressed by a Drive file id, and every re-upload broke the paths
-built on one; the gate is what stops that coming back. Its one exception is the archive folder id
-in section 16: a single literal, allowed in that one file, and a test of its own proves both halves
-of that - the documented id passes there, and a mutation of it, or the id in any other file, still
-fails.
+built on one; the gate is what stops that coming back. It has no exception: the id of the shared
+archive folder is recorded nowhere in the tree, this file included, and the gate fails on the shape
+of a Drive id rather than on a list of ids somebody remembered to write down.
 
 `tests/test_stage3.py` adds twenty tests around the measurement. Three of them are the ones that matter: a Stage 3 row is written through `write_results`, the function a baseline run uses, and the two files must be equal column for column; an identity restorer must give back the frame the baseline would have detected on, to the last bit, including on a frame whose size needs padding; and a chunked, cached collection must produce exactly the records an unchunked one produces, with the second pass reading them off the disk instead of running the detector again. A quality observer (BRISQUE) is the one case that used to force a recompute, because the frames are what it measures; each chunk now writes its scores to a sidecar beside itself, so a reused chunk brings its scores back with it and the restore is not repeated either.
 
@@ -952,6 +956,10 @@ scripts/            one command per stage (see section 3): download, verify, con
                     dry_run_stage2, run_stage3, stage 3 grid, benchmark, detection grid,
                     manifest, GPU check
 notebooks/colab_stage1.ipynb  the same pipeline on a free Colab T4 (section 13)
+notebooks/colab_full_grid.ipynb  the whole grid in one notebook, one section per step, from a
+                    pinned commit - the notebook the paper's numbers come from (section 13)
+notebooks/colab_continue.ipynb  pick a Colab session back up from the runs already on the Drive
+                    (section 13)
 notebooks/kaggle_stage1.ipynb the same pipeline on a free Kaggle T4 x2 (section 14)
 notebooks/kaggle_helpers.py   Kaggle paths, attached-data detection, GPU gate
 requirements-colab.txt        the cloud pins: everything except torch, torchvision, streamlit
@@ -980,12 +988,23 @@ outputs/            run directories (git-ignored)
 
 The project also runs on a free Colab T4, from the notebook `notebooks/colab_stage1.ipynb`. It is not a fork: every cell calls the same script the Windows setup calls, with the same configuration.
 
+Two other notebooks run on the same T4. `notebooks/colab_full_grid.ipynb` is where the paper's
+numbers come from: it walks the grid section by section - the smoke run, the data and the recipe
+gate, one section per family, eval15, the detection grid, the paired statistics, the figures - and
+zips the numbers with a manifest that names the commit and the device. It checks out one pinned
+commit instead of the tip of the branch, so a later push cannot change what a run measured.
+`notebooks/colab_continue.ipynb` picks a session back up from the checkpoints and runs already on
+the Drive, for when a runtime dies mid-grid. Neither is a fork either: both call the same scripts
+this section does.
+
 **Steps, in order.**
 
-1. Add a GitHub token with read access to this private repository as a Colab secret named
-   `GITHUB_TOKEN`: the key icon in the left sidebar, `Add new secret`. The notebook reads it to
-   clone; it is never printed and never written into the checkout, and a public fork needs
-   nothing.
+1. Nothing, unless the clone needs a credential. The repository is public, so the clone in step 4
+   needs no token and no secret. If you are running from a private fork, add a GitHub token with
+   read access to it as a Colab secret named `GITHUB_TOKEN` (the key icon in the left sidebar,
+   `Add new secret`): the notebook's clone cell reads it when it is set, never prints it, and
+   passes it through git's environment rather than the remote URL, so it is never written into
+   the checkout. With no secret set, the same cell clones anonymously.
 2. In Colab: `File > Open notebook > GitHub` and pick `notebooks/colab_stage1.ipynb` from the
    repository, or upload that one file from your checkout (`File > Upload notebook`). There is
    nothing to put on the Drive: the notebook clones the repository and has no use for a zip.
@@ -1010,7 +1029,7 @@ The project also runs on a free Colab T4, from the notebook `notebooks/colab_sta
 | Data card, every image | 2-4 min | measured 79 s for 3,600 images, so about 160 s for all 7,363 |
 | Baseline, both models, three variants | 2-4 min | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4 at 3-5 ms per image, plus about 30 s of CPU work (the 500-resample bootstrap costs 2.8 s per variant, measured) |
 | Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
-| Test suite | 2-3 min | 567 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core, and a Colab runtime has two |
+| Test suite | 2-3 min | every test but the two `slow` ones, which `pytest.ini` deselects; measured about three minutes on one CPU core, and a Colab runtime has two |
 | **First session** | **17-28 min** | sum of the above |
 | **Later sessions** | **8-15 min** | the data comes from the Drive cache |
 
@@ -1059,7 +1078,7 @@ The same pipeline runs on a free Kaggle GPU from `notebooks/kaggle_stage1.ipynb`
 | Data card, every image | 2-4 min | measured 79 s for 3,600 images |
 | Baseline, both models, three variants | the longest cell | 15,378 predictions plus 5,126 for the cross-check; estimate for a T4, never measured |
 | Benchmark and detection grid | 1-2 min | estimate; the CPU rows alone are about 45 s at the measured 146 ms per image |
-| Test suite | 2-3 min | 567 tests, 2 deselected (the `slow` ones); measured about three minutes on one CPU core |
+| Test suite | 2-3 min | every test but the two `slow` ones, which `pytest.ini` deselects; measured about three minutes on one CPU core |
 | **First session** | **17-32 min** | sum of the above, about 2 percent of the weekly quota |
 | **Later sessions** | **10-15 min** | with the prepared data attached |
 
@@ -1089,9 +1108,10 @@ The GPU timings are estimates: no Stage 1 run has been made on Kaggle yet, and t
 ## 15. What the paper will report, and which file produces each number
 
 One row per number the paper can carry: the quantity, the script that produces it, and the file it
-lands in. Every path is a run directory under `outputs/runs/<stamp>_<kind>/`, written by the run
-itself. The last column is the honest one - what exists today, what is withdrawn, and what the grid
-has not produced yet.
+lands in. The grid that produces them runs from `python run_grid.py` on the machine of section 2,
+or from `notebooks/colab_full_grid.ipynb` on a cloud GPU (section 13). Every path is a run
+directory under `outputs/runs/<stamp>_<kind>/`, written by the run itself. The last column is the
+honest one - what exists today, what is withdrawn, and what the grid has not produced yet.
 
 | Number | Produced by | Lands in | Today |
 | --- | --- | --- | --- |

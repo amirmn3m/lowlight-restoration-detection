@@ -56,5 +56,11 @@ lpips==0.1.4
 # --- tests -------------------------------------------------------------------
 # piq: the second BRISQUE implementation used to check the ordering of the primary axis.
 piq==0.8.0
+# pycocotools: the reference COCO AP and matcher, used by
+# tests/test_metrics.py::test_ap_matches_pycocotools_when_it_is_installed to check that this
+# project's AP is the quantity COCO defines. A test dependency only: no reported number is
+# computed with it. Pinned here as well as in requirements.txt, because a test that skips
+# silently on Colab and Kaggle reads as a test that passed, and wheels exist for both.
+pycocotools==2.0.11
 
 pytest==9.2.0

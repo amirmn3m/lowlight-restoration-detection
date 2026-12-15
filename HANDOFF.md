@@ -17,12 +17,14 @@ restoration helps detection.
 Pipeline: Stage 1 baselines (none / gamma / CLAHE) -> Stage 2 restoration training -> Stage 3
 detector on restored frames -> Stage 4 paired statistics.
 
-State of the tree: green. `python -m pytest -q` in a full environment gives **567 passed,
-2 deselected** (2026-12-14, on the frozen tree). The 2026-12-13 figure of 491 passed / 5 skipped /
-2 deselected came from a machine without `ultralytics` or `pycocotools`, where five tests skip
-instead of running; the two deselected are the `slow` tests, which load a real frozen detector.
-Before that pass it was 416/5/2; the 41 new tests are the external adapters and the sweep in
-section 8.
+State of the tree: green. `python -m pytest -q` in a full environment gives **617 passed,
+2 deselected** (2026-12-15). The number moves as tests are added - it was 567 on the frozen tree of
+2026-12-14, 581 before the paper-artifact scripts landed the same day - so run the suite rather
+than trusting a count written down here. The
+2026-12-13 figure of 491 passed / 5 skipped / 2 deselected came from a machine without
+`ultralytics` or `pycocotools`, where five tests skip instead of running; the two deselected are
+the `slow` tests, which load a real frozen detector. Before that pass it was 416/5/2; the 41 new
+tests are the external adapters and the sweep in section 8.
 
 `python scripts/build_archive.py` still exists and still refuses to finish on a zip that does not
 hold the tree byte for byte (the archive gate: every file present, nothing extra, every module
@@ -155,8 +157,9 @@ file is the engineering handoff; that one is the thesis handoff.
 ## 2. Where things live
 
 The code is a git repository: `https://github.com/amirmn3m/lowlight-restoration-detection`
-(private). A clone is the only entry point; every script runs from the working tree and
-resolves its paths relative to the project root, so nothing names a Drive file.
+(public, so a clone needs no credential). A clone is the only entry point; every script runs from
+the working tree and resolves its paths relative to the project root, so nothing names a Drive
+file.
 
 | Item | Where | Notes |
 | --- | --- | --- |
