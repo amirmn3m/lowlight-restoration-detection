@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import json
 
 from src.config import Config
+from src.data.exclusions import configured_split_sizes
 from src.data.exdark_to_yolo import convert_exdark_to_yolo
 from src.data.verify import (
     VerificationError,
@@ -92,6 +94,19 @@ def test_verification_report_is_json_serialisable(config: Config) -> None:
     report = summarize(verify_exdark(config, LOGGER, check_official_totals=False))
     text = json.dumps(report)
     assert '"checks"' in text
+
+
+def test_the_verifier_counts_the_membership_a_run_measures(config: Config) -> None:
+    """The split-size check reports the same frames the baseline check requires.
+
+    The two numbers used to be produced by two pieces of code: the verifier subtracted
+    the exclusions from the published totals, and the notebook's baseline check read the
+    download's total from the config. They now come from one function, so a new
+    exclusion moves both or neither.
+    """
+    named = _by_name(verify_exdark(config, LOGGER))
+    counted = ast.literal_eval(named["exdark.split_sizes"].detail.split(" (official")[0])
+    assert counted == configured_split_sizes(config)
 
 
 def test_the_config_and_the_constants_state_the_same_exdark_totals() -> None:

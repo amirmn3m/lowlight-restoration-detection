@@ -19,6 +19,8 @@ from src.data.exclusions import (
     Exclusion,
     ExclusionError,
     apply_exclusions,
+    configured_split_sizes,
+    count_splits,
     describe_exclusions,
     load_configured_exclusions,
     load_exclusions,
@@ -181,21 +183,27 @@ def test_the_configuration_points_at_the_committed_list() -> None:
     assert (ROOT / config.data.exdark.exclusions_file).is_file()
 
 
-def test_the_verifier_counts_the_split_a_run_uses(tmp_path: Path) -> None:
-    """The split-size check compares against the official totals minus the exclusions."""
-    from src.data.verify import verify_exdark
-
-    membership = _classlist()
+def _raw_tree(tmp_path: Path, membership: dict[str, str]) -> Path:
+    """A raw ExDark root holding an official split list and an empty file per image."""
     raw = tmp_path / "raw" / "exdark"
     images = raw / "JPEGImages" / "IMGS"
     images.mkdir(parents=True)
     for name in membership:
         (images / name).write_bytes(b"")
-    lines = ["Name | Class | Light | In/Out | Train/Val/Test"]
     split_column = {"train": 1, "val": 2, "test": 3}
+    lines = ["Name | Class | Light | In/Out | Train/Val/Test"]
     for name, split in membership.items():
         lines.append(f"{name} 1 2 2 {split_column[split]}")
     (raw / "imageclasslist.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return raw
+
+
+def test_the_verifier_counts_the_split_a_run_uses(tmp_path: Path) -> None:
+    """The split-size check compares against the official totals minus the exclusions."""
+    from src.data.verify import verify_exdark
+
+    membership = _classlist()
+    raw = _raw_tree(tmp_path, membership)
 
     config = load_config(
         CONFIG,
@@ -215,3 +223,44 @@ def test_the_verifier_counts_the_split_a_run_uses(tmp_path: Path) -> None:
     )
     assert len(excluded) == 10
     assert len(kept) == len(membership) - 10
+
+
+def test_the_split_sizes_count_the_membership_and_not_the_download(tmp_path: Path) -> None:
+    """How many frames a run measures: the official split minus the exclusions.
+
+    ``data.exdark.expected.test_images`` is the download's total, 6 frames more than the
+    test split holds after the duplicate frames leave theirs. A check built on the
+    download's total fails every correct pass over the split, which is what happened to
+    the notebook's baseline check.
+    """
+    membership = _classlist()
+    raw = _raw_tree(tmp_path, membership)
+    config = load_config(
+        CONFIG,
+        [
+            f"paths.data_root={tmp_path}",
+            "device=cpu",
+            "num_workers=0",
+            f"data.exdark.exclusions_file={EXCLUSIONS}",
+        ],
+    )
+    sizes = configured_split_sizes(config)
+    kept, _ = split_membership(
+        raw / "imageclasslist.txt",
+        config.data.split_map,
+        config.project_root,
+        str(EXCLUSIONS),
+    )
+    assert sizes == count_splits(kept)
+    dropped = {exclusion.image for exclusion in load_exclusions(EXCLUSIONS)}
+    assert sizes == {
+        split: sum(
+            1 for name, where in membership.items() if where == split and name not in dropped
+        )
+        for split in ("train", "val", "test")
+    }
+    assert sizes["test"] != config.data.exdark.expected.test_images
+
+
+def test_counting_a_split_nobody_uses_is_zero_not_a_missing_key() -> None:
+    assert count_splits({"a.jpg": "train"}) == {"train": 1, "val": 0, "test": 0}

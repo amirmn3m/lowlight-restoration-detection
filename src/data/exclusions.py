@@ -26,15 +26,21 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import TYPE_CHECKING, Mapping, Sequence
+
+if TYPE_CHECKING:
+    from src.config import Config
 
 __all__ = [
     "Exclusion",
     "ExclusionError",
     "apply_exclusions",
+    "configured_split_sizes",
+    "count_splits",
     "describe_exclusions",
     "load_configured_exclusions",
     "load_exclusions",
+    "split_membership",
 ]
 
 #: Splits an exclusion may name.
@@ -189,6 +195,26 @@ def apply_exclusions(
     return kept, dropped
 
 
+def count_splits(membership: Mapping[str, str]) -> dict[str, int]:
+    """How many frames each split holds in this membership.
+
+    The count every caller needs when it asks "how many frames does a run on this split
+    measure". It is here rather than in each caller because the answer has to be the
+    same one: the verifier compares these numbers with the published totals, and a
+    check that expects a different number fails a correct run.
+
+    Args:
+        membership: File name -> split name, exclusions already applied.
+
+    Returns:
+        Frames per split, every split present even when it is empty.
+    """
+    sizes = {split: 0 for split in SPLITS}
+    for split in membership.values():
+        sizes[split] += 1
+    return sizes
+
+
 def split_membership(
     classlist_path: Path,
     split_map: Mapping[int, str],
@@ -205,6 +231,34 @@ def split_membership(
 
     classlist = load_classlist(Path(classlist_path), split_map)
     return apply_exclusions(classlist, load_configured_exclusions(project_root, exclusions_file))
+
+
+def configured_split_sizes(cfg: "Config") -> dict[str, int]:
+    """The frames each split holds for this configuration, exclusions applied.
+
+    The membership a run measures, counted: it reads the official split list and the
+    committed exclusions exactly as the converter, the verifier and the data card do,
+    so a check built on it cannot be left behind by a new exclusion. It is *not*
+    ``data.exdark.expected.test_images``: that is the download's total before the
+    exclusions, and no run measures that many frames. A check that expected the
+    download's total failed every correct pass over the split, which is what happened
+    to the notebook's baseline check after the ten duplicate frames left theirs.
+
+    Args:
+        cfg: Effective configuration, for the raw root, the split map and the
+            exclusion list.
+
+    Returns:
+        Frames per split, every split present even when it is empty.
+    """
+    exdark = cfg.data.exdark
+    kept, _ = split_membership(
+        Path(cfg.paths.exdark_raw) / exdark.classlist_filename,
+        cfg.data.split_map,
+        cfg.project_root,
+        exdark.exclusions_file,
+    )
+    return count_splits(kept)
 
 
 def describe_exclusions(exclusions: Sequence[Exclusion]) -> dict[str, object]:

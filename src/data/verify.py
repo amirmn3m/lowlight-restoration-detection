@@ -32,7 +32,7 @@ from src.constants import (
 )
 from src.data.duplicates import DUPLICATE_THRESHOLD, scan_duplicates
 from src.data.exdark_official import compare_sources, load_official_annotations
-from src.data.exclusions import ExclusionError, split_membership
+from src.data.exclusions import ExclusionError, count_splits, split_membership
 from src.data.exdark_to_yolo import (
     SPLITS,
     ConversionError,
@@ -429,7 +429,9 @@ def verify_exdark(cfg: Config, logger: logging.Logger, check_official_totals: bo
             )
         )
 
-    per_split = {split: 0 for split in SPLITS}
+    # Counted by the function the baseline check also reads, so the two cannot disagree
+    # about how many frames a run on this split measures.
+    per_split = count_splits(classlist)
     per_class_images: dict[str, int] = {name: 0 for name in cfg.data.classes}
     class_of: dict[str, str] = {}
     for line in (raw_root / exdark.classlist_filename).read_text(encoding="utf-8").splitlines():
@@ -437,8 +439,7 @@ def verify_exdark(cfg: Config, logger: logging.Logger, check_official_totals: bo
         if len(fields) != 5 or not fields[4].isdigit():
             continue
         class_of[fields[0]] = cfg.data.classes[int(fields[1]) - 1] if fields[1].isdigit() else ""
-    for file_name, split in classlist.items():
-        per_split[split] += 1
+    for file_name in classlist:
         name = class_of.get(file_name)
         if name in per_class_images:
             per_class_images[name] += 1
