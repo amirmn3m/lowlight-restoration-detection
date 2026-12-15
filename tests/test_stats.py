@@ -56,6 +56,29 @@ def test_the_smallest_attainable_p_is_the_reason_three_seeds_cannot_decide():
     assert minimum_attainable_p(0) == 1.0
 
 
+def test_the_floor_holds_for_a_split_the_size_of_a_real_one():
+    """2 / 2**n overflows above 1,023 pairs, which is every comparison on a real split.
+
+    The floor is applied in the normal-approximation branch as well as stated in the
+    docstring, so ``wilcoxon_signed_rank`` on the image-level rows of a full test split -
+    2,557 frames - raised OverflowError and Stage 4 wrote no report at all. The value it
+    is trying to produce underflows to zero long before that, so the floor is computed as
+    ``ldexp(2, -n)``: the small-n values the docstring quotes are unchanged.
+    """
+    import numpy as np
+
+    assert minimum_attainable_p(2557) == 0.0
+    assert minimum_attainable_p(1024) > 0.0
+    assert minimum_attainable_p(1100) == 0.0, "the floor underflows to zero, as the exact p does"
+
+    differences = np.random.default_rng(0).normal(0.2, 1.0, size=2557)
+    outcome = wilcoxon_signed_rank(differences)
+
+    assert outcome["n"] == 2557
+    assert outcome["method"].startswith("normal approximation")
+    assert 0.0 <= outcome["p_value"] <= 1.0
+
+
 def test_zero_differences_are_dropped_and_reported():
     outcome = wilcoxon_signed_rank([0.0, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6])
     assert outcome["dropped_zeros"] == 2

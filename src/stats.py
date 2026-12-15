@@ -366,7 +366,10 @@ def minimum_attainable_p(n: int) -> float:
     """
     if n < 1:
         return 1.0
-    return min(1.0, 2.0 / (2.0 ** n))
+    # 2 / 2**n, written so it cannot overflow: 2.0 ** 2557 raises OverflowError, and a
+    # comparison over a real split has thousands of pairs. ldexp(2, -n) is 1.0 at n=1, 0.25
+    # at n=3, 2.2e-308 at n=1023 and 0.0 above, which is the same value the expression means.
+    return min(1.0, math.ldexp(2.0, -n))
 
 
 def wilcoxon_signed_rank(differences: Sequence[float]) -> dict[str, Any]:
