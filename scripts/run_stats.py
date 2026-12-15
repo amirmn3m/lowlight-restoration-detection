@@ -55,6 +55,7 @@ from src.logging_utils import (
 )  # noqa: E402
 from src.paths import resolve_recorded_path  # noqa: E402
 from src.stage3 import (  # noqa: E402
+    load_per_image_index,
     newest_stage3_run,
     read_cached_records,
     recorded_cache,
@@ -997,7 +998,7 @@ def main(argv: list[str] | None = None) -> int:
     run_dir = Path(run_dir)
     logger.info("analysing %s", run_dir)
 
-    index = json.loads((run_dir / "per_image.json").read_text(encoding="utf-8"))
+    index = load_per_image_index(run_dir)
     entries: list[dict[str, Any]] = list(index.get("rows") or [])
     rows = load_rows(run_dir)
     baseline_rows = load_baseline_rows(run_dir)

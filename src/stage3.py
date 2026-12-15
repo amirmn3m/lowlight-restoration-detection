@@ -37,6 +37,7 @@ restored frame in memory.
 
 from __future__ import annotations
 
+import json
 import math
 import time
 import zipfile
@@ -2372,6 +2373,35 @@ def per_image_index(entries: Sequence[dict[str, Any]]) -> dict[str, Any]:
         ),
         "rows": list(entries),
     }
+
+
+def load_per_image_index(run_dir: Path) -> dict[str, Any]:
+    """One Stage 3 run's ``per_image.json``, read, or an error that names it.
+
+    The four readers of this file (``run_stats``, ``make_mde`` twice, ``find_failure_cases``)
+    each called ``json.loads`` on it directly, so a half-written or truncated copy raised
+    ``JSONDecodeError`` - no file, no run directory, no next step - from a script whose whole
+    job is to explain a run that already finished.
+
+    Args:
+        run_dir: The Stage 3 run directory.
+
+    Returns:
+        The parsed index.
+
+    Raises:
+        ValueError: when the file is present and cannot be parsed, naming it and the fix.
+    """
+    path = Path(run_dir) / "per_image.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"{path} cannot be parsed as the per-image index ({type(exc).__name__}): Stage 3 "
+            "writes this file when a grid run finishes, so a file that will not parse is a "
+            "partial write or a damaged copy. Delete it and re-run scripts/run_stage3.py for "
+            "that run; every other artifact in the directory is kept."
+        ) from exc
 
 
 def _damaged_chunk(path: Path, exc: BaseException) -> ValueError:
