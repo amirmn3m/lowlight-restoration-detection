@@ -1678,3 +1678,40 @@ def test_an_interrupted_chunk_write_leaves_nothing_a_cache_reader_picks_up(
         "2015_00000.jpg",
         "2015_00001.jpg",
     ]
+
+
+def test_a_chunk_that_cannot_be_decoded_names_the_file_and_the_fix(tmp_path: Path) -> None:
+    """A cache copied to a Drive, or a file left half-written, must not be a bare BadZipFile.
+
+    Both readers raised zipfile's own error, which names neither the row nor the file nor what
+    to do, in the middle of a five-hour run. The rest of the cache is good, so the answer is one
+    file to delete and one row to re-measure.
+    """
+    import numpy as np
+
+    from src.stage3 import count_cached_frames, read_cached_records
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    np.savez(
+        cache / "chunk_00000_00001.npz",
+        image_id=np.array(["a"]),
+        brightness=np.array([0.1]),
+        image_area=np.array([100.0]),
+        n_gt=np.array([1]),
+        n_pred=np.array([1]),
+        gt_boxes=np.array([[1.0, 1.0, 5.0, 5.0]]),
+        gt_classes=np.zeros(1, dtype=np.int64),
+        pred_boxes=np.array([[1.5, 1.5, 5.5, 5.5]]),
+        pred_classes=np.zeros(1, dtype=np.int64),
+        pred_scores=np.array([0.9]),
+    )
+    damaged = cache / "chunk_00001_00002.npz"
+    damaged.write_bytes(b"PK\x03\x04truncated")
+
+    for reader in (read_cached_records, count_cached_frames):
+        with pytest.raises(ValueError) as excinfo:
+            reader(cache)
+        message = str(excinfo.value)
+        assert "chunk_00001_00002.npz" in message, message
+        assert "Delete that file" in message, message
