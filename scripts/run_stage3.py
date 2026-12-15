@@ -189,7 +189,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help=(
             "skip measuring the none/gamma/clahe variants per image; Stage 4 then has no "
-            "per-image pairs for the baselines and falls back to the seed level"
+            "descriptive image-level rows against those baselines, while the seed-level "
+            "headline is unaffected"
         ),
     )
     parser.add_argument(

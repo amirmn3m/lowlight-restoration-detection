@@ -56,7 +56,10 @@ from src.stage3 import (  # noqa: E402
 )
 from src.stats import (  # noqa: E402
     ALPHA,
+    DESCRIPTIVE,
+    HEADLINE,
     PairedTest,
+    as_descriptive,
     compare_grid,
     correct_across_tables,
     dataset_level_difference,
@@ -69,6 +72,10 @@ from src.stats import (  # noqa: E402
 
 #: Metric columns the report carries, and what they are called in prose.
 METRICS = (("map50", "mAP@0.5"), ("map50_95", "mAP@0.5:0.95"))
+
+#: The baseline labels a run may carry. Used only to name the comparisons when a detector's
+#: per-image index records no baseline row of its own.
+FALLBACK_BASELINES = ("none", "gamma(0.6)", "clahe(clip=2.0, tile=8)")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -109,7 +116,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--no-images",
         action="store_true",
-        help="ignore the per-image records and compare seed means only, which decides nothing",
+        help=(
+            "ignore the per-image records, so the report has no descriptive image-level rows; "
+            "the seed-level headline is unaffected"
+        ),
     )
     parser.add_argument(
         "--no-dataset-level",
@@ -391,6 +401,82 @@ def seed_level_points(
     return delta_map, delta_quality, points, notes
 
 
+def comparison_rows(
+    per_image: Mapping[str, Any],
+    *,
+    metric: str,
+    families: Mapping[str, Sequence[str]],
+    baselines: Sequence[str],
+    row_means: Mapping[str, list[float]],
+    iterations: int,
+    confidence: float,
+    seed: int,
+    alpha: float,
+    min_pairs: int,
+) -> tuple[list[PairedTest], bool]:
+    """The headline rows first, then the descriptive rows, for one metric on one detector.
+
+    The headline is the seed-level comparison: one point per training run, which is the unit the
+    treatment was assigned to. When every row of this metric has per-image scores, the headline's
+    points are the rows' mean per-image scores, so its mean difference is the same quantity the
+    descriptive row reports and only the unit changes - which is the whole point, because the
+    interval then carries the spread between runs instead of the spread between frames.
+
+    Args:
+        per_image: ``{label: {metric: scores}}`` for the rows whose chunks are in this session.
+        metric: The metric column to compare.
+        families: ``{family: [labels]}``.
+        baselines: The baseline labels to compare against.
+        row_means: ``{label: [value]}`` from the run's own rows, used when the per-image scores
+            are not available for every label.
+        iterations: Bootstrap resamples.
+        confidence: Interval coverage.
+        seed: Bootstrap seed.
+        alpha: Two-sided level.
+        min_pairs: Fewest pairs a signed-rank test needs.
+
+    Returns:
+        The rows in report order - headline then descriptive - and whether the per-image scores
+        were complete, because the report says which of the two the headline was built from.
+    """
+    labels = list(baselines) + [label for seeds in families.values() for label in seeds]
+    complete = bool(baselines) and all(label in per_image for label in labels)
+    descriptive: list[PairedTest] = []
+    if complete:
+        means: dict[str, list[float]] = {
+            label: [
+                float(np.nanmean(np.asarray(per_image[label][metric], dtype=np.float64)))
+            ]
+            for label in labels
+        }
+        descriptive = [
+            as_descriptive(test)
+            for test in compare_grid(
+                {label: per_image[label][metric] for label in per_image},
+                families=families,
+                baselines=baselines,
+                unit="image",
+                iterations=iterations,
+                confidence=confidence,
+                seed=seed,
+                alpha=alpha,
+                min_pairs=min_pairs,
+            )
+        ]
+    else:
+        means = {label: list(values) for label, values in row_means.items()}
+    headline = seed_level_compare(
+        means,
+        families=families,
+        baselines=baselines or [label for label in means if label in FALLBACK_BASELINES],
+        iterations=iterations,
+        confidence=confidence,
+        seed=seed,
+        alpha=alpha,
+    )
+    return headline + descriptive, complete
+
+
 def comparison_table(tests: list[PairedTest], metric: str, detector: str) -> pd.DataFrame:
     """One row per comparison, with the numbers and the verdict in words."""
     rows = []
@@ -400,6 +486,7 @@ def comparison_table(tests: list[PairedTest], metric: str, detector: str) -> pd.
                 "detector": detector,
                 "metric": metric,
                 "comparison": test.label,
+                "level": test.role,
                 "unit": test.unit,
                 "n": test.n,
                 "effective_n": test.effective_n,
@@ -451,20 +538,40 @@ def markdown_report(
     lines.append("")
     lines.append(
         "Every comparison below is paired: the same images go through both frames, so the "
-        "difference is the frame and not the difficulty of the sample. The test is the "
-        "Wilcoxon signed-rank test the proposal names, the interval is a percentile "
-        f"bootstrap over the paired units with {iterations} resamples at {confidence:.0%}, "
-        "and the correction is one Holm-Bonferroni pass over every paired hypothesis test this "
-        "report prints, not one pass per table. The dataset-level intervals and the transfer "
-        "coefficients below are descriptive and are not in that family."
+        "difference is the frame and not the difficulty of the sample. The interval is a "
+        f"percentile bootstrap over the paired units with {iterations} resamples at "
+        f"{confidence:.0%}."
     )
     lines.append("")
     lines.append(
-        "A difference is reported as supported only when the interval excludes zero, the "
-        "Holm-adjusted p-value is below "
-        f"{ALPHA}, and the difference is larger than the between-seed standard deviation. A row that "
-        "fails any of those says which condition failed, because \"not significant\" is not "
-        "an answer on its own."
+        "**The headline is the seed-level comparison, and its unit is the training run.** Each "
+        "row marked `headline` compares a family with a baseline at one point per seed: the mean "
+        "per-seed paired difference, with an interval over those points. The experimental unit is "
+        "the training run, because that is what the treatment was assigned to - a seed is one "
+        "draw of a family, and every image of an arm is that one run's output. With three runs no "
+        "significance test is claimed: the smallest two-sided p three pairs can produce is 0.25, "
+        "so the row reports the difference, its interval and the spread across runs, and its "
+        "verdict says that no test is claimed."
+    )
+    lines.append("")
+    lines.append(
+        "**The image-level rows are descriptive, not a second test.** Each row marked "
+        "`descriptive` runs the Wilcoxon signed-rank test the proposal names over the test "
+        "images, and those images are **not independent replicates**: one training run produced "
+        "all of them, so image-to-image spread is not the spread a second training run would "
+        "show, and a p-value computed over them counts one run as thousands of pieces of "
+        "evidence. It is printed because it describes the split; it is not corrected for "
+        "multiplicity, and no claim in this report rests on it."
+    )
+    lines.append("")
+    lines.append(
+        "The proposal's decision rule has three conditions - the interval excludes zero, the "
+        f"Holm-adjusted p-value is below {ALPHA}, and the difference is larger than the "
+        "between-seed standard deviation - and one of them is a p-value, so the rule cannot be "
+        "applied to three training runs. No row in this report is reported as supported: the "
+        "headline states the difference and its interval, and a row that a condition would have "
+        "refused says which condition it failed, because \"not significant\" is not an answer on "
+        "its own."
     )
     lines.append("")
     if geometry:
@@ -527,14 +634,13 @@ def markdown_report(
         lines.append(f"## {metric}")
         lines.append("")
         header = (
-            "| comparison | unit | pairs | used | difference | 95% interval | p | Holm p | "
-            "rank-biserial [95%] | verdict |"
+            "| comparison | level (unit of analysis) | pairs | used | difference | 95% interval | "
+            "p (descriptive only) | rank-biserial [95%] | verdict |"
         )
         lines.append(header)
-        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for row in table.to_dict("records"):
             p_text = "not run" if pd.isna(row["p_value"]) else f"{row['p_value']:.4g}"
-            holm = "not run" if pd.isna(row["p_holm"]) else f"{row['p_holm']:.4g}"
             # The effect size gets its interval in the same cell: a point estimate beside a
             # p-value reads as exact, and it is a sample statistic like the mean above it.
             if pd.isna(row["rank_biserial"]):
@@ -549,6 +655,14 @@ def markdown_report(
             used = "-" if pd.isna(row["effective_n"]) else str(int(row["effective_n"]))
             if row["dropped_zeros"]:
                 used += f" ({int(row['dropped_zeros'])} zero)"
+            # The unit of analysis is spelled in the row, not left to the column header: a
+            # reader who quotes one line has to be able to see whether its n is training runs or
+            # images, and whether the p beside it is a test or a description.
+            level_text = (
+                "headline (seed: the training run)"
+                if row.get("level", HEADLINE) == HEADLINE
+                else "descriptive (image, not independent)"
+            )
             # A refused row has no estimate. Printing "+nan" would put a number in a cell
             # where the honest answer is that there is none, and the verdict column already
             # says why.
@@ -558,8 +672,8 @@ def markdown_report(
                 difference_text = f"{row['mean_difference']:+.4f}"
                 interval_text = f"[{row['ci_low']:+.4f}, {row['ci_high']:+.4f}]"
             lines.append(
-                f"| {row['comparison']} | {row['unit']} | {row['n']} | {used} | "
-                f"{difference_text} | {interval_text} | {p_text} | {holm} | {effect} | {row['verdict']} |"
+                f"| {row['comparison']} | {level_text} | {row['n']} | {used} | "
+                f"{difference_text} | {interval_text} | {p_text} | {effect} | {row['verdict']} |"
             )
         lines.append("")
         # The correction has to be checkable against the table it corrects. `holm_tests` is the
@@ -575,6 +689,9 @@ def markdown_report(
             if "p_value" in table.columns
             else 0
         )
+        descriptive_rows = (
+            int((table["level"] == DESCRIPTIVE).sum()) if "level" in table.columns else 0
+        )
         if corrected_over:
             lines.append(
                 f"This table contributes **{contributed}** test"
@@ -582,6 +699,16 @@ def markdown_report(
                 f"**{corrected_over}** reported test"
                 f"{'' if corrected_over == 1 else 's'} in all; every adjusted p-value in this "
                 "table was adjusted across that whole set, not within this table."
+            )
+        elif descriptive_rows:
+            lines.append(
+                "No row in this table enters a Holm correction: the headline row claims no "
+                f"significance test, and the {descriptive_rows} image-level row"
+                f"{'' if descriptive_rows == 1 else 's'} "
+                f"{'is' if descriptive_rows == 1 else 'are'} descriptive, so "
+                f"{'its p-value is' if descriptive_rows == 1 else 'their p-values are'} printed "
+                "uncorrected and no claim rests on "
+                f"{'it' if descriptive_rows == 1 else 'them'}."
             )
         else:
             lines.append(
@@ -592,10 +719,13 @@ def markdown_report(
         lines.append(
             "**used** is the effective n: the pairs the signed-rank test actually used. It "
             "drops pairs whose difference is exactly zero, and a restorer that leaves a "
-            "frame unchanged produces those, so this can be smaller than the split. The "
-            "interval is a bootstrap over the **mean per-image difference**, which is the "
-            "per-image estimand; it is not an interval for the change in the dataset's mAP, "
-            "which is a different quantity."
+            "frame unchanged produces those, so this can be smaller than the split. A headline "
+            "row prints a dash, because no test is run there and there is no effective n to "
+            "report. The interval is a bootstrap over the paired units - the training runs for "
+            "a headline row, the images for a descriptive one. For a descriptive row it is an "
+            "interval for the **mean per-image difference**, which is the per-image estimand; "
+            "it is not an interval for the change in the dataset's mAP, which is a different "
+            "quantity."
         )
         lines.append("")
         for row in table.to_dict("records"):
@@ -629,9 +759,10 @@ def markdown_report(
             )
         lines.append("")
         lines.append(
-            "An interval that excludes zero is not a decision on its own: it is one of the "
-            "three conditions, and the Holm correction and the between-seed spread are in the "
-            "tables above."
+            "An interval that excludes zero is not a decision: this section carries no p-value "
+            "and no verdict, and no claim of the form 'supported' is made about the change in the "
+            "dataset's mAP. It is a different estimand from the rows above, and its interval is "
+            "read on its own."
         )
         lines.append("")
         lines.append(
@@ -900,8 +1031,9 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if not baselines:
             logger.warning(
-                "%s: no per-image baseline rows, so the comparison falls back to the seed level "
-                "and cannot decide anything. Re-run Stage 3 without --no-baseline-per-image.",
+                "%s: no per-image baseline rows, so this detector has no image-level description "
+                "and the headline compares the rows' own numbers against the baseline labels the "
+                "run does hold. Re-run Stage 3 without --no-baseline-per-image.",
                 detector,
             )
 
@@ -1120,83 +1252,81 @@ def main(argv: list[str] | None = None) -> int:
                             )
 
         for metric, prose in METRICS:
-            if usable and baselines and all(label in per_image for label in baselines) and all(
-                label in per_image for labels in families.values() for label in labels
-            ):
-                tests = compare_grid(
-                    {label: per_image[label][metric] for label in per_image},
-                    families=families,
-                    baselines=baselines,
-                    unit="image",
-                    iterations=iterations,
-                    confidence=confidence,
-                    seed=int(cfg.seed),
-                    alpha=alpha,
-                    min_pairs=min_pairs,
+            # The rows for one metric: the headline (seed-level) comparison first, then the
+            # image-level description. Both are printed, because they answer different questions:
+            # whether a family differs across training runs, and how the frames of this split moved.
+            row_means: dict[str, list[float]] = {}
+            for entry in mine:
+                label = str(entry["preprocessing"])
+                # The row dict, not results.csv: that file holds the class lines first and
+                # names the metric `ap50`, so reading it here raised KeyError on the branch
+                # that exists to work without per-image records.
+                record = row_records.get((detector, label)) or {}
+                value = record.get(metric)
+                if value is None or not np.isfinite(float(value)):
+                    logger.warning(
+                        "%s: the row record for %s carries no %s, so it is left out of the "
+                        "seed-level comparison",
+                        detector,
+                        label,
+                        metric,
+                    )
+                    continue
+                row_means[label] = [float(value)]
+            for entry in baseline_rows.to_dict("records") if not baseline_rows.empty else []:
+                if str(entry["detector"]) != detector:
+                    continue
+                value = entry.get(metric)
+                if value is None or (isinstance(value, float) and np.isnan(value)):
+                    # A row without this metric is refused, not carried as a NaN: the
+                    # comparison would then be against a number with a hole in it.
+                    logger.warning(
+                        "%s: the baseline row %s carries no %s, so it is left out of the "
+                        "seed-level comparison",
+                        detector,
+                        entry.get("preprocessing"),
+                        metric,
+                    )
+                    continue
+                row_means[str(entry["preprocessing"])] = [float(value)]
+
+            tests, complete = comparison_rows(
+                per_image,
+                metric=metric,
+                families=families,
+                baselines=baselines,
+                row_means=row_means,
+                iterations=iterations,
+                confidence=confidence,
+                seed=int(cfg.seed),
+                alpha=alpha,
+                min_pairs=min_pairs,
+            )
+            if complete:
+                notes.append(
+                    f"{detector}, {prose}: the image-level rows are descriptive only. One training "
+                    "run produced every image of an arm, so the test split's frames are not "
+                    "independent replicates of the family, and their p-values describe the split "
+                    "rather than the treatment."
                 )
             else:
-                # Name what is missing. The per-image branch is all-or-nothing, so one arm
-                # without cached records drops every family to the seed-level comparison that
-                # decides nothing, and the note used to say only that the records were absent.
+                # Name what is missing. The image-level branch is all-or-nothing, so one arm
+                # without cached records leaves the report with no descriptive rows for this
+                # metric, and the note used to say only that the records were absent.
                 absent = [label for label in baselines if label not in per_image] + [
-                    label for labels in families.values() for label in labels
+                    label for seeds in families.values() for label in seeds
                     if label not in per_image
                 ]
                 if usable and absent:
                     notes.append(
                         f"{detector}, {prose}: no per-image records for "
-                        f"{', '.join(sorted(set(absent)))}, so this comparison falls back to "
-                        "seed means and decides nothing. The cached chunks for those rows are "
-                        "missing from this session - re-run Stage 3 for them, or restore the cache."
+                        f"{', '.join(sorted(set(absent)))}, so this metric has no descriptive "
+                        "image-level rows. The headline is unaffected - it is computed at the "
+                        "seed level - but its points are the rows' own metric values rather than "
+                        "the means of their per-image scores, and the two differ by the difference "
+                        "between a mean of per-image AP and the dataset's mAP. Restore the cached "
+                        "chunks or re-run Stage 3 for those rows."
                     )
-                means: dict[str, list[float]] = {}
-                for entry in mine:
-                    label = str(entry["preprocessing"])
-                    # The row dict, not results.csv: that file holds the class lines first and
-                    # names the metric `ap50`, so the old read raised KeyError on the fallback
-                    # this branch exists to provide.
-                    record = row_records.get((detector, label)) or {}
-                    value = record.get(metric)
-                    if value is None or not np.isfinite(float(value)):
-                        logger.warning(
-                            "%s: the row record for %s carries no %s, so it is left out of the "
-                            "seed-level comparison",
-                            detector,
-                            label,
-                            metric,
-                        )
-                        continue
-                    means[label] = [float(value)]
-                for entry in baseline_rows.to_dict("records") if not baseline_rows.empty else []:
-                    if str(entry["detector"]) != detector:
-                        continue
-                    value = entry.get(metric)
-                    if value is None or (isinstance(value, float) and np.isnan(value)):
-                        # A row without this metric is refused, not carried as a NaN: the
-                        # fallback would then compare a number with a hole in it and report a
-                        # p-value over the hole.
-                        logger.warning(
-                            "%s: the baseline row %s carries no %s, so it is left out of the "
-                            "seed-level comparison",
-                            detector,
-                            entry.get("preprocessing"),
-                            metric,
-                        )
-                        continue
-                    means[str(entry["preprocessing"])] = [float(value)]
-                tests = seed_level_compare(
-                    means,
-                    families=families,
-                    baselines=baselines or [label for label in means if label in {"none", "gamma(0.6)", "clahe(clip=2.0, tile=8)"}],
-                    iterations=iterations,
-                    confidence=confidence,
-                    seed=int(cfg.seed),
-                )
-                notes.append(
-                    f"{detector}, {prose}: the per-image records were not available, so the comparison "
-                    "runs over seed means only. Three seeds cannot produce a p-value below 0.25, so "
-                    "these rows report the interval and the effect size and decide nothing."
-                )
             # The tables are built after the loop, once one Holm correction has been applied
             # across all of them; see correct_across_tables.
             pending.append((f"{detector} {prose}", prose, detector, tests))
@@ -1307,10 +1437,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     notes.append(
-        "The unit of the test is the image, so n is the number of test images, not the number of "
-        "seeds. The seed means still enter the decision rule as the between-seed variance, where "
-        "a family with one seed has none to estimate: that condition is then reported as not "
-        "evaluable, not as met."
+        "The unit of analysis is the training run, not the image. The headline rows carry one "
+        "point per seed, so their n is the number of training runs behind the comparison and no "
+        "significance test is claimed there: three runs cannot produce a p-value below 0.25, and "
+        "the mean difference with its interval is the result."
+    )
+    notes.append(
+        "The image-level rows are descriptive. The images of one arm were all produced by one "
+        "training run, so they are not independent replicates of the family: image-to-image "
+        "spread is not the spread a second training run would show, and a p-value over them "
+        "counts one run as thousands of pieces of evidence. Their p-values are printed "
+        "uncorrected, because a corrected p reads as a test result and no claim rests on one."
     )
     notes.append(
         "ExDark's test split is 2,563 images and LOL's is 15 pairs: a per-image interval on ExDark "
@@ -1324,9 +1461,14 @@ def main(argv: list[str] | None = None) -> int:
     # One correction over every test the report prints, not one per table, and applied before
     # anything is written: stats.json used to be written from the uncorrected tables, with the
     # correction note appended to `notes` afterwards, so the JSON and the report disagreed about
-    # the p-values and about how many tests the correction covered.
+    # the p-values and about how many tests the correction covered. Only headline rows can enter
+    # it: a descriptive row is not a hypothesis test, so adjusting its p would present it as one.
     corrected = correct_across_tables(
-        {key: tests for key, _prose, _det, tests in pending}, alpha=alpha
+        {
+            key: [test for test in tests if test.role == HEADLINE]
+            for key, _prose, _det, tests in pending
+        },
+        alpha=alpha,
     )
     for key, prose, detector, tests in pending:
         tables[key] = comparison_table(tests, prose, detector)
@@ -1337,6 +1479,12 @@ def main(argv: list[str] | None = None) -> int:
         notes.append(
             f"Holm-Bonferroni covers all {corrected} reported test(s) at once, not one table at "
             "a time: the same delta is judged against the same correction wherever it appears."
+        )
+    else:
+        notes.append(
+            "No multiplicity correction is applied and none is claimed: the headline comparison "
+            "carries no p-value, so there is no family of hypothesis tests to correct, and the "
+            "image-level p-values are descriptive and uncorrected."
         )
 
     combined = pd.concat(tables.values(), ignore_index=True) if tables else pd.DataFrame()
@@ -1354,6 +1502,13 @@ def main(argv: list[str] | None = None) -> int:
             "alpha": alpha,
             "min_pairs": min_pairs,
             "holm_tests_corrected": int(corrected),
+            # What each row's n counts. The rows carry `level` beside `unit`; this says it once
+            # for a reader of the JSON who is not holding the report.
+            "unit_of_analysis": {
+                "headline": "training run (one point per seed)",
+                "descriptive": "image (not an independent replicate)",
+                "significance_test_claimed": False,
+            },
             "comparisons": combined.to_dict("records"),
             "transfer_coefficients": coefficients,
             "correlations": correlations,
@@ -1388,7 +1543,12 @@ def main(argv: list[str] | None = None) -> int:
         {
             "stage3_run": str(run_dir),
             "comparisons": int(len(combined)),
-            "supported": int((combined["verdict"] == "difference supported").sum()) if not combined.empty else 0,
+            # The headline is a decision only in the sense that it reports an interval: no row
+            # in this report can be supported, because the unit that matters has three runs.
+            "headline_rows": int((combined["level"] == HEADLINE).sum()) if not combined.empty else 0,
+            "descriptive_rows": (
+                int((combined["level"] == DESCRIPTIVE).sum()) if not combined.empty else 0
+            ),
             "detectors": detectors,
         },
     )
