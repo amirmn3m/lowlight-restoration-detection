@@ -56,10 +56,18 @@ figures line up.
 ## 4. A smoke test, on any machine, in a minute
 
 ```powershell
-python scripts/dry_run_stage2.py --epochs 1                       # tiny throwaway checkpoints
+python scripts/dry_run_stage2.py --epochs 1 --keep                # tiny throwaway checkpoints
 python scripts/run_stage3.py --limit 12 --chunk-images 5 --device cpu `
+    --checkpoints <the ae, vae and gan run directories the dry run printed> `
     --override stage3.max_restore_pixels=307200
 ```
+
+Both flags are load-bearing. The dry run writes its run directories under a temporary tree of its
+own, not under `outputs/runs`, so that its one-epoch checkpoints can never be picked up as a real
+run by the test step or by a resume; without `--keep` that tree is deleted when it exits, and
+without `--checkpoints` the second command scans `outputs/runs`, finds no Stage 2 run and stops
+with `no Stage 2 run directories found under outputs/runs` (measured on 2026-12-15 with the pins
+in `requirements.txt`). The dry run prints the three paths in its summary table; copy them in.
 
 The checkpoints are one-epoch runs on synthetic data, so the numbers mean nothing; the paths, the
 row layout, the cache and the table are what it proves. A `--limit` row is marked as a subset in
