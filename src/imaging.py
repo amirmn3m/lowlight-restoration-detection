@@ -36,7 +36,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-__all__ = ["ImageDecodeError", "image_size", "open_image", "read_bgr"]
+__all__ = ["ImageDecodeError", "image_size", "image_size_or_none", "open_image", "read_bgr"]
 
 
 class ImageDecodeError(RuntimeError):
@@ -110,6 +110,19 @@ def image_size(path: str | Path) -> tuple[int, int]:
             return int(handle.width), int(handle.height)
     except Exception as exc:  # noqa: BLE001 - every failure here is "cannot decode"
         raise ImageDecodeError(_describe(path, exc)) from exc
+
+
+def image_size_or_none(path: str | Path) -> tuple[int, int] | None:
+    """``(width, height)``, or ``None`` when the file will not open.
+
+    For the callers that scan a whole dataset and report the files they could not read
+    elsewhere: the preflight and the data verifier both want a size where there is one and a
+    ``None`` where there is not, and each used to carry its own six-line copy of this wrapper.
+    """
+    try:
+        return image_size(path)
+    except ImageDecodeError:
+        return None
 
 
 def read_bgr(path: str | Path) -> np.ndarray:
