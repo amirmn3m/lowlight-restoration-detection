@@ -106,7 +106,7 @@ def page_browser(cfg: Config) -> None:
                     yolo_to_pixels(boxes, image.width, image.height),
                     cfg.data.classes,
                 )
-            st.image(picture, caption=f"{chosen.name} - {image.width}x{image.height}", use_container_width=True)
+            st.image(picture, caption=f"{chosen.name} - {image.width}x{image.height}", width="stretch")
             brightness_block(image, "Luminance distribution of the raw image")
 
         if boxes:
@@ -135,8 +135,8 @@ def page_browser(cfg: Config) -> None:
 
     left, right = st.columns(2)
     with Image.open(low_path) as low_image, Image.open(high_path) as high_image:
-        left.image(low_image, caption=f"dark frame - {low_path.name}", use_container_width=True)
-        right.image(high_image, caption="bright reference", use_container_width=True)
+        left.image(low_image, caption=f"dark frame - {low_path.name}", width="stretch")
+        right.image(high_image, caption="bright reference", width="stretch")
 
         low = np.asarray(low_image.convert("RGB"), dtype=np.float64) / 255.0
         high = np.asarray(high_image.convert("RGB"), dtype=np.float64) / 255.0
@@ -151,7 +151,7 @@ def page_browser(cfg: Config) -> None:
                 "dark frame": [left_brightness["mean"], left_brightness["dark_fraction"]],
                 "bright reference": [right_brightness["mean"], right_brightness["dark_fraction"]],
             },
-            index=["mean luminance", "pixels below 0.10"],
+            index=["mean luminance", "pixels below 0.10 (fraction)"],
         )
         st.dataframe(table.style.format("{:.3f}"), width="stretch")
 
@@ -201,6 +201,11 @@ def page_stats(cfg: Config) -> None:
         pivot = per_class.pivot_table(index="class_name", columns="split", values="boxes", fill_value=0)
         st.dataframe(pivot, width="stretch")
         st.bar_chart(pivot, height=300)
+        st.caption("The images behind those boxes, so a box count has its denominator")
+        st.dataframe(
+            per_class.pivot_table(index="class_name", columns="split", values="images", fill_value=0),
+            width="stretch",
+        )
 
         histogram = pd.read_csv(card_dir / "data_card_brightness_histogram.csv")
         st.subheader("Brightness distribution")
@@ -215,7 +220,7 @@ def page_stats(cfg: Config) -> None:
         if figures:
             st.subheader("Figures")
             for figure in figures:
-                st.image(str(figure), caption=figure.name, use_container_width=True)
+                st.image(str(figure), caption=figure.name, width="stretch")
 
     baseline_runs = [run for run in find_runs(cfg, "results.csv") if is_baseline_results(run)]
     st.subheader("Baseline results")
