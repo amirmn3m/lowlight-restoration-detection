@@ -1616,6 +1616,10 @@ def main(argv: list[str] | None = None) -> int:
             # anything resampled, and at what size?" has a field to check it against instead
             # of a sentence and no number. The paragraph and this block are the same dict.
             "geometry": geometry,
+            # The image-level quality axis, the same list the report's "quality axis" table is
+            # rendered from. It used to be handed only to the report, so every slope printed
+            # there had no field to trace it to and the claim index reported it unmatched.
+            "image_level": image_level,
             "transfer_coefficients": coefficients,
             "correlations": correlations,
             "notes": notes,
