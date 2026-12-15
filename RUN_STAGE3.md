@@ -40,8 +40,12 @@ reference detector as a second set of rows.
 (512 by default) and each chunk's detections are cached beside the checkpoint:
 
 ```
-outputs/runs/<stamp>_stage2-ae/stage3/yolo26s__last/chunks/chunk_00000_00512.npz
+outputs/runs/<stamp>_stage2-ae/stage3/yolo26s__last/chunk_00000_00512.npz
 ```
+
+The chunk files sit directly in the row's directory, beside `row.json` and the figures - there is
+no `chunks/` subdirectory. `--cache-dir <path>` moves them; `ls <detector>__<checkpoint>/chunk_*.npz`
+is how to see what a row has cached, and deleting those files is how to force a re-measure.
 
 Re-running the same command skips every finished chunk. A session that dies loses at most one chunk.
 `--no-cache` keeps nothing on disk, `--no-resume` recomputes, `--force` re-measures a row that
