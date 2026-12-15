@@ -365,6 +365,67 @@ def _mean_luminance(image: np.ndarray) -> float:
     return float(grey.mean()) / 255.0
 
 
+def _assert_membership(cfg: Config, split: str, stems: set[str], logger: logging.Logger) -> None:
+    """Refuse a converted tree whose frames are not the split's membership.
+
+    The tree under ``paths.exdark_coco`` is derived: ``scripts/convert_labels.py`` applies the
+    committed exclusions once, and nothing downstream re-reads the official split list. An
+    exclusion added after that conversion leaves the dropped frame in the tree, and evaluation
+    would score it - which is the duplicate the exclusion exists to keep out of the results.
+    The membership is therefore re-derived here, from the official list and the exclusion file,
+    and compared with what is on disk.
+
+    A tree converted without the raw ExDark download beside it cannot be checked this way. That
+    is a fixture state, not a run state: on a real machine ``scripts/download_data.py`` puts the
+    split list there, so the check is live. A raw root that exists but has lost its split list is
+    a broken tree and raises.
+
+    Raises:
+        RuntimeError: when the raw root exists without its split list, or when the tree holds a
+            frame the membership does not, or is missing one it does.
+    """
+    from src.data.exclusions import split_membership
+
+    raw = Path(cfg.paths.exdark_raw)
+    classlist = raw / cfg.data.exdark.classlist_filename
+    if not classlist.is_file():
+        if raw.is_dir():
+            raise RuntimeError(
+                f"the ExDark split list is missing ({classlist}), so this run cannot show that "
+                f"the {split} tree holds the frames the official split minus the committed "
+                "exclusions names. Fetch the data again with scripts/download_data.py."
+            )
+        logger.warning(
+            "no raw ExDark tree at %s, so the %s tree's membership was not re-derived from the "
+            "official split list and the exclusions; the converted tree is trusted as it stands",
+            raw,
+            split,
+        )
+        return
+    membership, _ = split_membership(
+        classlist,
+        cfg.data.split_map,
+        cfg.project_root,
+        cfg.data.exdark.exclusions_file,
+    )
+    expected = {Path(name).stem for name, name_split in membership.items() if name_split == split}
+    extra = sorted(stems - expected)
+    missing = sorted(expected - stems)
+    if extra or missing:
+        raise RuntimeError(
+            f"the converted {split} tree is not the split's membership: {len(extra)} frame(s) in "
+            f"the tree are not members (for example {extra[:3]}) and {len(missing)} member(s) are "
+            f"missing from it (for example {missing[:3]}). The tree was converted before the "
+            "exclusion list changed, or from another download. Re-run scripts/convert_labels.py, "
+            "then verify with scripts/verify_data.py."
+        )
+    logger.info(
+        "%s tree holds exactly the %d frames the official split and the exclusions name",
+        split,
+        len(expected),
+    )
+
+
 def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
     """Read the test split's labels, image sizes and brightness once.
 
@@ -384,6 +445,7 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
             "run scripts/convert_labels.py first"
         )
     by_stem = {path.stem: path for path in sorted(images_dir.iterdir()) if path.is_file()}
+    _assert_membership(cfg, str(split), set(by_stem), logger)
     allowed = set(EXDARK_TO_COCO_ID.values())
 
     paths: list[Path] = []
