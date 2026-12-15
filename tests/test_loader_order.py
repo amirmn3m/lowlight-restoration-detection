@@ -81,3 +81,26 @@ def test_two_seeds_draw_different_orders(tmp_path: Path) -> None:
 def test_epoch_seed_separates_its_inputs() -> None:
     assert epoch_seed(0, 0) != epoch_seed(0, 1) != epoch_seed(1, 0)
     assert epoch_seed(2, 100) == epoch_seed(2, 100)
+
+
+def test_the_worker_seeder_survives_being_sent_to_a_spawned_worker() -> None:
+    """Windows starts loader workers with ``spawn``, so ``worker_init_fn`` has to be picklable.
+
+    Under ``fork`` the function is inherited and nothing is pickled, which is why a Linux test
+    suite never saw this: a closure raises ``Can't pickle local object`` on the machine this
+    project runs on, at the first batch of a run with ``num_workers: 2``.
+    """
+    import pickle
+    import random
+
+    from src.data.datamodule import _worker_init
+
+    seeder = _worker_init(7)
+    restored = pickle.loads(pickle.dumps(seeder))
+    restored(3)
+
+    # Same seed arithmetic as before the change: run seed plus worker id.
+    random.seed(7 + 3)
+    expected = random.random()
+    restored(3)
+    assert random.random() == expected

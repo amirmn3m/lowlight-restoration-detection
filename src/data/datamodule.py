@@ -534,18 +534,32 @@ class ExDarkImageDataset(Dataset):
             return {"image": _to_tensor(picture, self.image_size), "name": path.stem}
 
 
-def _worker_init(seed: int) -> Callable[[int], None]:
-    """Seed each worker deterministically (matters on Windows, where workers spawn)."""
+class _SeedWorkers:
+    """Seed each loader worker deterministically from the run's seed and the worker id.
 
-    def initialise(worker_id: int) -> None:
+    A class rather than a closure, because ``worker_init_fn`` is handed to every worker process
+    and a process that is started by ``spawn`` - which is the default on Windows, the machine
+    this project runs on - has to be able to pickle it. A closure cannot be pickled, so with
+    ``num_workers: 2`` the loader failed at its first batch with "Can't pickle local object
+    '_worker_init.<locals>.initialise'". Under ``fork`` nothing is pickled, which is why a
+    Linux test suite never saw it.
+    """
+
+    def __init__(self, seed: int) -> None:
+        self.seed = int(seed)
+
+    def __call__(self, worker_id: int) -> None:
         import random
 
-        worker_seed = seed + worker_id
+        worker_seed = self.seed + worker_id
         random.seed(worker_seed)
         np.random.seed(worker_seed)
         torch.manual_seed(worker_seed)
 
-    return initialise
+
+def _worker_init(seed: int) -> Callable[[int], None]:
+    """Seed each worker deterministically (matters on Windows, where workers spawn)."""
+    return _SeedWorkers(seed)
 
 
 def build_lol_loader(
