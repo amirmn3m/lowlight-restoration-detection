@@ -499,7 +499,7 @@ def mde_markdown(
         lines.append("")
     lines.append(
         "| detector | arm | metric | pairs | zeros | sd | observed | MDE (analytic) | "
-        "MDE (signed-rank) | |observed| / MDE |"
+        r"MDE (signed-rank) | \|observed\| / MDE |"
     )
     lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for row in rows:

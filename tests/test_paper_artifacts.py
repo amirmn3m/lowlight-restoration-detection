@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -467,3 +468,54 @@ def test_the_scripts_own_run_directory_is_not_a_row_in_its_own_table(tmp_path: P
     # Without the exclusion it is in the table, which is what the exclusion is for.
     included, _ = module.collect(tmp_path, None)
     assert [record["run"] for record in included] == ["20261215-040000_runtime"]
+
+
+def mde_rows(pairs: int) -> list[dict]:
+    """One evaluable MDE row and one that could not be computed, on a known pair count."""
+    return [
+        {
+            "detector": "yolo26s",
+            "arm": "ae(seed=0)",
+            "baseline": "none",
+            "metric": "map50",
+            "pairs": pairs,
+            "zeros": 0,
+            "status": "ok",
+            "sd": 0.3,
+            "observed_difference": -0.2,
+            "analytic": 0.02,
+            "simulated": 0.03,
+            "observed_over_mde": 6.67,
+        },
+        {
+            "detector": "yolo26s",
+            "arm": "ae(seed=0)",
+            "baseline": "none",
+            "metric": "map50_95",
+            "pairs": pairs,
+            "zeros": pairs,
+            "status": "not evaluable: no variance in the differences",
+        },
+    ]
+
+
+def test_the_mde_table_has_one_cell_per_column() -> None:
+    """The last header cell holds ``|observed| / MDE``, and its pipes end the cell.
+
+    Unescaped, the header row carried two more cells than the separator under it, so the table
+    rendered with the last two columns shifted and the header split across them.
+    """
+    module = load("make_mde")
+    text = module.mde_markdown(
+        mde_rows(32), alpha=0.05, power=0.8, run_dir=None, basis="measured", notes=[]
+    )
+    lines = text.splitlines()
+    header = next(line for line in lines if line.startswith("| detector"))
+    separator = next(line for line in lines if line.startswith("| ---"))
+
+    def cells(line: str) -> int:
+        """Cells in a table row, counting a pipe only when it is not escaped."""
+        return len(re.split(r"(?<!\\)\|", line)) - 2
+
+    assert cells(header) == cells(separator), header
+    assert r"\|observed\| / MDE" in header
