@@ -979,7 +979,7 @@ outputs/            run directories (git-ignored)
 
 * **LOL** - Wei et al., *Deep Retinex Decomposition for Low-Light Enhancement* (BMVC 2018). Research use; the images are not redistributed here.
 * **ExDark** - Loh and Chan, *Getting to Know Low-light Images with the Exclusively Dark Dataset* (CVIU 2019). Research use; the images are not redistributed here. The object annotations are the authors' `ExDark_Annno` release, fetched from the Universiti Malaya Research Data Repository (DOI `10.22452/RD/JUSQEK`, CC0), which is the only source configured - the copy the authors' `Groundtruth/README.md` links to on Google Drive was removed with the rest of the Drive paths, and the mirror's own boxes are the fallback when the archive cannot be reached; the split comes from the authors' `Groundtruth/imageclasslist.txt`, and the copy of that list inside the archive is identical to it. The images come from the `fuhao7i/ExDark` mirror on Hugging Face, with `ShantyCam/exdark` configured as the fallback; `SatwikKambham/ex-dark` also exists but carries 7,361 images, so it would fail the official count check and is not configured.
-* **Detectors** - Ultralytics YOLO26 and YOLO11, under their stated licences.
+* **Detectors** - Ultralytics YOLO26, YOLO11 and the `ultralytics` package are AGPL-3.0, which covers this research and its publication but binds anyone who ships the weights or runs a hosted service on them.
 * The restoration networks of Stage 2 are this project's own code. The perceptual term of the GAN uses torchvision's ImageNet VGG16 weights, and LPIPS uses the `lpips` package (Zhang et al., 2018) with its AlexNet backbone.
 
 ## 12. Reproducibility notes
