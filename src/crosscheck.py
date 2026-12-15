@@ -24,6 +24,19 @@ way to tell which of the three moved, so the comparison is split:
 The end-to-end ``model.val`` pass is still worth keeping: it is the only check
 that exercises the labels on disk, the data yaml and the image loader. It is just
 not allowed to be the only evidence.
+
+What neither half checks
+    The ground truth. Both halves score the same ``ImageRecord`` objects, so a box
+    convention read wrong (corners taken for width and height, a half-pixel shift) or a
+    class mapped to the wrong COCO index passes both, and passes them identically: the
+    two scorers agree because they are looking at the same labels. Measured on a
+    deliberately corrupted ground truth, the difference between the two is exactly 0.0
+    while mAP moves by up to 0.083, so the gate cannot see it. What validates the labels
+    is elsewhere: :func:`src.data.verify.verify_labels_against_official`, which
+    re-derives every box from the authors' own files, and the comparison of the parsed
+    boxes against another copy of the same annotations. A methods section should describe
+    this module as the check it is - of the metric, and of the loader and the frame
+    geometry end to end - and not as evidence that the labels are right.
 """
 
 from __future__ import annotations

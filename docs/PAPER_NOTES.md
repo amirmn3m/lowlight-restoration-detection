@@ -16,6 +16,21 @@ file names and sizes match the authors' per-class archives. The instance total m
 published 7,117 exactly, and the preflight prints the per-size-bucket counts in COCO's
 thresholds so the published 570 small / 2,529 medium / 4,018 large can be checked directly.
 
+**What the verification establishes, and what it does not.** `verify_data.py` re-derives every
+one of the 23,710 boxes from the authors' own annotation files and compares it with the written
+label, so a lost, moved or relabelled box fails the check. It cannot catch a wrong *reading* of
+the annotation format, because it re-derives with the same reader: boxes read as corners instead
+of width and height would be wrong and self-consistent. That reading was confirmed from outside
+the code, by comparing the parsed boxes with the mirror's COCO copy, which is identical on 7,362
+of 7,363 images: it settles both the corner question and any half-pixel offset. The cross-check
+against Ultralytics has the same limit for the same reason. Both halves score the same ground
+truth, so a box or class error passes both and the two agree with each other; measured on a
+deliberately corrupted ground truth the difference stayed at exactly 0.0 while mAP@0.5 moved by
+up to 0.083. It is evidence about the metric and, end to end, about the loader and the frame
+geometry, not about the labels. Nothing in the pipeline can validate the labels against the
+annotations without trusting the reader that produced them, which is why the outside comparison
+is the one that settles it.
+
 **Detector.** YOLO26s is the primary detector and YOLO11s the reference. Both are used at their
 published COCO weights with no training and no fine-tuning, so every number in the thesis is
 conditional on these two detectors. Two mAP thresholds are reported, mAP@0.5 as the primary

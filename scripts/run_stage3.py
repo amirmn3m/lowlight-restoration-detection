@@ -466,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:
             written = write_row_outputs(result, row, row_dir)
             logger.info(
                 "%s on %s: mAP@0.5 %.4f [%.4f, %.4f], mAP@0.5:0.95 %.4f, "
-                "%d of %d frames changed, row written to %s",
+                "%s of %d frames changed, row written to %s",
                 label,
                 spec.name,
                 row["map50"],

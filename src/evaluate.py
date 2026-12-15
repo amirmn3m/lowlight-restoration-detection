@@ -751,6 +751,13 @@ def _cross_check(
     Both numbers, the settings behind them and the per-class breakdown are
     recorded, so a later disagreement can be localised instead of investigated.
 
+    What the two do not check is the ground truth. Both sides score the same
+    ``ImageRecord`` objects, so a box convention read wrong or a class mapped to the
+    wrong COCO index passes both and passes them identically: they agree because they
+    are looking at the same labels. The labels are validated elsewhere, by
+    :func:`src.data.verify.verify_labels_against_official` and by comparing the parsed
+    boxes with another copy of the same annotations; see :mod:`src.crosscheck`.
+
     Returns:
         The ``cross_check`` block written into ``results.json``.
     """

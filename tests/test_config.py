@@ -34,6 +34,20 @@ def test_dataset_vocabulary_is_consistent() -> None:
     assert cfg.baseline.models[0].role == "primary"
 
 
+def test_a_coco_class_map_that_disagrees_with_the_constants_is_rejected() -> None:
+    """The map exists twice; the config copy has to say what the scored copy says.
+
+    ``src.constants.EXDARK_TO_COCO_ID`` is what the labels and the scoring use, and
+    ``data.coco_class_map`` is what ``verify_data.py`` checks the annotation categories
+    against. Nothing used to compare the two values, so a YAML edit could change what the
+    verification accepts while every number stayed on the other mapping.
+    """
+    with pytest.raises(ConfigError, match="disagrees with EXDARK_TO_COCO"):
+        load_config(CONFIG_PATH, ["data.coco_class_map.table=couch"])
+    # The constants' own value is what loads, which is the state the shipped config is in.
+    assert load_config(CONFIG_PATH).data.coco_class_map["table"] == "dining table"
+
+
 def test_unknown_nested_key_is_rejected() -> None:
     with pytest.raises(ConfigError, match="unknown key"):
         load_config(CONFIG_PATH, ["baseline.typo=1"])

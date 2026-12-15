@@ -1012,5 +1012,28 @@ def load_config(
         raise ConfigError(
             "data.classes and data.coco_class_map must list the same classes in the same order"
         )
+    # The ExDark-to-COCO map exists twice: the constants are what the labels and the
+    # scoring use, and the YAML copy is what ``verify_data.py`` checks the annotation
+    # categories against. Two copies of one mapping that nothing compares can drift, and
+    # the drift would show up as a category the verification rejects (or accepts) while the
+    # scored mapping stayed put. Compare the values, not just the keys.
+    from src.constants import EXDARK_TO_COCO
+
+    mismatched = {
+        name: (value, EXDARK_TO_COCO[name])
+        for name, value in config.data.coco_class_map.items()
+        if name in EXDARK_TO_COCO and str(value) != EXDARK_TO_COCO[name]
+    }
+    if mismatched:
+        detail = ", ".join(
+            f"{name}: config says {value!r}, src/constants.py says {expected!r}"
+            for name, (value, expected) in sorted(mismatched.items())
+        )
+        raise ConfigError(
+            "data.coco_class_map disagrees with EXDARK_TO_COCO in src/constants.py "
+            f"({detail}). The constants are what the labels and the scoring use, so the "
+            "config copy has to say the same thing or the verification checks a different "
+            "mapping from the one the numbers come from."
+        )
 
     return _resolve_paths(config, project_root)
