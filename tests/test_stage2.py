@@ -710,3 +710,23 @@ def test_the_run_summary_records_the_lpips_version_not_only_the_backbone(
     assert "lpips_version" in described
     assert described["lpips"] is None
     assert described["lpips_version"] is None
+
+
+def test_a_test_frame_sharing_a_training_name_is_refused(stage2_config, tmp_path: Path) -> None:
+    """The assertion that keeps eval15 out of training has to fire, not merely exist.
+
+    The trainer never loads eval15. The only thing between a dataset whose test folder
+    shares a filename with a training pair and a run that trains on test frames is
+    _assert_test_set_disjoint, and nothing tested it: deleting the method left the suite
+    green, because the other test checks which directories a loader opens, not this guard.
+    """
+    import shutil
+
+    root = stage2_config.paths.lol_root
+    eval_low = root / "eval15" / "low"
+    train_stem = sorted(path.name for path in (root / "our485" / "low").iterdir())[0]
+    source = sorted(eval_low.iterdir())[0]
+    shutil.copyfile(source, eval_low / train_stem)
+
+    with pytest.raises(ValueError, match="would see test frames"):
+        _Trainer("ae", 0, stage2_config, get_logger("test"), tmp_path / "overlap")
