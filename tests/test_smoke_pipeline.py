@@ -432,3 +432,67 @@ def test_summary_says_a_class_with_no_ground_truth_has_no_ap(smoke_config: Confi
     assert "n/a (no ground truth)" in text
     assert "annotated objects over 1 class," in text
     assert "| 0.000 [0.000, 0.000] |" not in text
+
+
+def test_the_data_card_leaves_out_a_frame_the_split_does_not_name(
+    smoke_config: Config, tmp_path: Path
+) -> None:
+    """A stale converted tree does not get its extra frame counted in the card.
+
+    ``scripts/make_data_card.py`` writes the per-class counts and the lighting counts side
+    by side. The lighting counts came from the split membership and the per-class counts
+    came from whatever was in ``images/<split>``, so a frame left behind by an older
+    conversion was counted by one and not the other, in the same card. The card now takes
+    the membership and counts only its members, and records how many frames it left out so
+    the difference is visible rather than silent.
+    """
+    from src.data.exclusions import split_frame_stems
+
+    convert_exdark_to_yolo(smoke_config, LOGGER)
+    images = smoke_config.paths.exdark_yolo / "images" / "test"
+    labels = smoke_config.paths.exdark_yolo / "labels" / "test"
+    stray_image = images / "2099_99999.jpg"
+    stray_image.write_bytes(next(iter(sorted(images.glob("*.jpg")))).read_bytes())
+    stray_label = next(iter(sorted(labels.glob("*.txt")))).read_text(encoding="utf-8")
+    (labels / "2099_99999.txt").write_text(stray_label, encoding="utf-8")
+
+    membership = split_frame_stems(
+        smoke_config.paths.exdark_raw / smoke_config.data.exdark.classlist_filename,
+        smoke_config.data.split_map,
+        smoke_config.project_root,
+        smoke_config.data.exdark.exclusions_file,
+    )
+    card = build_exdark_data_card(
+        smoke_config.paths.exdark_yolo,
+        tmp_path / "card",
+        class_names=smoke_config.data.classes,
+        sample_size=0,
+        brightness_bins=10,
+        seed=0,
+        logger=LOGGER,
+        membership=membership,
+    )
+    assert card.summary["measured_images"] == 16
+    assert card.summary["membership"] == {
+        "checked": True,
+        "non_member_frames": {"train": 0, "val": 0, "test": 1},
+    }
+    per_class = pd.read_csv(card.csv_paths["per_class"])
+    assert per_class["boxes"].sum() == 16
+
+
+def test_the_data_card_says_so_when_it_cannot_check_the_split(
+    smoke_config: Config, tmp_path: Path
+) -> None:
+    """Without the raw split list the card reports no check rather than a clean one."""
+    convert_exdark_to_yolo(smoke_config, LOGGER)
+    card = build_exdark_data_card(
+        smoke_config.paths.exdark_yolo,
+        tmp_path / "card",
+        class_names=smoke_config.data.classes,
+        sample_size=0,
+        brightness_bins=10,
+        seed=0,
+        logger=LOGGER,
+    )
+    assert card.summary["membership"] == {"checked": False, "non_member_frames": {}}

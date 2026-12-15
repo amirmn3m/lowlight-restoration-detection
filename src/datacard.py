@@ -10,6 +10,7 @@ an appendix.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
@@ -269,6 +270,7 @@ def build_exdark_data_card(
     seed: int = 0,
     logger: logging.Logger,
     limit_per_split: int = 0,
+    membership: Mapping[str, set[str]] | None = None,
 ) -> DataCardResult:
     """Build the ExDark data card.
 
@@ -284,6 +286,13 @@ def build_exdark_data_card(
         logger: Logger for progress and warnings.
         limit_per_split: Hard cap on images per split, for smoke tests. ``0``
             means no cap.
+        membership: ``{split: stems}`` the official split and the committed exclusions
+            name, from :func:`src.data.exclusions.split_membership`. Frames outside it are
+            counted and left out rather than measured: the card is the artifact the counts
+            are quoted from, and a tree that still holds a frame its split dropped would
+            otherwise contribute to the numbers every other reader refuses to score. ``None``
+            means the membership could not be derived (no raw split list on this machine) and
+            the card says so instead of claiming it checked.
 
     Returns:
         The written paths and a summary dictionary.
@@ -293,6 +302,7 @@ def build_exdark_data_card(
     image_frames: list[pd.DataFrame] = []
     class_frames: list[pd.DataFrame] = []
     anomalies: dict[str, dict[str, Any]] = {}
+    non_members: dict[str, int] = {}
     for split in SPLIT_ORDER:
         images_dir = yolo_root / "images" / split
         labels_dir = yolo_root / "labels" / split
@@ -300,6 +310,19 @@ def build_exdark_data_card(
             logger.warning("split %r missing in %s; skipped in the data card", split, yolo_root)
             continue
         files = _list_images(images_dir)
+        if membership is not None and split in membership:
+            members = membership[split]
+            kept = [path for path in files if path.stem in members]
+            non_members[split] = len(files) - len(kept)
+            if non_members[split]:
+                logger.warning(
+                    "%s: %d frame(s) in the converted tree are not members of the split and "
+                    "are left out of the card (%s)",
+                    split,
+                    non_members[split],
+                    [path.name for path in files if path.stem not in members][:3],
+                )
+            files = kept
         if limit_per_split > 0:
             files = files[:limit_per_split]
             logger.info("%s: data card limited to %d image(s)", split, len(files))
@@ -379,6 +402,13 @@ def build_exdark_data_card(
         # these numbers come from the authors' annotations at conversion time, and a difference
         # between the two is the only thing that would show a box lost or relabelled on the way.
         "conversion": conversion_summary(yolo_root, per_class, class_names),
+        # Which frames were measured, and which the split does not name. The second count is
+        # zero on a tree built by today's converter; it is here so a stale one cannot pass as
+        # a clean card.
+        "membership": {
+            "checked": membership is not None,
+            "non_member_frames": non_members,
+        },
         "per_split": {
             split: {
                 "measured_images": int((images["split"] == split).sum()),

@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
+from src.data.exclusions import split_frame_stems  # noqa: E402
 from src.datacard import build_exdark_data_card, build_lol_data_card, write_lighting_distribution  # noqa: E402
 
 
@@ -47,6 +48,21 @@ def main(argv: list[str] | None = None) -> int:
     summaries: dict[str, dict] = {}
     try:
         if args.dataset in ("all", "exdark"):
+            classlist = cfg.paths.exdark_raw / cfg.data.exdark.classlist_filename
+            membership = None
+            if classlist.is_file():
+                membership = split_frame_stems(
+                    classlist,
+                    cfg.data.split_map,
+                    cfg.project_root,
+                    cfg.data.exdark.exclusions_file,
+                )
+            else:
+                logger.warning(
+                    "no %s, so the card cannot check its frames against the split; its counts "
+                    "are of the converted tree as it stands",
+                    classlist,
+                )
             result = build_exdark_data_card(
                 cfg.paths.exdark_yolo,
                 context.run_dir / "exdark",
@@ -56,10 +72,11 @@ def main(argv: list[str] | None = None) -> int:
                 seed=cfg.seed,
                 logger=logger,
                 limit_per_split=args.limit,
+                membership=membership,
             )
             summaries["exdark"] = result.summary
             lighting = write_lighting_distribution(
-                cfg.paths.exdark_raw / cfg.data.exdark.classlist_filename,
+                classlist,
                 context.run_dir / "exdark",
                 cfg.data.split_map,
                 logger,
