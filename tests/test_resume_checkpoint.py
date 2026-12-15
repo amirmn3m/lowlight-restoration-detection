@@ -104,3 +104,105 @@ def test_the_rng_state_is_restored_on_the_cpu(stage2_config, tmp_path: Path, mon
     # could carry, comes back as the byte tensor the setter requires.
     normalised = _cpu_byte_state(torch.arange(16, dtype=torch.int64))
     assert normalised.dtype == torch.uint8 and normalised.device.type == "cpu"
+
+
+def _weights_digest(model) -> str:
+    """Every parameter and buffer, in name order, as one hash."""
+    import hashlib
+
+    import torch
+
+    digest = hashlib.sha256()
+    for name, tensor in sorted(model.state_dict().items()):
+        digest.update(name.encode())
+        digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
+def _history_without_the_clock(history: list[dict]) -> list[dict]:
+    """History rows with the one column that measures the machine removed.
+
+    ``seconds`` is wall-clock time per epoch; it is in the history on purpose and it
+    cannot be equal between two runs. ``nan`` is normalised because ``nan != nan`` in
+    Python, and a run with LPIPS off records NaN for it.
+    """
+    return [
+        {
+            key: ("nan" if isinstance(value, float) and value != value else value)
+            for key, value in row.items()
+            if key != "seconds"
+        }
+        for row in history
+    ]
+
+
+def test_a_resumed_run_ends_where_an_uninterrupted_one_ends(
+    stage2_config, tmp_path: Path
+) -> None:
+    """The claim the resume path makes, checked end to end rather than in pieces.
+
+    Three defects were fixed one at a time today (the epoch handed to the loader, the
+    CUDA RNG state moved to the CPU, the split fingerprint), and each has its own test.
+    None of them says the thing a reader of the paper needs: that a session that dies at
+    epoch 1 and resumes produces the same weights and the same epoch history as a
+    session that was never interrupted. That is what this checks, with a real trainer, a
+    real checkpoint and the real RNG restore, on a run whose interruption is simulated
+    the way a dead session looks: the checkpoint is written and the process stops.
+    """
+    import pytest
+
+    from src.config import load_config
+    from src.train import _Trainer
+
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage2.yaml",
+        [
+            f"paths.data_root={tmp_path / 'data'}",
+            "device=cpu",
+            "num_workers=0",
+            "stage2.restoration.batch=2",
+            "stage2.restoration.eval_batch=2",
+            "stage2.restoration.data.patch_size=64",
+            "stage2.restoration.data.split_file=\"\"",
+            "stage2.restoration.data.val_count=2",
+            "stage2.restoration.preview_images=0",
+            "stage2.restoration.epochs=3",
+            "stage2.restoration.loss.perceptual_pretrained=false",
+            "stage2.restoration.eval_lpips=false",
+        ],
+    )
+
+    straight = _Trainer("ae", 0, config, get_logger("resume"), tmp_path / "straight", epochs=3, limit_batches=2)
+    straight.run()
+    expected_hash = _weights_digest(straight.model)
+    expected_history = _history_without_the_clock(straight.state.history)
+
+    class SessionDied(RuntimeError):
+        """Stands in for the Colab runtime dropping the connection mid-run."""
+
+    interrupted = _Trainer("ae", 0, config, get_logger("resume"), tmp_path / "broken", epochs=3, limit_batches=2)
+    write = interrupted.save_checkpoint
+
+    def write_then_die(path, *, metrics=None):
+        written = write(path, metrics=metrics)
+        if interrupted.state.epoch == 1:
+            raise SessionDied("after epoch 1")
+        return written
+
+    interrupted.save_checkpoint = write_then_die
+    with pytest.raises(SessionDied):
+        interrupted.run()
+    assert (tmp_path / "broken" / "last.pt").is_file()
+
+    resumed = _Trainer("ae", 0, config, get_logger("resume"), tmp_path / "broken", epochs=3, limit_batches=2)
+    resumed.run(resume=tmp_path / "broken" / "last.pt")
+
+    assert _weights_digest(resumed.model) == expected_hash, (
+        "the resumed run ended on different weights from the uninterrupted one: something "
+        "the checkpoint does not carry (an RNG stream, the epoch counter, the loader order) "
+        "is being rebuilt instead of restored"
+    )
+    assert _history_without_the_clock(resumed.state.history) == expected_history, (
+        "the resumed run's epoch history differs from the uninterrupted run's, so its "
+        "per-epoch numbers are not the numbers that run would have produced"
+    )
