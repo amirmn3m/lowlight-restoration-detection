@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import math
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -2226,6 +2227,30 @@ def per_image_index(entries: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _damaged_chunk(path: Path, exc: BaseException) -> ValueError:
+    """The error for a cached chunk that is present and cannot be decoded.
+
+    ``np.load`` raises ``BadZipFile`` or ``EOFError`` on a file that is not a readable archive,
+    and neither says which row, which file or what to do next - while a cache copied to a
+    Drive, or a file left half-written by a killed process, is exactly how that happens. The
+    rest of the cache is good, so the answer is one file to delete and one row to re-measure,
+    not a traceback in the middle of a five-hour run.
+    """
+    return ValueError(
+        f"{path.name} in {path.parent} cannot be decoded ({type(exc).__name__}): a chunk that is "
+        "not a readable archive is a partial write or a damaged copy, not a measurement. Delete "
+        "that file and re-run this row; every other chunk in the cache is kept."
+    )
+
+
+def _open_chunk(path: Path):
+    """One cached chunk, or :func:`_damaged_chunk`'s message naming the file."""
+    try:
+        return np.load(path)
+    except (OSError, ValueError, EOFError, zipfile.BadZipFile) as exc:
+        raise _damaged_chunk(path, exc) from exc
+
+
 def count_cached_frames(cache_dir: Path) -> int:
     """How many frames the chunks in one directory hold, without decoding them.
 
@@ -2249,7 +2274,7 @@ def count_cached_frames(cache_dir: Path) -> int:
         raise FileNotFoundError(f"no cached chunks in {cache_dir}")
     total = 0
     for path in paths:
-        with np.load(path) as chunk:
+        with _open_chunk(path) as chunk:
             total += int(chunk["image_id"].shape[0])
     return total
 
@@ -2275,7 +2300,10 @@ def read_cached_records(cache_dir: Path) -> list[ImageRecord]:
         raise FileNotFoundError(f"no cached chunks in {cache_dir}")
     records: list[ImageRecord] = []
     for path in paths:
-        records.extend(_load_records(path))
+        try:
+            records.extend(_load_records(path))
+        except (OSError, ValueError, EOFError, zipfile.BadZipFile) as exc:
+            raise _damaged_chunk(path, exc) from exc
     return records
 
 
