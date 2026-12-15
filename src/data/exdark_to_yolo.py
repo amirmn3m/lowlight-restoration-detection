@@ -26,6 +26,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import math
 import os
 import shutil
 from pathlib import Path
@@ -484,7 +485,7 @@ def conversion_report(root: Path) -> dict[str, Any]:
 def label_anomalies(labels_dir: Path, allowed: Iterable[int], *, examples: int = 5) -> dict[str, Any]:
     """Count the annotations in a YOLO tree that a run will not use as written.
 
-    Two shapes, both silent before this existed:
+    Three shapes, all silent before this existed:
 
     * a class id the split does not score. ``build_ground_truth`` keeps only the classes
       the split scores, so such a line is dropped: the annotation vanishes from the ground
@@ -492,6 +493,13 @@ def label_anomalies(labels_dir: Path, allowed: Iterable[int], *, examples: int =
       the label files.
     * the same box written twice. Both copies stay, so the instance count is inflated and
       the second copy can never be matched, which quietly costs recall.
+    * a coordinate that is not a number. ``float()`` accepts ``nan`` and ``inf``, and every
+      comparison with a nan is false, so such a box passes the clip, the range check and the
+      duplicate check and enters the ground truth as an object no detection can ever match.
+      ``build_ground_truth`` leaves these out; the count here is what names the files.
+    * a box with no extent, a width or height of zero or less. The converter drops those
+      from the authors' annotations and counts them in ``dropped_boxes``; one that is in the
+      tree now was written after conversion, and it can never be matched either.
 
     Neither is refused and neither is fixed here: a stray label should not stop a run, and
     deduping would change the ground truth in the other direction. The count is what makes
@@ -505,21 +513,31 @@ def label_anomalies(labels_dir: Path, allowed: Iterable[int], *, examples: int =
         examples: How many offending ``file:line`` references to name.
 
     Returns:
-        ``{"out_of_range": int, "duplicate": int, "files": [str, ...]}``, where ``files``
-        names the first few offenders as ``name:line`` (or ``name`` for a duplicate).
+        ``{"out_of_range": int, "duplicate": int, "non_finite": int, "degenerate": int,
+        "files": [str, ...]}``,
+        where ``files`` names the first few offenders as ``name:line`` (or ``name`` for a
+        duplicate).
     """
     out_of_range = 0
     duplicate = 0
+    non_finite = 0
+    degenerate = 0
     files: list[str] = []
     out_of_range_files: list[str] = []
     duplicate_files: list[str] = []
+    non_finite_files: list[str] = []
+    degenerate_files: list[str] = []
     if not labels_dir.is_dir():
         return {
             "out_of_range": 0,
             "duplicate": 0,
+            "non_finite": 0,
+            "degenerate": 0,
             "files": files,
             "out_of_range_files": out_of_range_files,
             "duplicate_files": duplicate_files,
+            "non_finite_files": non_finite_files,
+            "degenerate_files": degenerate_files,
         }
     allowed_ids = {int(value) for value in allowed}
     for label_path in sorted(labels_dir.glob("*.txt")):
@@ -535,12 +553,26 @@ def label_anomalies(labels_dir: Path, allowed: Iterable[int], *, examples: int =
                 box = tuple(float(value) for value in parts[1:5])
             except (IndexError, ValueError):
                 # A malformed line is a different defect with its own readers; this function
-                # counts only the two that stay silent once the line parses.
+                # counts only the shapes that stay silent once the line parses.
+                continue
+            if not all(math.isfinite(value) for value in (class_id, *box)):
+                non_finite += 1
+                if len(non_finite_files) < examples:
+                    non_finite_files.append(f"{label_path.name}:{line_number}")
+                if len(files) < examples:
+                    files.append(f"{label_path.name}:{line_number}")
                 continue
             if class_id not in allowed_ids:
                 out_of_range += 1
                 if len(out_of_range_files) < examples:
                     out_of_range_files.append(f"{label_path.name}:{line_number}")
+                if len(files) < examples:
+                    files.append(f"{label_path.name}:{line_number}")
+                continue
+            if box[2] <= 0 or box[3] <= 0:
+                degenerate += 1
+                if len(degenerate_files) < examples:
+                    degenerate_files.append(f"{label_path.name}:{line_number}")
                 if len(files) < examples:
                     files.append(f"{label_path.name}:{line_number}")
                 continue
@@ -555,9 +587,13 @@ def label_anomalies(labels_dir: Path, allowed: Iterable[int], *, examples: int =
     return {
         "out_of_range": out_of_range,
         "duplicate": duplicate,
+        "non_finite": non_finite,
+        "degenerate": degenerate,
         "files": files,
         "out_of_range_files": out_of_range_files,
         "duplicate_files": duplicate_files,
+        "non_finite_files": non_finite_files,
+        "degenerate_files": degenerate_files,
     }
 
 

@@ -10,6 +10,7 @@ but not a reason to stop.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -747,7 +748,12 @@ def verify_converted(cfg: Config, logger: logging.Logger) -> list[Check]:
                 split_boxes += 1
                 if class_id < 0 or class_id >= len(cfg.data.classes):
                     bad_classes.append(f"{label_path.name}:{line_number} class {class_id}")
-                if any(value < -1e-6 or value > 1 + 1e-6 for value in values):
+                if not all(math.isfinite(value) for value in values):
+                    # ``nan < -1e-6`` and ``nan > 1 + 1e-6`` are both false, so a nan
+                    # coordinate passed this check and reached the ground truth as an object
+                    # nothing can match. It is the one value here that is not a number at all.
+                    bad_values.append(f"{label_path.name}:{line_number} not a number")
+                elif any(value < -1e-6 or value > 1 + 1e-6 for value in values):
                     bad_values.append(f"{label_path.name}:{line_number} outside [0, 1]")
         total_boxes += split_boxes
         checks.append(
@@ -775,9 +781,20 @@ def verify_converted(cfg: Config, logger: logging.Logger) -> list[Check]:
             _check(
                 f"yolo.{split}.duplicate_boxes",
                 True,
-                f"{repeated['duplicate']} repeated box(es) and {repeated['out_of_range']} "
-                f"out-of-range class id(s): {repeated['files'][:3]}",
-                severity="warning" if (repeated["duplicate"] or repeated["out_of_range"]) else "info",
+                f"{repeated['duplicate']} repeated box(es), {repeated['out_of_range']} "
+                f"out-of-range class id(s) and {repeated['non_finite']} box(es) with a "
+                f"coordinate that is not a number, {repeated['degenerate']} box(es) with no "
+                f"extent: {repeated['files'][:3]}",
+                severity=(
+                    "warning"
+                    if (
+                        repeated["duplicate"]
+                        or repeated["out_of_range"]
+                        or repeated["non_finite"]
+                        or repeated["degenerate"]
+                    )
+                    else "info"
+                ),
             )
         )
 

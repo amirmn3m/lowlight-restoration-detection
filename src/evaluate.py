@@ -463,6 +463,8 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
     areas: list[float] = []
     clipped_boxes = 0
     worst_overshoot = 0.0
+    non_finite_boxes = 0
+    degenerate_boxes = 0
 
     for label_path in sorted(labels_dir.glob("*.txt")):
         image_path = by_stem.get(label_path.stem)
@@ -471,8 +473,24 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
         image = _read_image(image_path)
         height, width = image.shape[:2]
         rows = [line.split() for line in label_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        if rows:
-            values = np.asarray(rows, dtype=np.float64)
+        values = np.asarray(rows, dtype=np.float64) if rows else np.zeros((0, 5), dtype=np.float64)
+        if len(values):
+            # ``float()`` accepts nan and inf, and every comparison with a nan is false, so a
+            # box with a nan coordinate passed the clip below untouched and entered the ground
+            # truth as an object no detection can ever match - a silent recall loss with no
+            # count anywhere. It cannot be scored as written, so it is counted and left out.
+            finite = np.isfinite(values).all(axis=1)
+            non_finite_boxes += int((~finite).sum())
+            values = values[finite]
+        if len(values):
+            # A width or height of zero or less has no area to match, which is why the
+            # converter drops such boxes from the authors' annotations and counts them in
+            # ``dropped_boxes``. One that is here now was written after the conversion.
+            extent = values[:, 3:5]
+            has_extent = (extent[:, 0] > 0) & (extent[:, 1] > 0)
+            degenerate_boxes += int((~has_extent).sum())
+            values = values[has_extent]
+        if len(values):
             class_ids = values[:, 0].astype(np.int64)
             centres = values[:, 1:3] * np.array([width, height])
             sizes = values[:, 3:5] * np.array([width, height])
@@ -548,6 +566,27 @@ def build_ground_truth(cfg: Config, logger: logging.Logger) -> GroundTruthIndex:
     else:
         anomalies["clipped_boxes"] = clipped_boxes
         anomalies["clip_source"] = "measured at ground-truth build (no conversion report)"
+    anomalies["non_finite"] = max(int(anomalies.get("non_finite") or 0), non_finite_boxes)
+    anomalies["degenerate"] = max(int(anomalies.get("degenerate") or 0), degenerate_boxes)
+    if degenerate_boxes:
+        logger.warning(
+            "%d annotated box(es) have a width or height of zero or less and are left out of "
+            "the ground truth: a box with no extent can never be matched, and the converter "
+            "drops such boxes from the authors' annotations, so this tree was edited after it "
+            "was converted (%s): python scripts/verify_data.py",
+            degenerate_boxes,
+            ", ".join(anomalies.get("degenerate_files") or []) or "no file named",
+        )
+    if non_finite_boxes:
+        logger.warning(
+            "%d annotated box(es) carry a coordinate that is not a number (nan or inf) and are "
+            "left out of the ground truth: as written they can never be matched, so keeping "
+            "them would cost recall with nothing in the report saying why (%s). Re-run "
+            "scripts/convert_labels.py from the authors' annotations: python "
+            "scripts/verify_data.py",
+            non_finite_boxes,
+            ", ".join(anomalies.get("non_finite_files") or []) or "no file named",
+        )
     if anomalies["out_of_range"]:
         logger.warning(
             "%d annotated box(es) carry a class id outside the twelve ExDark classes and "
