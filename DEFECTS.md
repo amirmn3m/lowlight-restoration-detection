@@ -1417,6 +1417,43 @@ overall line alone; `scripts/run_stage3.py::compare_baseline_reproduction` is th
 `::test_a_moved_per_class_number_fails_the_comparison` and
 `::test_the_call_site_does_not_reference_an_undefined_frame`.
 
+### D48. The same photograph was in two splits, and nothing looked
+
+**Symptom.** The split was described as held out, and it was held out by file name only. ExDark
+ships the same picture under two names, so a validation or test frame could also be a training
+frame with no name in common.
+
+**Root cause.** Every integrity check in `src/data/verify.py` compares names, counts and boxes.
+Nothing in the pipeline compared pixels, so a duplicate could only be found by a person who
+happened to open both files.
+
+**Class.** Measurement. A held-out set that is not held out makes every number measured on it
+optimistic by however much the duplicated frames contribute.
+
+**What was actually there, measured on the real dataset.** 7,363 images hashed. Twelve groups
+are byte-identical copies under two names, and one more pair (`2015_05191` / `2015_05374`) is
+the same photo re-encoded: all thirteen hash at 0 of 64 bits apart. Five of the thirteen cross a
+split boundary: `2015_07095` (train) / `2015_04082` (val), `2015_06308` (train) / `2015_06550`
+(val), `2015_07094` (train) / `2015_04079` (val), `2015_05191` (train) / `2015_05374` (test),
+`2015_04798` (val) / `2015_01767` (test). The other eight are inside one split (four in train,
+three in val, one in test). Five of 7,363 frames is 0.07 percent, which is not a reason to
+re-run anything; it is a reason the paper cannot say "no frame appears in two splits" without a
+footnote, and a reason the check now exists.
+
+The threshold is a number, not a claim. A rule that groups on dimensions, object count and all
+five luma statistics flags `2015_03854` / `2015_01214` as a duplicate; their hashes are 27 bits
+apart and they are two different photographs. The scan reports the threshold it used.
+
+**Fix.** `src/data/duplicates.py` (dHash, 64 bits, Hamming threshold 2 of 64, transitive
+grouping, cross-split flag) and `src/data/verify.py::verify_duplicates`, wired into
+`verify_all` as a warning that names every crossing group. It does not stop a run: a duplicate
+is a property of the dataset, and the run has to know about it rather than be blocked by it.
+A crop, a flip or a colour re-grade of the same frame is still not caught, and the module says so.
+
+**Gate.** `tests/test_duplicates.py`: the identical copy, the re-encoded copy, the
+different-picture-same-statistics false positive, the cross-split flag, the transitive group, and
+the mirrored copy that must not be claimed.
+
 ## Part 2. Why the readings came out bad
 
 This is the part that matters for the re-run, and it needs one distinction kept straight: a code defect is

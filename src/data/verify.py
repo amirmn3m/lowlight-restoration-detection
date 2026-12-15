@@ -31,6 +31,12 @@ from src.constants import (
     OFFICIAL_TOTAL_BOXES,
     OFFICIAL_TOTAL_IMAGES,
 )
+from src.data.duplicates import (
+    DUPLICATE_THRESHOLD,
+    find_duplicates,
+    hash_images,
+    summarize as summarize_duplicates,
+)
 from src.data.exdark_official import compare_sources, load_official_annotations
 from src.data.exdark_to_yolo import (
     SPLITS,
@@ -50,6 +56,7 @@ __all__ = [
     "summarize",
     "verify_all",
     "verify_converted",
+    "verify_duplicates",
     "verify_exdark",
     "verify_labels_against_official",
     "verify_lol",
@@ -776,6 +783,50 @@ def raise_for_errors(checks: Sequence[Check]) -> None:
     raise VerificationError(f"{len(failed)} verification check(s) failed:\n{lines}")
 
 
+def verify_duplicates(
+    cfg: Config,
+    logger: logging.Logger,
+    *,
+    threshold: int = DUPLICATE_THRESHOLD,
+) -> list[Check]:
+    """Report images that are the same picture under two names, and which splits they touch.
+
+    A split is only held out if nothing in it is also in training, and the name-level
+    checks above cannot see that: ExDark ships the same photo twice under different
+    file names, and four of those pairs cross a split boundary. The check hashes every
+    converted image (:mod:`src.data.duplicates`) and reports the groups, at a stated
+    Hamming threshold, as a warning rather than an error: a duplicate is a property of
+    the dataset, not a reason a run cannot proceed, but the count and the pairs have to
+    reach the report rather than sit in a script nobody runs.
+    """
+    root = cfg.paths.exdark_yolo
+    images: list[Path] = []
+    splits: dict[str, str] = {}
+    for split in SPLITS:
+        for path in _image_files(root / "images" / split):
+            images.append(path)
+            splits[path.name] = split
+    if len(images) < 2:
+        return [
+            _check(
+                "exdark.duplicates",
+                True,
+                f"{len(images)} image(s) under {root / 'images'}; nothing to compare",
+                severity="info",
+            )
+        ]
+    groups = find_duplicates(hash_images(images), splits, threshold=threshold, logger=logger)
+    crossing = [group for group in groups if group.cross_split]
+    return [
+        _check(
+            "exdark.duplicates",
+            not crossing,
+            summarize_duplicates(groups, threshold),
+            severity="warning",
+        )
+    ]
+
+
 def verify_all(
     cfg: Config,
     logger: logging.Logger,
@@ -789,4 +840,5 @@ def verify_all(
     checks.extend(verify_exdark(cfg, logger, check_official_totals=check_official_totals))
     if include_converted:
         checks.extend(verify_converted(cfg, logger))
+        checks.extend(verify_duplicates(cfg, logger))
     return summarize(checks)
