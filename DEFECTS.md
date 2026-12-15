@@ -1516,6 +1516,56 @@ default (they must differ by more than 0.01, so a silent swap fails), and PSNR a
 `::test_the_ssim_this_project_reports_is_not_skimages_default`,
 `::test_psnr_matches_the_skimage_reference`.
 
+### D51. The evaluation path, traced end to end, and three things it said that were not true
+
+**What was traced.** Raw predictions (`src/evaluate.py::_predict_records`) -> per-image
+`ImageRecord`s -> `src/metrics.py::match_predictions` -> `score_dataset` / `_ap_per_threshold` ->
+`src/evaluate.py::score_records` -> `results.csv`, `results.json`, the markdown summary and the
+figures; and on the restoration side `evaluate_checkpoint` -> `ScoreAccumulator` -> `TestScore` ->
+`aggregate`.
+
+**What the trace found correct, with the reason.** IoU thresholds are the ten COCO values, and
+matching is greedy by descending confidence per image and per class, each prediction taking the
+best free object above the threshold, so a duplicate detection behind a confident one counts as a
+false positive rather than a second hit. AP is the 101-point interpolated COCO AP and is checked
+against `pycocotools` at 1e-6 on the same detections
+(`tests/test_metrics.py::test_ap_matches_pycocotools_when_it_is_installed`). mAP is the unweighted
+mean over the twelve ExDark classes in COCO label space, which is the right denominator for this
+dataset and is not the 80-class COCO mAP. Empty ground truth scores 0 rather than crashing, and
+every class has at least 164 test instances, so no class enters the mean as a zero. Predictions of
+COCO classes outside the twelve are dropped, not counted as false positives; that is stated in
+`configs/stage1.yaml` and is what makes the number an ExDark number. Scores are sorted once,
+stably, descending, and the bootstrap re-weights cumulative counts instead of re-sorting.
+Confidence is 0.001, so the precision-recall curve is not truncated. Rounding happens once, on
+write: five decimals in the CSV and JSON, four in the markdown, three for the per-class precision
+and recall, and the printed figure is formatted from the same fields the CSV carries.
+
+**The three defects found.**
+1. `match_predictions` filled `matched_gt` from column 0 of its per-threshold match table, which
+   is the lowest threshold the caller passed rather than 0.5 as documented. Dormant with the
+   default thresholds; wrong for any caller that asks for thresholds above 0.5. Fixed to read the
+   0.5 column by value and to compute the 0.5 match once when it is absent.
+2. `_bootstrap` was annotated `-> tuple[np.ndarray, np.ndarray]` and returned a dict of four
+   arrays. The annotation now matches the return value.
+3. `evaluate_restoration` measures PSNR, SSIM and LPIPS on the unclamped model output, while
+   `src/stage3.py` clamps to [0, 1] before writing the frame the detector reads. Both are correct
+   for their purpose; nothing in the repository said so, so a reader recomputing from the saved
+   frames would not reproduce the table. The module docstring now states which frame each number
+   describes. No number changed.
+
+**Class.** Measurement (1 and 3) and a wrong type annotation (2).
+
+**Cost.** None of the three changed a reported number: 1 is a field nothing reads yet, 2 is a
+signature, 3 is documentation. They are fixed because each one is a trap for the next reader.
+
+**Gate.** `tests/test_metrics.py::test_matched_gt_is_the_iou_05_match_whatever_thresholds_were_asked_for`
+fails on the old code; the other two are documentation.
+
+**One test in this area fails in this environment and did before these changes:**
+`tests/test_stage3.py::test_a_resumed_row_reuses_chunks_whose_quality_sidecar_exists` returns zero
+rows here because this box has `opencv-python` without the contrib modules, so BRISQUE is missing.
+It is not caused by this cycle and needs the documented two-step OpenCV install to run.
+
 ## Part 2. Why the readings came out bad
 
 This is the part that matters for the re-run, and it needs one distinction kept straight: a code defect is
