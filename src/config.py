@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Mapping, Union, get_args, get_origin, get_type_hints
 
 import yaml
+from src.constants import FAMILIES
 
 __all__ = [
     "ArchiveSpec",
@@ -448,7 +449,7 @@ class AblationConfig:
 class RestorationConfig:
     """Everything the restoration trainer reads. Stage 1 does not use it."""
 
-    families: tuple[str, ...] = ("ae", "vae", "gan")
+    families: tuple[str, ...] = FAMILIES
     seeds: tuple[int, ...] = (0, 1, 2)
     epochs: int = 100
     batch: int = 8

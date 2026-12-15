@@ -43,6 +43,7 @@ import torch
 from torch import nn
 
 from src.models.blocks import ConvBlock, DownBlock, SpatialAttention, UpBlock
+from src.constants import FAMILIES
 
 __all__ = [
     "FAMILIES",
@@ -52,9 +53,6 @@ __all__ = [
     "UNetRestorer",
     "count_parameters",
 ]
-
-#: The three families compared in the thesis.
-FAMILIES: tuple[str, ...] = ("ae", "vae", "gan")
 
 #: Encoder widths, from the proposal.
 DEFAULT_CHANNELS: tuple[int, ...] = (32, 64, 128)
