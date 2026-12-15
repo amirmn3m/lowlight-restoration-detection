@@ -61,6 +61,7 @@ from src.stage3 import (  # noqa: E402
     ground_truth_sha256,
     collect_baseline_records,
     compare_baseline_rows,
+    detector_weights_digest,
     discover_restoration_runs,
     load_arms,
     load_restoration,
@@ -547,8 +548,15 @@ def main(argv: list[str] | None = None) -> int:
                     logger,
                     context.run_dir,
                 )
+                baseline_digest, baseline_digest_source = detector_weights_digest(
+                    spec.weights, detectors[spec.name]
+                )
                 entry: dict[str, Any] = {
                     "detector": spec.name,
+                    # The instrument, by digest: the same two fields a restored row carries.
+                    "detector_weights": spec.weights,
+                    "detector_weights_sha256": baseline_digest,
+                    "detector_weights_digest_source": baseline_digest_source,
                     "preprocessing": label,
                     "images": len(records),
                     "chunks": counts,

@@ -2105,3 +2105,60 @@ def test_load_restoration_refuses_a_checkpoint_name_it_does_not_have(trained_ae_
     empty.mkdir()
     with pytest.raises(FileNotFoundError, match=r"last\.pt does not exist"):
         stage3.load_restoration(empty, "last", device="cpu")
+
+
+def test_every_row_records_the_digest_of_the_detector_it_measured_with(
+    stage3_config: Config, ground_truth, tmp_path: Path, monkeypatch
+) -> None:
+    """A row is a measurement, and the instrument is half of it.
+
+    The row carried the detector's file name and nothing about the bytes behind it, so a
+    re-released asset under the same name would have changed the instrument with the row
+    still looking identical. A published checkpoint is identified by the digest the loader
+    already verifies before loading it; a checkpoint this project did not pin is identified
+    by hashing the tensors that were loaded.
+    """
+    from src.external import DETECTOR_WEIGHTS
+
+    import src.stage3 as stage3
+
+    _stub_brisque(monkeypatch)
+    _, row = stage3.measure_row(
+        cfg=stage3_config,
+        gt=ground_truth,
+        detector=_PerImageDetector(ground_truth),
+        detector_spec=stage3_config.baseline.models[0],
+        restoration=_info(),
+        model=_HalvingRestorer(),
+        device="cpu",
+        logger=get_logger("test-stage3"),
+        row_dir=tmp_path / "row",
+        amp=False,
+        cross_check=False,
+        cache_dir=tmp_path / "cache",
+        chunk_images=2,
+    )
+
+    weights = stage3_config.baseline.models[0].weights
+    pinned = DETECTOR_WEIGHTS.get(Path(weights).name)
+    assert pinned is not None, f"{weights} is expected to be a pinned checkpoint"
+    assert row["detector_weights"] == weights
+    assert row["detector_weights_sha256"] == pinned.sha256
+    assert row["detector_weights_digest_source"].startswith("published file")
+
+
+def test_an_unpinned_detector_is_identified_by_its_tensors(tmp_path: Path) -> None:
+    """A detector this project did not pin has no published digest, so the tensors are hashed."""
+    import torch
+
+    import src.stage3 as stage3
+
+    class Model:
+        def state_dict(self):
+            return {"weight": torch.arange(4, dtype=torch.float32)}
+
+    digest, source = stage3.detector_weights_digest("my-own-weights.pt", Model())
+
+    assert source == "loaded tensors"
+    assert digest == stage3.state_dict_sha256(Model().state_dict())
+    assert len(digest) == 64
