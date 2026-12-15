@@ -45,7 +45,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
-from src.logging_utils import write_json, write_text  # noqa: E402
+from src.logging_utils import write_frame_csv, write_json, write_text  # noqa: E402
 
 #: The order stages are listed in, so the table reads like the pipeline.
 STAGE_ORDER = (
@@ -426,8 +426,8 @@ def _describe(detail: dict[str, Any]) -> str:
 
 
 def _write_csv(path: Path, records: Sequence[dict[str, Any]]) -> None:
-    """The table as a CSV, with the detail flattened into columns."""
-    import csv
+    """The table as a CSV, with the detail flattened into columns, written atomically."""
+    import pandas as pd
 
     columns = [
         "run",
@@ -451,16 +451,19 @@ def _write_csv(path: Path, records: Sequence[dict[str, Any]]) -> None:
         "comparisons",
         "command",
     ]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
-        writer.writeheader()
-        for record in records:
-            row = {key: record.get(key) for key in columns}
-            for key, value in (record.get("detail") or {}).items():
-                if key in row:
-                    row[key] = value
-            writer.writerow(row)
+    rows = []
+    for record in records:
+        row = {key: record.get(key) for key in columns}
+        for key, value in (record.get("detail") or {}).items():
+            if key in row:
+                row[key] = value
+        rows.append(row)
+    frame = pd.DataFrame(rows, columns=columns)
+    # Counts stay whole numbers: a column holding a missing value would otherwise be promoted to
+    # float and the CSV would read "5.0" beside a markdown table that prints "5".
+    for key in ("epochs", "rows", "comparisons"):
+        frame[key] = frame[key].astype("Int64")
+    write_frame_csv(frame, path)
 
 
 def main(argv: list[str] | None = None) -> int:
