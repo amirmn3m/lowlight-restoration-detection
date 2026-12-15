@@ -65,7 +65,12 @@ if str(ROOT) not in sys.path:
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
 from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
 from src.logging_utils import write_csv_table, write_json, write_text  # noqa: E402
-from src.stage3 import read_cached_records, recorded_cache, require_same_frames  # noqa: E402
+from src.stage3 import (  # noqa: E402
+    newest_stage3_run,
+    read_cached_records,
+    recorded_cache,
+    require_same_frames,
+)
 from src.stats import per_image_scores, wilcoxon_signed_rank  # noqa: E402
 
 #: The two per-image metrics the report carries, and the name each is printed under.
@@ -273,16 +278,6 @@ def simulated_mde(
         "seed": int(seed),
         "search_ceiling": float(ceiling),
     }
-
-
-def newest_stage3_run(runs_root: Path) -> Path | None:
-    """The newest Stage 3 run directory that carries a per-image index."""
-    candidates = [
-        path
-        for path in sorted(Path(runs_root).glob("*_stage3"))
-        if (path / "per_image.json").is_file()
-    ]
-    return candidates[-1] if candidates else None
 
 
 def arm_differences(

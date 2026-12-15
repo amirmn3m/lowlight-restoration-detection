@@ -50,6 +50,7 @@ from src.constants import EXDARK_TO_COCO_ID  # noqa: E402
 from src.logging_utils import read_json_or_none, write_json, write_text  # noqa: E402
 from src.paths import resolve_recorded_path  # noqa: E402
 from src.stage3 import (  # noqa: E402
+    newest_stage3_run,
     read_cached_records,
     recorded_cache,
     require_same_frames,
@@ -133,14 +134,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     return parser.parse_args(argv)
-
-
-def newest_stage3_run(runs_root: Path) -> Path | None:
-    """The newest Stage 3 run directory that has a per-image index."""
-    candidates = [
-        path for path in sorted(Path(runs_root).glob("*_stage3")) if (path / "per_image.json").is_file()
-    ]
-    return candidates[-1] if candidates else None
 
 
 def load_rows(run_dir: Path) -> pd.DataFrame:

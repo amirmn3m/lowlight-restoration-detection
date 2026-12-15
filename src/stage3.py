@@ -2279,6 +2279,27 @@ def read_cached_records(cache_dir: Path) -> list[ImageRecord]:
     return records
 
 
+def newest_stage3_run(runs_root: str | Path) -> Path | None:
+    """The newest Stage 3 run directory that carries a per-image index.
+
+    The run directories are named ``<timestamp>_stage3``, so the last name in sort order is the
+    newest. A directory without ``per_image.json`` was measured with per-image caching off, and
+    it is not a run the artifact tables can read, so it does not count as a candidate.
+
+    Args:
+        runs_root: The directory the grid writes its run directories into.
+
+    Returns:
+        The newest run directory that has an index, or ``None`` when there is none.
+    """
+    candidates = [
+        path
+        for path in sorted(Path(runs_root).glob("*_stage3"))
+        if (path / "per_image.json").is_file()
+    ]
+    return candidates[-1] if candidates else None
+
+
 def recorded_cache(entry: Mapping[str, Any], root: str | Path) -> Path:
     r"""One ``per_image.json`` row's cache directory, resolved against the project reading it.
 
