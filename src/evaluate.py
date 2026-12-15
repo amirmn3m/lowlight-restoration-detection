@@ -625,7 +625,7 @@ def _bootstrap(
     match: MatchResult,
     cfg: Config,
     logger: logging.Logger,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> dict[str, np.ndarray]:
     """Bootstrap mAP over images.
 
     Args:
@@ -635,7 +635,9 @@ def _bootstrap(
 
     Returns:
         A dictionary of ``(iterations, classes)`` arrays: ``ap50``, ``ap50_95``,
-        ``precision`` and ``recall``.
+        ``precision`` and ``recall``. The annotation said ``tuple`` while the function
+        returned this dictionary, so a reader of the signature would have unpacked it
+        into two names and got the two keys instead.
     """
     evaluation = cfg.evaluation
     iterations = max(int(evaluation.bootstrap_iterations), 1)
