@@ -279,12 +279,12 @@ non-finite, and it now records in a comment that with AMP off the counter is the
 
 **Symptom.** Part of the detection drop could, in principle, have come from the harness rather than the restorer.
 
-**Root cause.** Two asymmetries between the `none` baseline and every restoration row. First, 69 of 2563 test
-frames are larger than `stage3.max_restore_pixels` and are restored at a reduced scale, then resized back, so the
-detector sees a frame that has been through two resamplings that the baseline never sees. Second, the restoration
-pass runs in fp16 autocast on a GPU by default, while the bit-exact equivalence test runs with `amp=False` on CPU,
-so the guarantee that an identity restorer reproduces the baseline is not verified in the configuration actually
-used.
+**Root cause.** Two asymmetries between the `none` baseline and every restoration row. First, 69 of the 2,563 test
+frames of the pre-exclusion split are larger than `stage3.max_restore_pixels` and are restored at a reduced scale,
+then resized back, so the detector sees a frame that has been through two resamplings that the baseline never sees.
+Second, the restoration pass runs in fp16 autocast on a GPU by default, while the bit-exact equivalence test runs
+with `amp=False` on CPU, so the guarantee that an identity restorer reproduces the baseline is not verified in the
+configuration actually used.
 
 **Class.** Measurement. A control and a treatment that differ in more than the variable under test.
 
@@ -292,9 +292,9 @@ used.
 
 **Fix.** The downscale is gone. A frame above `stage3.max_restore_pixels` (4 MP) is restored at
 native resolution in overlapping 1024 px tiles with 128 px of context, so no frame is resampled
-and all 2,563 stay in both the restoration and the baseline rows. The test split's largest frame
-is 4320x3240 (13,996,800 px); one fp32 pass over it needs about 17 GB (measured 1.2 GB per
-megapixel), more than a T4 has, which is why tiling and not a higher limit. Tiled output is
+and every frame of the split stays in both the restoration and the baseline rows. The test
+split's largest frame is 4320x3240 (13,996,800 px); one fp32 pass over it needs about 17 GB (measured 1.2 GB
+per megapixel), more than a T4 has, which is why tiling and not a higher limit. Tiled output is
 bit-identical to a single pass (fp32, CPU, ae/vae/gan, core 128 and 256 against margin 128).
 Stage 4 now raises unless every row was scored on exactly the same frames in the same order.
 The fp16 restoration pass is also closed: `stage3.amp` is now false, so the pixels the detector
@@ -369,7 +369,7 @@ session before anything is trained.
 
 **Gate.** The register fails when the records are missing, which is how this was caught.
 `tests/test_stage3.py` still passes on the flag's path (20 tests), and the notebook's check
-requires six rows of 2,563 frames before it will skip anything.
+then required six rows of 2,563 frames before it would skip anything.
 
 ---
 
@@ -1654,10 +1654,11 @@ means the live weights moved violently.
 
 ### C. The detection collapse is a real result, and the measurement path does not explain it
 
-mAP@0.5 falls from 0.6509 to 0.2586 on yolo26s and from 0.6334 to 0.2418 on yolo11s, paired over 2563 images,
-with a rank-biserial correlation of about -0.9. No row from that run carries a "supported" verdict: the grid is
-one checkpoint per family, so the decision rule's third condition is not evaluable and every row says so. What
-the run measured is the interval, the Holm-adjusted p-value and the effect size; the verdict words came later.
+mAP@0.5 falls from 0.6509 to 0.2586 on yolo26s and from 0.6334 to 0.2418 on yolo11s, paired over 2,563 images
+of the pre-exclusion split, with a rank-biserial correlation of about -0.9. No row from that run carries a
+"supported" verdict: the grid is one checkpoint per family, so the decision rule's third condition is not
+evaluable and every row says so. What the run measured is the interval, the Holm-adjusted p-value and the
+effect size; the verdict words came later.
 Restoration did worse
 than no preprocessing, worse than CLAHE, worse than gamma.
 
@@ -1820,7 +1821,7 @@ What it has to show, against the fp32 run of the same command without the overri
 A green suite is not evidence that the pipeline completes. Every one of the defects that would
 have cost the grid night lived in the last mile - the last forty lines of a `main()`, or a branch
 that only opens at the real cardinality - and the suite was green for all of them, twice. The
-fixture was the size that took the branch nobody had run: three frames where the real run has
+fixture was the size that took the branch nobody had run: three frames where the real run then had
 2,563, an identity restorer where the real one varies, a hand-built interval where the real
 producer returns a dict. The test that would have caught each one is the same test: execute the
 program the user executes, at a size that reaches the branch, and consume the producer's own
