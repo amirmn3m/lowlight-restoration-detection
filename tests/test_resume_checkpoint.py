@@ -63,3 +63,44 @@ def test_the_history_is_rewritten_through_a_temporary(stage2_config, tmp_path: P
     lines = (run_dir / "history.csv").read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == len(history) + 1, "a header and one line per epoch"
     assert len(history) == 2
+
+
+def test_the_rng_state_is_restored_on_the_cpu(stage2_config, tmp_path: Path, monkeypatch) -> None:
+    """The setters take a CPU byte tensor, and the load maps every tensor to the run's device.
+
+    ``torch.load(..., map_location=<run device>)`` moves the state tensors along with the
+    weights, so on a GPU run they arrive on the GPU. ``torch.set_rng_state`` goes through
+    ``at::detail::check_rng_state``, which accepts only a strided CPU byte tensor, so a
+    resume on a GPU raised there instead of continuing the run. This test cannot build a
+    GPU run, so it pins what the setter is handed.
+    """
+    import torch
+
+    from src.train import _cpu_byte_state
+
+    first = tmp_path / "first"
+    train_family("ae", 0, stage2_config, get_logger("test"), first, epochs=1)
+
+    handed: list[torch.Tensor] = []
+    real_set_rng_state = torch.set_rng_state
+
+    def recording_set_rng_state(state):
+        handed.append(state)
+        return real_set_rng_state(state)
+
+    monkeypatch.setattr(torch, "set_rng_state", recording_set_rng_state)
+    second = tmp_path / "second"
+    train_family(
+        "ae", 0, stage2_config, get_logger("test"), second, resume=first / "last.pt", epochs=2
+    )
+
+    assert handed, "the resume never restored the CPU RNG state"
+    for state in handed:
+        assert state.device.type == "cpu", state.device
+        assert state.dtype == torch.uint8, state.dtype
+        assert state.is_contiguous()
+
+    # An int64 state, as a checkpoint written on another device or by another torch build
+    # could carry, comes back as the byte tensor the setter requires.
+    normalised = _cpu_byte_state(torch.arange(16, dtype=torch.int64))
+    assert normalised.dtype == torch.uint8 and normalised.device.type == "cpu"

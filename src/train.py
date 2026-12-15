@@ -256,6 +256,24 @@ def _device_name(device: torch.device) -> str:
     return platform.processor() or platform.machine() or "cpu"
 
 
+def _cpu_byte_state(state: Any) -> torch.Tensor:
+    """An RNG state as the CPU byte tensor the generator setters require.
+
+    ``load_payload`` maps every tensor in a checkpoint onto the run's device, so on a GPU
+    run the state arrives on the GPU. Both setters keep their state on the CPU -
+    ``torch.set_rng_state`` goes through ``at::detail::check_rng_state``, which accepts
+    only a strided CPU byte tensor - so the state is moved back here instead of being
+    handed over on whatever device the load happened to pick.
+
+    Args:
+        state: A state tensor as the checkpoint stored it.
+
+    Returns:
+        The same bytes, on the CPU, as ``torch.uint8``.
+    """
+    return torch.as_tensor(state).detach().to(device="cpu", dtype=torch.uint8)
+
+
 def _autocast(device: torch.device, enabled: bool):
     """Autocast context, on CUDA only: the CPU path stays in float32."""
     if device.type == "cuda":
@@ -864,9 +882,9 @@ class _Trainer:
         )
         rng = decode_rng_state(payload.get("rng") or {})
         if rng.get("torch") is not None:
-            torch.set_rng_state(rng["torch"])
+            torch.set_rng_state(_cpu_byte_state(rng["torch"]))
         if rng.get("cuda") and torch.cuda.is_available():
-            torch.cuda.set_rng_state_all(rng["cuda"])
+            torch.cuda.set_rng_state_all([_cpu_byte_state(state) for state in rng["cuda"]])
         if rng.get("numpy") is not None:
             np.random.set_state(rng["numpy"])
         if rng.get("python") is not None:
