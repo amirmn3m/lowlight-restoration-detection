@@ -118,6 +118,64 @@ def test_baseline_smoke_run_over_twelve_images(smoke_config: Config, tmp_path: P
     assert stored["environment"]["gpu"]["available"] in (True, False)
 
 
+def test_a_class_the_detector_returned_nothing_for_says_so(smoke_config: Config) -> None:
+    """Ground truth but no detections: precision has nothing to divide, recall is a real zero.
+
+    The two are not the same absence. A class nobody annotated has no AP, precision or recall
+    and the cell says that; a class with four objects and no boxes returned has a precision of
+    0/0 and a recall that is genuinely 0.000, which is a measurement and is printed as one.
+    """
+    from src.evaluate import ClassResult, VariantResult, _markdown_summary
+
+    nan = float("nan")
+    classes = [
+        ClassResult(exdark_class="dog", coco_class="dog", coco_id=18, instances=4, ap50=0.2,
+                    ap50_95=0.1, ap50_low=0.1, ap50_high=0.3, ap50_95_low=0.05,
+                    ap50_95_high=0.2, precision=nan, precision_low=nan, precision_high=nan,
+                    recall=0.0, recall_low=0.0, recall_high=0.0),
+        ClassResult(exdark_class="bicycle", coco_class="bicycle", coco_id=2, instances=0,
+                    ap50=nan, ap50_95=nan, ap50_low=nan, ap50_high=nan, ap50_95_low=nan,
+                    ap50_95_high=nan, precision=nan, precision_low=nan, precision_high=nan,
+                    recall=nan, recall_low=nan, recall_high=nan),
+    ]
+    variant = VariantResult(
+        model="yolo26s", role="primary", weights="w.pt", preprocessing="none",
+        parameters=1, gflops=1.0, images=2, instances=4, map50=0.2, map50_95=0.1,
+        classes=classes, strata={}, speed={"inference": 1.0},
+    )
+    text = _markdown_summary(
+        [variant],
+        smoke_config,
+        {"dog": 4, "bicycle": 0},
+        {"iterations": 10, "confidence": 0.95, "seed": 1, "unit": "image"},
+    )
+    dog = next(line for line in text.splitlines() if line.startswith("| dog |"))
+    unannotated_row = next(line for line in text.splitlines() if line.startswith("| bicycle |"))
+
+    assert "n/a (no detections)" in dog and "0.000 [0.000, 0.000]" in dog, dog
+    assert "nan" not in dog, dog
+    assert unannotated_row.count("n/a (no ground truth)") == 4, unannotated_row
+
+    # The case a real run produces: the evaluator computes precision and recall as 0.0 for a
+    # class nobody annotated, and those numbers are not a measurement of the detector.
+    zeroed = [
+        ClassResult(**{**classes[1].__dict__, "precision": 0.0, "precision_low": 0.0,
+                       "precision_high": 0.0, "recall": 0.0, "recall_low": 0.0,
+                       "recall_high": 0.0})
+    ]
+    text = _markdown_summary(
+        [VariantResult(model="yolo26s", role="primary", weights="w.pt", preprocessing="none",
+                       parameters=1, gflops=1.0, images=2, instances=0, map50=nan,
+                       map50_95=nan, classes=zeroed, strata={}, speed={"inference": 1.0})],
+        smoke_config,
+        {"bicycle": 0},
+        {"iterations": 10, "confidence": 0.95, "seed": 1, "unit": "image"},
+    )
+    row = next(line for line in text.splitlines() if line.startswith("| bicycle |"))
+    assert row.count("n/a (no ground truth)") == 4, row
+    assert "0.000" not in row, row
+
+
 def test_summary_tables_cover_every_model(smoke_config: Config) -> None:
     """The per-bin tables used to keep only the first model and drop the second."""
     from src.evaluate import ClassResult, VariantResult, _markdown_summary
