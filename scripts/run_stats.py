@@ -642,7 +642,11 @@ def markdown_report(
                     f"{geometry.get('frames_kept_at_size', 0)} were already at or below it, the "
                     f"largest source frame being {geometry['largest_source_area_px']:,} px."
                     if geometry.get("frames_downscaled")
-                    else "No frame exceeded it, so nothing was resampled before preprocessing."
+                    else (
+                        "No frame exceeded it, so nothing was resampled before preprocessing; "
+                        f"the largest source frame measured "
+                        f"{int(geometry.get('largest_source_area_px') or 0):,} px."
+                    )
                 )
                 + " A row measured at a different size would differ in geometry as well as in "
                 "treatment, so the report refuses to mix them."
