@@ -383,6 +383,61 @@ def _mean_luminance(image: np.ndarray) -> float:
     return float(grey.mean()) / 255.0
 
 
+def converted_membership(cfg: Config, split: str) -> set[str]:
+    """The stems of the frames in the converted COCO-space tree for one split.
+
+    The empty set when the tree is not there at all, which is the state before the first
+    conversion: a caller comparing it with the official membership then sees every member
+    missing, and that is the honest reading of an absent tree.
+    """
+    images_dir = Path(cfg.paths.exdark_coco) / "images" / split
+    if not images_dir.is_dir():
+        return set()
+    return {path.stem for path in images_dir.iterdir() if path.is_file()}
+
+
+def membership_difference(cfg: Config, split: str, stems: set[str]) -> dict[str, Any] | None:
+    """How a converted tree differs from the split's membership, or ``None`` when unknowable.
+
+    The membership is the official split list minus the committed exclusions, re-derived from
+    the raw download because nothing downstream re-reads it. A tree converted before an exclusion
+    was added still holds the dropped frame, and a run that scores it reports a number the
+    exclusion exists to keep out.
+
+    Args:
+        cfg: Effective configuration.
+        split: ``train``, ``val`` or ``test``.
+        stems: The stems of the frames the tree holds.
+
+    Returns:
+        ``{"extra", "missing", "expected", "present", "matches"}``, or ``None`` when the raw
+        ExDark split list is not on disk and the membership cannot be re-derived (a fixture
+        state: a real machine has it after ``scripts/download_data.py``).
+    """
+    from src.data.exclusions import split_membership
+
+    raw = Path(cfg.paths.exdark_raw)
+    classlist = raw / cfg.data.exdark.classlist_filename
+    if not classlist.is_file():
+        return None
+    membership, _ = split_membership(
+        classlist,
+        cfg.data.split_map,
+        cfg.project_root,
+        cfg.data.exdark.exclusions_file,
+    )
+    expected = {Path(name).stem for name, name_split in membership.items() if name_split == split}
+    extra = sorted(stems - expected)
+    missing = sorted(expected - stems)
+    return {
+        "extra": extra,
+        "missing": missing,
+        "expected": len(expected),
+        "present": len(stems),
+        "matches": not extra and not missing,
+    }
+
+
 def _assert_membership(cfg: Config, split: str, stems: set[str], logger: logging.Logger) -> None:
     """Refuse a converted tree whose frames are not the split's membership.
 
@@ -402,17 +457,16 @@ def _assert_membership(cfg: Config, split: str, stems: set[str], logger: logging
         RuntimeError: when the raw root exists without its split list, or when the tree holds a
             frame the membership does not, or is missing one it does.
     """
-    from src.data.exclusions import split_membership
-
     raw = Path(cfg.paths.exdark_raw)
     classlist = raw / cfg.data.exdark.classlist_filename
-    if not classlist.is_file():
-        if raw.is_dir():
-            raise RuntimeError(
-                f"the ExDark split list is missing ({classlist}), so this run cannot show that "
-                f"the {split} tree holds the frames the official split minus the committed "
-                "exclusions names. Fetch the data again with scripts/download_data.py."
-            )
+    if not classlist.is_file() and raw.is_dir():
+        raise RuntimeError(
+            f"the ExDark split list is missing ({classlist}), so this run cannot show that "
+            f"the {split} tree holds the frames the official split minus the committed "
+            "exclusions names. Fetch the data again with scripts/download_data.py."
+        )
+    difference = membership_difference(cfg, split, stems)
+    if difference is None:
         logger.warning(
             "no raw ExDark tree at %s, so the %s tree's membership was not re-derived from the "
             "official split list and the exclusions; the converted tree is trusted as it stands",
@@ -420,16 +474,8 @@ def _assert_membership(cfg: Config, split: str, stems: set[str], logger: logging
             split,
         )
         return
-    membership, _ = split_membership(
-        classlist,
-        cfg.data.split_map,
-        cfg.project_root,
-        cfg.data.exdark.exclusions_file,
-    )
-    expected = {Path(name).stem for name, name_split in membership.items() if name_split == split}
-    extra = sorted(stems - expected)
-    missing = sorted(expected - stems)
-    if extra or missing:
+    if not difference["matches"]:
+        extra, missing = difference["extra"], difference["missing"]
         raise RuntimeError(
             f"the converted {split} tree is not the split's membership: {len(extra)} frame(s) in "
             f"the tree are not members (for example {extra[:3]}) and {len(missing)} member(s) are "
@@ -440,7 +486,7 @@ def _assert_membership(cfg: Config, split: str, stems: set[str], logger: logging
     logger.info(
         "%s tree holds exactly the %d frames the official split and the exclusions name",
         split,
-        len(expected),
+        difference["expected"],
     )
 
 

@@ -3,21 +3,24 @@
 
     python run_grid.py
 
-That is the whole thing. It runs the seven steps the paper's table and its figures need, in
+That is the whole thing. It runs the eight steps the paper's table and its figures need, in
 order, and it is safe to run again after a crash: every step that can be resumed is resumed, and
 the steps that cannot are cheap enough to repeat.
 
     1  the data       download (skipped when present), verify, convert the labels, hash every
                       image into data/manifest.json
-    2  the probe      one training step per family, to report peak VRAM before an hour is spent
-    3  the training   ae, vae and gan at seed 0, 100 epochs each, resuming an interrupted run
-    4  the test       eval15, scored once per trained model
-    5  the detection  yolo26s on the raw, gamma and CLAHE frames and on the frames restored by
+    2  Stage 1        the data card, then the frozen detector on the raw test split: the baseline
+                      table every restoration delta is subtracted from, measured on the split the
+                      config names. Reconverts the tree first when it is not that split, and is
+                      skipped by --skip-stage1. See RUN_STAGE1.md
+    3  the probe      one training step per family, to report peak VRAM before an hour is spent
+    4  the training   ae, vae and gan at seed 0, 100 epochs each, resuming an interrupted run
+    5  the test       eval15, scored once per trained model
+    6  the detection  yolo26s on the raw, gamma and CLAHE frames and on the frames restored by
                       the three families and the two published arms
-    6  the statistics the paired tests, the intervals and the transfer coefficients
-    7  the figures    the dataset's descriptive figures, the detection grid and the Stage 3 grid,
-                      each drawn into a run directory of its own under outputs/runs, beside the
-                      numbers it describes
+    7  the statistics the paired tests, the intervals and the transfer coefficients
+    8  the figures    the detection grid and the Stage 3 grid, each drawn into a run directory of
+                      its own under outputs/runs, beside the numbers it describes
 
 The four scripts that read what the grid measured - the capacity table, the minimum detectable
 effect, the failure cases and the compute table - are not steps of ``main``: they read a finished
@@ -43,6 +46,11 @@ What it does not do, on purpose:
   would add a second, differently scoped measurement to a grid that is already the paper's table.
   Training curves and the per-row detection figures are not missing: they are written by the
   training and Stage 3 steps themselves, inside the run directories those steps create.
+
+* It does not read ``archive/``. The Stage 1 rows this run reports are the ones step 2 just
+  measured, on the split the config names; the archived copy of 12 December is a record of a
+  different split (2,563 frames, six of them duplicates of training images, where this config
+  measures 2,557) and is never an input to anything here.
 
 Every step is a subprocess of the project's own scripts, with this script's arguments, so the
 commands are exactly the ones in the README and the notebook. Nothing is reimplemented here.
@@ -164,6 +172,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--skip-stage1",
+        action="store_true",
+        help=(
+            "leave out the Stage 1 step: no data card and no baseline. For a run that already has "
+            "them, or a machine that cannot fetch the detector weights. A smoke run does not need "
+            "it: Stage 1 runs on the synthetic tree like every other step"
+        ),
+    )
+    parser.add_argument(
         "--no-probe",
         action="store_true",
         help="skip the one-step VRAM probe before training",
@@ -211,6 +228,10 @@ def overrides(args: argparse.Namespace) -> list[str]:
             "stage2.restoration.loss.perceptual_pretrained=false",
             "stage2.restoration.eval_lpips=false",
             "stage3.chunk_images=1",
+            # The baseline's own bootstrap, shrunk the way the rest of the smoke recipe is: 500
+            # resamples per variant is a real measurement, and a smoke run is a plumbing check.
+            "evaluation.bootstrap_iterations=25",
+            "evaluation.strata_bootstrap_iterations=10",
             # The committed exclusion list names ten frames of the real ExDark download. A
             # synthetic tree holds none of them, and src/data/exclusions.py refuses a list
             # whose frames are not in the split rather than applying the half it recognises,
@@ -520,7 +541,175 @@ def data_step(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
-# step 2: the VRAM probe
+# step 2: Stage 1 - the data card and the frozen-detector baseline
+# ---------------------------------------------------------------------------------------------
+def stage1_membership(args: argparse.Namespace) -> dict | None:
+    """How the converted tree differs from the split the config names, or ``None``.
+
+    ``None`` means the membership cannot be re-derived here: the raw ExDark split list is not on
+    disk, which is a fixture state rather than a run state (``scripts/download_data.py`` puts it
+    there). Everything downstream then trusts the converted tree, which is what the evaluator
+    itself says in that case.
+    """
+    from src.config import load_config
+    from src.evaluate import converted_membership, membership_difference
+
+    cfg = load_config(ROOT / CONFIG, overrides(args))
+    split = str(cfg.baseline.split)
+    return membership_difference(cfg, split, converted_membership(cfg, split))
+
+
+def reconvert_if_stale(args: argparse.Namespace) -> None:
+    """Rebuild the converted tree when it is not the membership the config's split names.
+
+    The tree under ``paths.exdark_coco`` is derived: ``scripts/convert_labels.py`` applies the
+    committed exclusions once, and nothing downstream re-reads the official split list. An
+    exclusion added after that conversion leaves the dropped frame in the tree, and a baseline
+    that scores it reports a number the exclusion exists to keep out - the archived 12 December
+    baseline was measured on 2,563 frames for exactly that reason, where this config's split is
+    2,557. The evaluator refuses such a tree, and a refusal in the middle of the grid leaves a
+    person with a stale tree and a message telling them to run a script by hand. So the step
+    rebuilds it here and says what it is doing, and a tree that still disagrees afterwards is a
+    failure rather than something to score.
+
+    Raises:
+        StepFailed: when the reconversion fails, or the tree still disagrees afterwards.
+    """
+    difference = stage1_membership(args)
+    if difference is None:
+        say("the converted tree's membership was not re-derived: no raw ExDark split list is on disk")
+        return
+    if difference["matches"]:
+        say(f"the converted tree holds exactly the {difference['expected']} frames this split names")
+        return
+    say("")
+    say(
+        f"the converted tree is not this split: {len(difference['extra'])} frame(s) in it are not "
+        f"members (for example {difference['extra'][:3]}) and {len(difference['missing'])} "
+        f"member(s) are missing from it (for example {difference['missing'][:3]})."
+    )
+    say(
+        "reconverting, because a baseline scored on frames the split does not name is a number "
+        "the exclusions exist to keep out"
+    )
+    code = child("convert_labels.py", ["--force", *override_flags(args)], args=args, step="reconvert")
+    if code != 0:
+        raise StepFailed(
+            "the reconversion",
+            code,
+            "The converted tree was stale and could not be rebuilt, so there is nothing to score. "
+            "The error above names the image or the folder it failed on; a folder the run cannot "
+            "write to is what a read-only outputs/ looks like.",
+        )
+    code = child("make_manifest.py", override_flags(args), args=args, step="manifest")
+    if code != 0:
+        raise StepFailed(
+            "the data manifest",
+            code,
+            "The manifest is the sha256 of every image and has to describe the tree that was just "
+            "rebuilt. It reads the tree and changes nothing, so running this command again is safe.",
+        )
+    difference = stage1_membership(args)
+    if difference is None or not difference["matches"]:
+        raise StepFailed(
+            "the reconversion",
+            1,
+            "It exited 0 but the converted tree still is not this split's membership. Do not score "
+            "anything until this is understood: the split list, the exclusion file and the "
+            "conversion report are the three things to compare.",
+        )
+    say(f"the rebuilt tree holds exactly the {difference['expected']} frames this split names")
+
+
+def stage1_step(args: argparse.Namespace) -> Path:
+    """The data card, then the frozen detector on the raw test split: the Stage 1 table.
+
+    This is the one stage of the paper's table that used to live outside the pipeline, as a
+    manual ``scripts/run_baseline.py`` after the grid. The consequence was a baseline measured on
+    whatever tree happened to be on disk - the archived rows are 2,563 frames where this config's
+    split is 2,557 - beside a detection table measured on the split the code names. So the step
+    is here: the tree is checked and rebuilt if it is stale, the data card describes the dataset
+    the baseline is scored on, and the baseline rows land in a run directory of their own with
+    the commit, the dirty flag and the config hash in its metadata.
+
+    The chain this step sits at the end of is step 1's - download with the md5 check the config
+    pins, verify, convert, manifest - plus the detector weights, which ``src/evaluate.py``
+    resolves through ``src.external.DETECTOR_WEIGHTS`` and checks against the published size and
+    sha256 before loading. Nothing in the chain needs a person: there is no licence click, and
+    RUN_STAGE1.md says so with the one exception it has (a machine that cannot reach the mirrors
+    needs the archives fetched by hand, and then the same command runs).
+
+    Returns:
+        The baseline run directory this step wrote.
+    """
+    banner("2", "Stage 1: the data card, then the frozen detector on the raw test split")
+    runs = runs_root(args)
+    reconvert_if_stale(args)
+
+    if args.smoke:
+        say("")
+        say(
+            "the data card is skipped in a smoke run: it describes the whole dataset, and four "
+            "synthetic frames would be a figure of noise. The baseline below still runs, on the "
+            "same four frames, so the step's plumbing is exercised"
+        )
+    else:
+        draw_step(
+            args,
+            runs,
+            "make_data_card.py",
+            [],
+            suffix="_datacard",
+            name="the data card",
+            advice=(
+                "The data card only reads the converted dataset and writes a new run directory, so "
+                "nothing measured is lost. The log names the image or the file it could not read; "
+                "the tree it reads is the one scripts/convert_labels.py produced in step 1, and "
+                "running the same command again is safe."
+            ),
+        )
+
+    say("")
+    before = _run_names(runs)
+    argv = list(override_flags(args))
+    if args.smoke:
+        # One detector and no cross-check: the cross-check compares two evaluators on the same
+        # detections, and on four synthetic frames both score zero, which proves nothing. The
+        # twelve-class cross-check has its own test over real images.
+        argv += ["--models", *DETECTORS, "--no-cross-check"]
+    code = child("run_baseline.py", argv, args=args, step="baseline")
+    if code != 0:
+        raise StepFailed(
+            "the Stage 1 baseline",
+            code,
+            "Nothing that was written is lost: the run directory keeps its log and its config. "
+            "The error above is the last thing in it - a missing split is what a download that "
+            "never finished looks like, and a CUDA error is the device, which this step takes "
+            "from the grid's own --device.",
+        )
+    run_dir = _newest_run(runs, before, "_baseline")
+    if run_dir is None or not (run_dir / "results.json").is_file():
+        raise StepFailed(
+            "the Stage 1 baseline",
+            1,
+            "it exited 0 but wrote no run directory holding a results.json, which should be "
+            "impossible. Do not put a baseline number in the paper until this is understood.",
+        )
+    say("")
+    say(f"the Stage 1 table this run measured: {run_dir}")
+    for name in ("summary.md", "results.csv", "results.json"):
+        path = run_dir / name
+        if path.is_file():
+            say(f"   {path}")
+    say(
+        "these rows come from the run above, not from archive/: the archived copy is a record of "
+        "12 December, measured on a different split"
+    )
+    return run_dir
+
+
+# ---------------------------------------------------------------------------------------------
+# step 3: the VRAM probe
 # ---------------------------------------------------------------------------------------------
 def headroom_warning(family: str, peak: float, total: float) -> str | None:
     """What to say when a probe that fits is nonetheless close to the card's total.
@@ -564,7 +753,7 @@ def probe_step(args: argparse.Namespace) -> None:
     more memory than the card has does stop it, because that is the failure this step exists to
     catch before the training starts.
     """
-    banner("2", "one step per family, to measure peak VRAM")
+    banner("3", "one step per family, to measure peak VRAM")
     import torch
 
     from src.config import load_config
@@ -673,7 +862,7 @@ def probe_step(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
-# step 3: the training
+# step 4: the training
 # ---------------------------------------------------------------------------------------------
 def _summary(run_dir: Path) -> dict:
     path = Path(run_dir) / "results.json"
@@ -720,7 +909,7 @@ def resumable_run(runs: Path, family: str, recipe: str) -> Path | None:
 
 
 def training_step(args: argparse.Namespace) -> None:
-    banner("3", "training ae, vae and gan at seed 0")
+    banner("4", "training ae, vae and gan at seed 0")
     from src.config import load_config, recipe_fingerprint
     from src.preflight import expected_recipe_check
 
@@ -729,7 +918,7 @@ def training_step(args: argparse.Namespace) -> None:
         # `detail` names what actually differs - the fingerprints and the three settings that
         # moved - and it used to be dropped, so a refusal said what to do without saying what
         # was wrong.
-        raise StepFailed("step 3 (recipe)", 2, f"{detail}. {fix}")
+        raise StepFailed("step 4 (recipe)", 2, f"{detail}. {fix}")
     recipe = recipe_fingerprint(load_config(ROOT / CONFIG, overrides(args)))
     epochs = 1 if args.smoke else EPOCHS
     runs = runs_root(args)
@@ -795,7 +984,7 @@ def _history_rows(run_dir: Path) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------------------------
-# step 4: the test number
+# step 5: the test number
 # ---------------------------------------------------------------------------------------------
 def test_step(args: argparse.Namespace) -> None:
     banner("4", "eval15, once per trained model")
@@ -812,7 +1001,7 @@ def test_step(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
-# step 5: the detection grid
+# step 6: the detection grid
 # ---------------------------------------------------------------------------------------------
 def missing_caches(stage3_run: Path) -> list[str]:
     """The rows of a Stage 3 run whose per-image records are not on disk any more.
@@ -912,7 +1101,7 @@ def checkpoint_dirs(args: argparse.Namespace) -> list[Path]:
 
 
 def stage3_step(args: argparse.Namespace) -> Path:
-    banner("5", "the detector on raw, gamma, CLAHE and restored frames")
+    banner("6", "the detector on raw, gamma, CLAHE and restored frames")
     runs = runs_root(args)
     checkpoints = checkpoint_dirs(args)
     say("checkpoints:")
@@ -962,10 +1151,10 @@ def stage3_step(args: argparse.Namespace) -> Path:
 
 
 # ---------------------------------------------------------------------------------------------
-# step 6: the statistics
+# step 7: the statistics
 # ---------------------------------------------------------------------------------------------
 def stats_step(args: argparse.Namespace, stage3_run: Path) -> None:
-    banner("6", "the paired statistics")
+    banner("7", "the paired statistics")
     say(f"analysing {stage3_run}")
     # No --allow-missing-caches here on purpose. A row whose per-image records are gone cannot
     # enter a paired test, and the project now stops rather than quietly dropping it from every
@@ -993,7 +1182,7 @@ def stats_step(args: argparse.Namespace, stage3_run: Path) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
-# step 7: the figures
+# step 8: the figures
 # ---------------------------------------------------------------------------------------------
 def _run_names(runs: Path) -> set[str]:
     """The run directories that are already there, so a step's own directory can be told apart."""
@@ -1095,35 +1284,22 @@ def figures_step(args: argparse.Namespace, stage3_run: Path) -> list[Path]:
     never in a figures tree of its own.
 
     The two detection grids draw from a Stage 3 run, so they run after the statistics, and the
-    Stage 3 grid draws exactly the checkpoints that run measured. The data card describes the
-    whole dataset, so it is gated like the download and the verification: a smoke run has four
-    synthetic frames and no dataset to describe.
+    Stage 3 grid draws exactly the checkpoints that run measured. The data card is not drawn here:
+    it describes the dataset, so it belongs with the Stage 1 table that is scored on it, and step
+    2 draws it there - one run directory per artifact, and a run that dies in training still has
+    its dataset figures.
     """
-    banner("7", "the figures")
+    banner("8", "the figures")
     runs = runs_root(args)
     say(f"the Stage 3 run these figures describe: {stage3_run}")
     written: list[Path] = []
 
-    if args.smoke:
-        say("")
-        say("the data card is skipped in a smoke run: it describes the whole dataset, and four "
-            "synthetic frames would be a figure of noise. The two detection grids below draw from "
-            "whatever tree this run measured, so they do run.")
-    else:
-        written += draw_step(
-            args,
-            runs,
-            "make_data_card.py",
-            [],
-            suffix="_datacard",
-            name="the data card",
-            advice=(
-                "The data card only reads the converted dataset and writes a new run directory, so "
-                "nothing measured is lost. The log names the image or the file it could not read; "
-                "the tree it reads is the one scripts/convert_labels.py produced in step 1, and "
-                "running the same command again is safe."
-            ),
-        )
+    say("")
+    say(
+        "the dataset's descriptive figures are the data card, which step 2 draws with the Stage 1 "
+        "table it belongs to; the two detection grids below draw from whatever tree this run "
+        "measured"
+    )
 
     checkpoints = measured_checkpoints(stage3_run)
     if not checkpoints:
@@ -1168,7 +1344,7 @@ def figures_step(args: argparse.Namespace, stage3_run: Path) -> list[Path]:
 
 
 # ---------------------------------------------------------------------------------------------
-# step 8: the four artifacts that read what the grid measured
+# the four artifacts that read what the grid measured
 # ---------------------------------------------------------------------------------------------
 def artifact_step(
     args: argparse.Namespace,
@@ -1216,7 +1392,11 @@ def artifact_step(
 # the summary
 # ---------------------------------------------------------------------------------------------
 def summarise(
-    args: argparse.Namespace, stage3_run: Path | None, figures: list[Path], started: float
+    args: argparse.Namespace,
+    stage3_run: Path | None,
+    stage1_run: Path | None,
+    figures: list[Path],
+    started: float,
 ) -> None:
     say("")
     say("=" * 78)
@@ -1228,6 +1408,13 @@ def summarise(
         for path in sorted(runs.iterdir()):
             if path.is_dir():
                 say(f"  {path.name}")
+    if stage1_run is not None:
+        say("")
+        say("the Stage 1 table this run measured (not the archived copy):")
+        for name in ("summary.md", "results.csv"):
+            path = stage1_run / name
+            if path.is_file():
+                say(f"  {path}")
     if stage3_run is not None:
         table = stage3_run / "stage3_table.md"
         if table.is_file():
@@ -1259,6 +1446,7 @@ def main(argv: list[str] | None = None) -> int:
         args.allow_cpu = True
     started = time.time()
     stage3_run: Path | None = None
+    stage1_run: Path | None = None
     figures: list[Path] = []
     try:
         gate(args)
@@ -1268,6 +1456,15 @@ def main(argv: list[str] | None = None) -> int:
         # skips, and the run that matters is exactly that one. After the download the split is
         # on disk, so this is the call that can refuse a size the data does not support.
         _check_working_size(args)
+        if args.skip_stage1:
+            banner("2", "Stage 1 is skipped")
+            say(
+                "--skip-stage1 was passed: no data card and no baseline in this run. The paper's "
+                "baseline table is then whatever an earlier run measured, and nothing in this run "
+                "checks that it is on the split this config names."
+            )
+        else:
+            stage1_run = stage1_step(args)
         if not args.no_probe:
             probe_step(args)
         training_step(args)
@@ -1288,7 +1485,7 @@ def main(argv: list[str] | None = None) -> int:
         say("")
         say("interrupted. Run the same command again to continue from where this stopped.")
         return 130
-    summarise(args, stage3_run, figures, started)
+    summarise(args, stage3_run, stage1_run, figures, started)
     return 0
 
 

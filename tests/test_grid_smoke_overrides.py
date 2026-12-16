@@ -127,7 +127,16 @@ def test_the_working_size_is_checked_again_once_the_data_is_on_disk(monkeypatch,
         seen.append((run_grid.data_root(args) / "raw" / "exdark").is_dir())
 
     monkeypatch.setattr(run_grid, "_check_working_size", record)
-    for name in ("probe_step", "training_step", "test_step", "stats_step", "figures_step"):
+    # stage1_step included: this test is about the order of the two working-size calls, and the
+    # Stage 1 step would otherwise run a real detector on the synthetic tree here.
+    for name in (
+        "stage1_step",
+        "probe_step",
+        "training_step",
+        "test_step",
+        "stats_step",
+        "figures_step",
+    ):
         monkeypatch.setattr(run_grid, name, lambda *a, **k: None)
     monkeypatch.setattr(run_grid, "stage3_step", lambda args: None)
     monkeypatch.setattr(run_grid, "summarise", lambda *a, **k: None)

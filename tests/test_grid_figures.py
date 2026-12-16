@@ -69,12 +69,21 @@ def test_the_stage3_grid_is_given_the_checkpoints_the_run_measured() -> None:
 
 
 def test_the_data_card_is_gated_like_the_download() -> None:
-    """It describes the whole dataset, so a smoke run must skip it and still exit 0."""
-    body = function_source("figures_step")
-    assert "if args.smoke:" in body, "the figure step has no smoke gate"
+    """It describes the whole dataset, so a smoke run must skip it and still exit 0.
+
+    The data card moved from the figure step to the Stage 1 step: it describes the dataset the
+    baseline is scored on, and a run that dies in training should still have its dataset figures.
+    The gate moved with it, and this holds the gate where the card now is.
+    """
+    body = function_source("stage1_step")
+    assert "if args.smoke:" in body, "the Stage 1 step has no smoke gate"
     assert body.index("if args.smoke:") < body.index("make_data_card.py"), (
         "the data card is not behind the smoke gate: a smoke run has four synthetic frames and "
         "no dataset to describe"
+    )
+    figures = function_source("figures_step")
+    assert "make_data_card.py" not in figures, (
+        "the figure step draws the data card again, so a run would hold two of them"
     )
 
 
