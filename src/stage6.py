@@ -1081,7 +1081,15 @@ class ExDarkClassSpace:
             if boxes is None or len(boxes) == 0:
                 continue
             classes = boxes.cls.detach().cpu().numpy().astype(np.int64)
-            mapped = self.COCO_IDS[np.clip(classes, 0, len(self.COCO_IDS) - 1)]
+            limit = len(self.COCO_IDS)
+            if classes.size and (int(classes.min()) < 0 or int(classes.max()) >= limit):
+                worst = int(classes.max()) if int(classes.max()) >= limit else int(classes.min())
+                raise ValueError(
+                    f"the detector returned class index {worst}, outside the {limit} ExDark "
+                    f"classes this adapter maps (0..{limit - 1}). Clipping it onto the last "
+                    "class would report one class's box under another class's name."
+                )
+            mapped = self.COCO_IDS[classes]
             # ``Boxes.cls`` is a read-only property over the last column of ``data``, and the
             # predictions are inference tensors, which cannot be written in place. So the data
             # is copied, the copy's class column is rewritten, and the copy is installed: the
@@ -1248,13 +1256,14 @@ def table_rows(entries: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
         rows.append(
             {
                 "arm": entry.get("preprocessing"),
+                "detector": entry.get("model"),
                 "kind": entry.get("arm_kind"),
                 "detector": entry.get("model"),
                 "seed": entry.get("detector_seed"),
                 "map50": entry.get("map50"),
                 "map50_95": entry.get("map50_95"),
-                "map50_ci": _pair_interval(entry.get("map50_ci")),
-                "map50_95_ci": _pair_interval(entry.get("map50_95_ci")),
+                "map50_ci": _pair(entry.get("map50_ci")),
+                "map50_95_ci": _pair(entry.get("map50_95_ci")),
                 "epochs": (entry.get("training") or {}).get("epochs_run"),
                 "best_epoch": (entry.get("training") or {}).get("best_epoch"),
                 "stopped_early": (entry.get("training") or {}).get("stopped_early"),
@@ -1263,6 +1272,19 @@ def table_rows(entries: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
             }
         )
     return pd.DataFrame(rows)
+
+
+def _pair(pair: Any) -> list[float] | None:
+    """A two-element interval as numbers, so the artifact holds what the table prints.
+
+    The markdown formats it; ``stage6.json`` keeps it as two numbers, because a string
+    ``"[0.0100, 0.1000]"`` is not a field any checker can compare a printed digit against.
+    """
+    try:
+        low, high = pair
+    except (TypeError, ValueError):
+        return None
+    return [float(low), float(high)]
 
 
 def _pair_interval(pair: Any) -> str:
@@ -1296,7 +1318,7 @@ def table_markdown(frame: pd.DataFrame, *, notes: Sequence[str] = ()) -> str:
                 seed=row.get("seed"),
                 map50=_cell(row.get("map50")),
                 map50_95=_cell(row.get("map50_95")),
-                ci=row.get("map50_95_ci") or "",
+                ci=_pair_interval(row.get("map50_95_ci")),
                 epochs=row.get("epochs"),
                 best_epoch=row.get("best_epoch"),
                 stopped="yes" if row.get("stopped_early") else "no",
@@ -1332,7 +1354,30 @@ def write_table_outputs(
         "results_csv": str(run_dir / "results.csv"),
         "table_csv": str(run_dir / "stage6_table.csv"),
         "table_md": str(run_dir / "stage6_table.md"),
+        # The rows the table was rendered from, for the run's own stage6.json: the claim index
+        # matches a printed number against these rather than against the report it is in.
+        "table_rows": table_records(table),
     }
+
+
+def table_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    """The table as JSON rows, so a printed number has a field to be matched against."""
+    return [_json_ready(row) for row in frame.to_dict("records")]
+
+
+def _json_ready(row: Mapping[str, Any]) -> dict[str, Any]:
+    """One table row as JSON: Python scalars, lists kept, a missing number as ``null``."""
+    out: dict[str, Any] = {}
+    for key, value in row.items():
+        if isinstance(value, (list, tuple)):
+            out[key] = [float(item) for item in value]
+        elif isinstance(value, bool):
+            out[key] = value
+        elif isinstance(value, (int, float)):
+            out[key] = None if isinstance(value, float) and math.isnan(value) else float(value)
+        else:
+            out[key] = value
+    return out
 
 
 # ---------------------------------------------------------------------------

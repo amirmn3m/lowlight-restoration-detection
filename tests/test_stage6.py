@@ -624,3 +624,23 @@ def test_run_stage6_quotes_the_split_the_pipeline_actually_measures() -> None:
     assert f"the {counts['train']:,}-frame training split" in document
     assert f"the {counts['val']:,}-frame validation split" in document
     assert f"({counts['train'] + counts['val']:,} frames" in document
+
+
+def test_a_class_index_outside_the_twelve_raises_instead_of_being_clipped() -> None:
+    """A twelve-class model cannot emit index 12 today, which is why clipping it would go
+    unnoticed if a later change made it possible: the box would be reported under the last
+    class's name, in the COCO space the scoring code reads."""
+    from ultralytics.engine.results import Boxes
+
+    class Stub:
+        """A detector that predicts ExDark class 12, which does not exist."""
+
+        def predict(self, **kwargs):
+            boxes = Boxes(torch.tensor([[0.0, 0.0, 10.0, 10.0, 0.9, 12.0]]), (32, 32))
+            return [SimpleNamespace(boxes=boxes, speed={})]
+
+    with pytest.raises(ValueError) as error:
+        ExDarkClassSpace(Stub()).predict()
+
+    assert "12" in str(error.value)
+    assert "0..11" in str(error.value)
