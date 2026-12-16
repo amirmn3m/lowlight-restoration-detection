@@ -584,6 +584,48 @@ class Stage4Config:
 
 
 @dataclass(frozen=True)
+class Stage6Config:
+    """Protocol B: the detector trained on ExDark, once per arm and per detector.
+
+    Everything about the training itself - epochs, batch, image size, patience, weight
+    decay, augmentation - comes from ``stage2``'s detector block, which was written for
+    this stage. What lives here is only the run set and the few choices the restoration
+    stages never had to make.
+    """
+
+    #: Which arms train the detector. ``none`` is the original frames; ``gamma`` and
+    #: ``clahe`` are the two training-free brightenings, available but off by default:
+    #: protocol A already answers the preprocessing question on a frozen detector, and
+    #: each extra arm here is a full detector training run. A name must appear in
+    #: ``evaluation.preprocessing``, so the same arm cannot mean two different recipes.
+    arms: tuple[str, ...] = ("none",)
+    #: Which restoration families train behind the detector. Each resolves to the newest
+    #: finished Stage 2 run of that family at ``restoration_seed``. Empty trains the
+    #: control arms only.
+    families: tuple[str, ...] = FAMILIES
+    #: Which Stage 2 seed's checkpoints the restoration arms are trained behind. One seed
+    #: per family keeps protocol B's cost at one training run per family.
+    restoration_seed: int = 0
+    #: Which detectors to train, by name from ``baseline.models``. The grid trains the
+    #: primary detector only; the reference detector is one entry away and doubles the cost.
+    models: tuple[str, ...] = ("yolo26s",)
+    #: Detector-training seeds. One fixed seed per run, recorded in that run's metadata.
+    seeds: tuple[int, ...] = (0,)
+    #: Which checkpoint of a trained run is evaluated on the test split: ``best`` (the
+    #: epoch with the best validation mAP, which is what early stopping keeps) or ``last``
+    #: (the epoch training stopped at).
+    checkpoint: str = "best"
+    #: Delete an arm's materialised frames once its detector has finished training. The
+    #: tree is rebuilt from the source frames on the next attempt - a few minutes per
+    #: restoration arm - and keeping every arm needs roughly 2 GB each at 640 px.
+    keep_frames: bool = False
+    #: Mixed precision for the detector's training pass, on a GPU.
+    amp: bool = True
+    #: cuDNN deterministic kernels and a fixed seed, as everywhere else in this project.
+    determinism: bool = True
+
+
+@dataclass(frozen=True)
 class BenchmarkConfig:
     """How the latency benchmark runs.
 
@@ -629,6 +671,7 @@ class Config:
     stage2: Stage2Config
     stage3: Stage3Config
     stage4: Stage4Config
+    stage6: Stage6Config
     merged: dict[str, Any]
 
     def to_dict(self) -> dict[str, Any]:
@@ -829,6 +872,7 @@ _TOP_LEVEL_KEYS = {
     "stage2",
     "stage3",
     "stage4",
+    "stage6",
 }
 
 
@@ -956,6 +1000,7 @@ def load_config(
         stage2=_build(Stage2Config, merged.get("stage2", {}), "stage2"),
         stage3=_build(Stage3Config, merged.get("stage3", {}), "stage3"),
         stage4=_build(Stage4Config, merged.get("stage4", {}), "stage4"),
+        stage6=_build(Stage6Config, merged.get("stage6", {}), "stage6"),
         merged=merged,
     )
 
@@ -1016,6 +1061,43 @@ def load_config(
         raise ConfigError(
             "stage4.transfer_min_points must be at least 2, got "
             f"{config.stage4.transfer_min_points}"
+        )
+    # Protocol B's run set is two lists in the config, so a mistake in one of them is a
+    # run of the wrong arms rather than an error at the end of a day of training. Each
+    # name is checked against the block it is resolved through, which is what makes the
+    # check meaningful: a control arm names a preprocessing recipe, a family names a
+    # Stage 2 family, a model names a detector the baseline already configured.
+    known_arms = {spec.name for spec in config.evaluation.preprocessing}
+    unknown_arms = [name for name in config.stage6.arms if name not in known_arms]
+    if unknown_arms:
+        raise ConfigError(
+            f"stage6.arms names {', '.join(unknown_arms)}, which evaluation.preprocessing "
+            f"does not define (it defines {', '.join(sorted(known_arms))}). A control arm "
+            "is a preprocessing recipe, so an arm nothing can build is refused here rather "
+            "than after its frames were materialised."
+        )
+    unknown_families = [name for name in config.stage6.families if name not in FAMILIES]
+    if unknown_families:
+        raise ConfigError(
+            f"stage6.families names {', '.join(unknown_families)}, which this project does "
+            f"not train (it trains {', '.join(FAMILIES)})."
+        )
+    known_models = {spec.name for spec in config.baseline.models}
+    unknown_models = [name for name in config.stage6.models if name not in known_models]
+    if unknown_models:
+        raise ConfigError(
+            f"stage6.models names {', '.join(unknown_models)}, which baseline.models does "
+            f"not configure (it configures {', '.join(sorted(known_models))}). A trained "
+            "detector has to be one the baseline already pinned, or its weights are not "
+            "hash-verified before training starts."
+        )
+    if not config.stage6.models:
+        raise ConfigError("stage6.models is empty, so no detector would be trained")
+    if not config.stage6.seeds:
+        raise ConfigError("stage6.seeds is empty, so no run would have a seed to record")
+    if config.stage6.checkpoint not in {"best", "last"}:
+        raise ConfigError(
+            f"stage6.checkpoint must be 'best' or 'last', got {config.stage6.checkpoint!r}"
         )
     # The restoration trainer builds one optimiser and one schedule whatever the config says
     # (src/train.py builds torch.optim.AdamW, and its rate function is linear warmup into

@@ -31,6 +31,7 @@ __all__ = [
     "plot_map_by_variant",
     "plot_restoration_samples",
     "plot_restoration_training_history",
+    "plot_detector_training_history",
 ]
 
 #: One style for every figure in the thesis: readable at column width, no
@@ -903,6 +904,111 @@ def _rows_to_columns(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[float]
         for key, value in row.items():
             columns.setdefault(key, []).append(value)
     return columns
+
+
+def plot_detector_training_history(
+    history: Mapping[str, Sequence[float]],
+    out_path: Path,
+    *,
+    title: str | None = None,
+    metric_keys: Mapping[str, str] | None = None,
+) -> Path | None:
+    """Train-versus-validation curves for one trained detector, from its own history.
+
+    Why this exists beside the trainer's own ``results.png``: that figure lays the ten
+    per-epoch series out in the order the trainer writes them, which puts
+    ``metrics/precision(B)`` and ``metrics/recall(B)`` - validation numbers - in the same row
+    as the training losses. Read quickly, that row looks like four training curves. This
+    figure draws the comparison the thesis actually asks about, and it names the asymmetry
+    instead of leaving it to the caption:
+
+    * every loss term the trainer reported gets one panel with the training and the
+      validation series on the same axes, so the gap between them is a distance on one scale;
+    * the total the overfitting guard reads gets a panel of its own;
+    * precision, recall, mAP@0.5 and mAP@0.5:0.95 get validation-only panels, titled as such,
+      because the trainer never scores the training split. There is no training counterpart
+      to draw, and drawing one would mean inventing it. Detection has no accuracy metric
+      either, so no accuracy panel exists at all.
+
+    Args:
+        history: One list per key, as ``src.stage6.history_columns`` returns it, holding the
+            trainer's own column names (``train/box_loss``, ``val/box_loss``, ...) plus the
+            derived ``train_loss``/``val_loss`` sums and the copied metrics.
+        out_path: Where to write the PNG.
+        title: Figure suptitle; the arm and detector by default.
+        metric_keys: Metric name -> history key. Defaults to the four this project reports.
+
+    Returns:
+        The path written, or ``None`` when the history holds no epoch.
+    """
+    epochs = list(history.get("epoch") or [])
+    if not epochs:
+        return None
+    metrics = dict(metric_keys or {
+        "precision": "precision",
+        "recall": "recall",
+        "mAP@0.5": "map50",
+        "mAP@0.5:0.95": "map50_95",
+    })
+    stems: list[str] = []
+    for key in history:
+        if key.startswith("train/") and key.endswith("_loss"):
+            stem = key[len("train/") : -len("_loss")]
+            if stem not in stems:
+                stems.append(stem)
+
+    panels: list[tuple[str, list[tuple[str, Sequence[float]]]]] = []
+    for stem in stems:
+        series: list[tuple[str, Sequence[float]]] = [(f"train {stem}", list(history.get(f"train/{stem}_loss") or []))]
+        validation = history.get(f"val/{stem}_loss")
+        if validation is not None and len(validation):
+            series.append(("validation", list(validation)))
+        label = f"{stem} loss" if validation is not None else f"{stem} loss (train only)"
+        panels.append((label, series))
+    if history.get("train_loss") and history.get("val_loss"):
+        panels.append(
+            (
+                "total loss (sum of the terms)",
+                [("train", list(history["train_loss"])), ("validation", list(history["val_loss"]))],
+            )
+        )
+    for label, key in metrics.items():
+        values = history.get(key)
+        if values is None or not len(values):
+            continue
+        panels.append((f"{label} (validation only)", [("validation", list(values))]))
+
+    if not panels:
+        return None
+    columns = min(len(panels), 4)
+    rows = int(np.ceil(len(panels) / columns))
+    apply_style()
+    figure, axes = plt.subplots(rows, columns, figsize=(3.1 * columns, 2.4 * rows), squeeze=False)
+    for position, (label, series) in enumerate(panels):
+        axis = axes[position // columns][position % columns]
+        for offset, (name, values) in enumerate(series):
+            axis.plot(
+                epochs[: len(values)],
+                values,
+                label=name,
+                color=COLOURS[offset % len(COLOURS)],
+                # A run short enough to be one or two epochs has no line to draw, and a
+                # curve nobody can see is worse than a dot.
+                marker="o" if len(values) < 3 else None,
+            )
+        axis.set_title(label)
+        axis.set_xlabel("epoch")
+        if len(series) > 1:
+            axis.legend()
+    for position in range(len(panels), rows * columns):
+        axes[position // columns][position % columns].axis("off")
+    figure.suptitle(
+        (title or "detector training history")
+        + "\nlosses: training versus validation; precision, recall and mAP: validation only",
+        fontsize=10,
+    )
+    figure.tight_layout()
+    return save_figure(figure, out_path)
 
 
 def plot_restoration_samples(
