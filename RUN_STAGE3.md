@@ -68,6 +68,16 @@ The same scenes raw, raw with the detector's boxes, and restored with the boxes,
 family and seed. It reads the same deterministic scene sample the Stage 1 grid uses, so the two
 figures line up.
 
+```powershell
+python scripts/make_stage3_grid.py --failure-cases outputs/runs/<stamp>_failure_cases/failure_cases_all.csv
+```
+
+The same figure for the frames the failure-case table ranks worst, written as
+`fig_failure_grid.png` beside the sample: the sample is the typical case, and a null result needs
+the frames where restoration cost the most. Each row's title carries what that frame lost, so the
+figure cannot be read as a random selection. Run `scripts/find_failure_cases.py` first; it writes
+the table from the same Stage 3 run.
+
 ## 4. The four tables a reader rebuilds afterwards
 
 These read a finished run and write a run directory of their own. None of them is a step in

@@ -8,18 +8,31 @@ boxes the same detector drew on the restored frame. Reading across a row is read
 the paper's claim: does the box appear, does the class come out right, does a
 missed object get found.
 
-The scenes are the same deterministic sample the Stage 1 grid draws
-(``figures.detection_grid_*``), so this figure sits beside that one.
+Which scenes it draws, and why it is two figures
+    By default the scenes are the same deterministic sample the Stage 1 grid draws
+    (``figures.detection_grid_*``), so this figure sits beside that one: an unselected
+    sample, and the figure a reader looks at for the typical case.
+
+    A typical case is not what a null result needs. A mean says restoration cost mAP; a
+    reader wants to see the frames where it cost the most, and a sample drawn at random
+    may hold none of them. ``--failure-cases`` draws the frames a failure-case table ranks
+    worst instead (``scripts/find_failure_cases.py`` writes it), and the figure lands as
+    ``fig_failure_grid.png`` beside the sample, not in place of it. The two are different
+    claims and the paper prints both: the sample says what usually happens, the failure
+    grid says what happened when it went wrong. The row title carries the number of objects
+    the frame lost, so the figure cannot be read as a random selection.
 
 Examples
 --------
     python scripts/make_stage3_grid.py --checkpoints outputs/runs/20261212-214356_stage2-ae
     python scripts/make_stage3_grid.py --scenes 3 --checkpoint best
+    python scripts/make_stage3_grid.py --failure-cases outputs/runs/<stamp>_failure_cases/failure_cases_all.csv
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import sys
 from pathlib import Path
 
@@ -66,6 +79,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="which checkpoint of each run to draw (default: stage3.checkpoint)",
     )
     parser.add_argument("--scenes", type=int, default=None, help="number of scenes to draw")
+    parser.add_argument(
+        "--failure-cases",
+        type=Path,
+        default=None,
+        metavar="CSV",
+        help=(
+            "draw the frames a failure-case table ranks worst instead of the random sample; "
+            "takes the failure_cases_all.csv or failure_cases.csv that "
+            "scripts/find_failure_cases.py writes"
+        ),
+    )
     parser.add_argument("--device", default=None, help="cuda, cuda:0 or cpu")
     parser.add_argument(
         "--trust-checkpoint",
@@ -83,6 +107,48 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="boxes below this confidence are not drawn (default: figures.detection_grid_confidence)",
     )
     return parser.parse_args(argv)
+
+
+def frames_from_failure_cases(path: Path, top: int) -> list[tuple[str, int]]:
+    """The frames a failure-case table ranks worst, one entry per frame, worst first.
+
+    The table holds one row per arm per frame, so a frame that loses objects under three
+    restorers appears three times. A figure draws a frame once, so the rows are summed by
+    image id: the ranking is by the objects the frame loses under any arm, which is the
+    frame a reader should look at first.
+
+    Args:
+        path: A failure-case table from :mod:`scripts.find_failure_cases`.
+        top: How many frames to return.
+
+    Returns:
+        ``(image_id, objects_lost)`` pairs. A frame that lost nothing is dropped: a figure
+        of frames where restoration cost nothing shows nothing.
+
+    Raises:
+        SystemExit: the file is absent, a column the ranking needs is absent, or no frame
+            in it lost an object.
+    """
+    if not path.is_file():
+        raise SystemExit(
+            f"no failure-case table at {path}; run scripts/find_failure_cases.py first"
+        )
+    lost: dict[str, int] = {}
+    with path.open("r", newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        missing = {"image_id", "lost"} - set(reader.fieldnames or ())
+        if missing:
+            raise SystemExit(f"{path} has no {', '.join(sorted(missing))} column")
+        for row in reader:
+            count = int(float(row["lost"] or 0))
+            if count <= 0:
+                continue
+            image_id = str(row["image_id"])
+            lost[image_id] = lost.get(image_id, 0) + count
+    if not lost:
+        raise SystemExit(f"no frame in {path} lost an object, so there is nothing to draw")
+    ranked = sorted(lost.items(), key=lambda item: (-item[1], item[0]))
+    return ranked[: max(int(top), 1)]
 
 
 def _predictions(model, frame, cfg, device: str, confidence: float) -> dict:
@@ -132,11 +198,41 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     pool = sorted(path for path in images_root.iterdir() if path.is_file())
     scenes_wanted = max(int(args.scenes or cfg.figures.detection_grid_scenes), 1)
-    rng = np.random.default_rng(int(cfg.figures.detection_grid_seed))
-    chosen = [
-        pool[index]
-        for index in rng.choice(len(pool), size=min(scenes_wanted, len(pool)), replace=False)
-    ]
+    titles_by_stem: dict[str, str] = {}
+    if args.failure_cases is not None:
+        # Curated, not sampled: the frames the failure table ranks worst, named in the
+        # title with what they lost so the figure cannot be mistaken for a sample.
+        by_stem = {path.stem: path for path in pool}
+        ranked = frames_from_failure_cases(args.failure_cases, scenes_wanted)
+        chosen = []
+        for image_id, lost in ranked:
+            frame = by_stem.get(image_id)
+            if frame is None:
+                logger.warning(
+                    "skipping %s: the failure table names it and the split does not hold it",
+                    image_id,
+                )
+                continue
+            chosen.append(frame)
+            titles_by_stem[image_id] = f"{image_id} (lost {lost})"
+        if not chosen:
+            logger.error(
+                "none of the %d frames %s ranks worst is in %s; the table was measured on "
+                "a different tree",
+                len(ranked),
+                args.failure_cases,
+                images_root,
+            )
+            finish_run(
+                context, {"error": "no frame from the failure table is on disk"}, ok=False
+            )
+            return 2
+    else:
+        rng = np.random.default_rng(int(cfg.figures.detection_grid_seed))
+        chosen = [
+            pool[index]
+            for index in rng.choice(len(pool), size=min(scenes_wanted, len(pool)), replace=False)
+        ]
 
     runs = args.checkpoints or discover_restoration_runs(cfg.outputs.runs_root)
     if not runs:
@@ -206,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
                     **_predictions(detector, restored, cfg, device, confidence),
                 }
             )
-        scenes.append({"title": image_path.stem, "panels": panels})
+        scenes.append({"title": titles_by_stem.get(image_path.stem, image_path.stem), "panels": panels})
         logger.info(
             "scene %s: %s",
             image_path.stem,
@@ -216,8 +312,9 @@ def main(argv: list[str] | None = None) -> int:
     titles = ["raw", "raw + detections"] + [
         f"{row_label(info.family, info.seed)} + detections" for info, _ in restorers
     ]
+    figure_name = "fig_failure_grid.png" if args.failure_cases else "fig_stage3_grid.png"
     figure = plot_detection_grid(
-        scenes, context.run_dir / "figures" / "fig_stage3_grid.png", panel_titles=titles
+        scenes, context.run_dir / "figures" / figure_name, panel_titles=titles
     )
     if figure is None:
         logger.error("the grid could not be drawn")
@@ -228,6 +325,9 @@ def main(argv: list[str] | None = None) -> int:
         {
             "scenes": len(scenes),
             "panels": len(titles),
+            "selection": "failure-cases" if args.failure_cases else "random-sample",
+            "failure_cases": str(args.failure_cases) if args.failure_cases else None,
+            "scene_titles": [scene["title"] for scene in scenes],
             "detector": spec.name,
             "restorers": [info.label for info, _ in restorers],
             "device": device,
