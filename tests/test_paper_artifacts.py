@@ -14,7 +14,6 @@ files it reads.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import math
 import os
@@ -32,13 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 
 
-def load(name: str):
-    """Import a script by path, the way the grid invokes it."""
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+from conftest import load_script as load  # noqa: E402 - the shared importer
 
 
 # ---------------------------------------------------------------------------------------------
@@ -409,10 +402,16 @@ def test_a_directory_without_metadata_is_named_not_silently_skipped(tmp_path: Pa
 # ---------------------------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "name",
-    ["make_capacity_table", "make_mde", "find_failure_cases", "make_runtime_table"],
+    [
+        "make_capacity_table",
+        "make_mde",
+        "find_failure_cases",
+        "make_runtime_table",
+        "make_recipe_table",
+    ],
 )
 def test_each_artifact_script_exists_and_has_a_main(name: str) -> None:
-    """The four scripts the paper's artifacts come from are on disk and callable."""
+    """Every script the paper's artifacts come from is on disk and callable."""
     path = SCRIPTS / f"{name}.py"
     assert path.is_file(), f"scripts/{name}.py is missing"
     assert callable(load(name).main)
