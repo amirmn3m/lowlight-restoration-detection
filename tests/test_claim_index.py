@@ -384,3 +384,152 @@ def test_the_archived_stage1_report_indexes_with_no_unmatched_claims(tmp_path: P
     unmatched = [claim for claim in claims if claim["status"] == "unmatched"]
     assert len(claims) == 1032
     assert unmatched == [], unmatched
+
+
+def test_a_swapped_pair_of_columns_is_reported_as_a_mismatch(tmp_path: Path) -> None:
+    """The row still holds both numbers; each is now under the column that names the other field.
+
+    A row-wide match saw 0.1980 in a row whose map50_95 is 0.1980 and called it matched, so two
+    columns of the paper's headline table could be exchanged and the index reported nothing. The
+    number has to sit in the field its own column names.
+    """
+    module = _index_script()
+
+    def swap(text: str) -> str:
+        # The first per-seed row prints 0.3050 under mAP@0.5 and 0.1980 under mAP@0.5:0.95.
+        return text.replace(
+            "| 0.3050 | 0.1980 |", "| 0.1980 | 0.3050 |", 1
+        )
+
+    claims = module.stage3_claims(_run_dir(tmp_path, edit=swap))
+
+    statuses = [claim["status"] for claim in claims]
+    assert "mismatch" in statuses, statuses
+    mismatched = [claim for claim in claims if claim["status"] == "mismatch"]
+    assert {claim["column"] for claim in mismatched} == {"mAP@0.5", "mAP@0.5:0.95"}
+    assert {claim["token"] for claim in mismatched} == {"0.1980", "0.3050"}
+    assert all(claim["key_paths"] == "" for claim in mismatched)
+    # And nothing else moved: a swap is two findings, not a report of thirty.
+    assert [claim for claim in claims if claim["status"] == "unmatched"] == []
+
+
+def test_a_digit_that_only_matches_a_neighbouring_field_is_a_mismatch(tmp_path: Path) -> None:
+    """``38.8`` edited to ``12.0`` matches the row's image count, which its column does not name."""
+    module = _index_script()
+
+    def edit(text: str) -> str:
+        return text.replace("| 38.8 |", "| 12.0 |", 1)
+
+    claims = module.stage3_claims(_run_dir(tmp_path, edit=edit))
+
+    restore = [
+        claim
+        for claim in claims
+        if claim["column"] == "restore ms/frame" and claim["token"] == "12.0"
+    ]
+    assert len(restore) == 1, [claim["token"] for claim in claims if claim["column"] == "restore ms/frame"]
+    assert restore[0]["status"] == "mismatch", (
+        "the value is in the row (it is the image count) but not in the field the column names"
+    )
+    assert [claim for claim in claims if claim["status"] == "unmatched"] == []
+
+
+def test_the_half_ulp_tolerance_still_applies_inside_the_named_column(tmp_path: Path) -> None:
+    """A stored value that prints as the cell is the number its column names, not a mismatch.
+
+    The column check must not make the checker stricter about the printed digit: 0.30504 stored
+    in map50 prints as 0.3050, and half a unit in the last place is the tolerance the report's
+    own rounding needs.
+    """
+    module = _index_script()
+    table = _table()
+    table["rows"][0]["map50"] = 0.30504
+    table["rows"][0]["map50_95"] = 0.19804
+
+    claims = module.stage3_claims(_run_dir(tmp_path, table=table))
+
+    cell = [
+        claim
+        for claim in claims
+        if claim["column"] == "mAP@0.5" and claim["token"] == "0.3050"
+    ]
+    assert cell and cell[0]["status"] == "matched", cell
+    assert cell[0]["key_paths"] == "map50"
+
+
+def test_every_column_of_the_real_stage3_and_stage1_reports_names_a_field(tmp_path: Path) -> None:
+    """A column nobody mapped is indexed by value alone, which is the hole this closed.
+
+    The reports are rendered by their own renderers, so a new column cannot be added to a report
+    and quietly fall back to the row-wide match.
+    """
+    module = _index_script()
+    from src.config import load_config
+    from src.evaluate import _markdown_summary
+
+    stage3_text = table_markdown(_table())
+    unmapped = [
+        header
+        for parsed in module.parse_tables(stage3_text)
+        for header in parsed["header"]
+        if module.column_fields(header) is None and any(character.isdigit() for character in header)
+    ]
+    assert unmapped == [], f"these stage3 columns print numbers and name no field: {unmapped}"
+
+    variant = _variant()
+    config = load_config(
+        Path(__file__).resolve().parents[1] / "configs" / "stage1.yaml",
+        [f"paths.data_root={tmp_path}", f"outputs.root={tmp_path / 'outputs'}", "device=cpu"],
+    )
+    stage1_text = _markdown_summary(
+        [variant],
+        config,
+        {"dog": 4},
+        {"iterations": 10, "confidence": 0.95, "seed": 1, "unit": "image"},
+    )
+    unmapped = [
+        header
+        for parsed in module.parse_tables(stage1_text)
+        for header in parsed["header"]
+        if module.column_fields(header) is None and any(character.isdigit() for character in header)
+    ]
+    assert unmapped == [], f"these stage1 columns print numbers and name no field: {unmapped}"
+
+
+def test_the_summary_lists_a_mismatch_beside_every_unmatched_number() -> None:
+    """Both are findings: a report that says a number the artifact holds elsewhere is wrong too."""
+    module = _index_script()
+    summary = module.summarise(
+        [
+            {"status": "matched", "report": "r.md", "line": 1, "row_key": "k", "column": "c", "token": "1"},
+            {"status": "unmatched", "report": "r.md", "line": 2, "row_key": "k", "column": "c", "token": "2"},
+            {"status": "mismatch", "report": "r.md", "line": 3, "row_key": "k", "column": "c", "token": "3"},
+        ]
+    )
+
+    assert summary["by_status"] == {"matched": 1, "unmatched": 1, "mismatch": 1}
+    assert [row["token"] for row in summary["unmatched"]] == ["2"]
+    assert [row["token"] for row in summary["mismatch"]] == ["3"]
+    assert summary["findings"] == 2
+
+
+def test_every_column_of_the_stats_report_names_a_field() -> None:
+    """The comparison table's header is written in one string; every measuring column maps.
+
+    Read from the renderer's own header rather than from a copy of it, so a column added to the
+    statistics report cannot slip past the column check by being absent from ``COLUMN_FIELDS``.
+    """
+    module = _index_script()
+    source = (Path(__file__).resolve().parents[1] / "scripts" / "run_stats.py").read_text(
+        encoding="utf-8"
+    )
+    header = next(
+        line for line in source.splitlines() if '"| comparison | level (unit of analysis) | pairs' in line
+    )
+    cells = [cell.strip().strip('"') for cell in header.split("|")]
+    cells = [cell for cell in cells if cell]
+    text_columns = {"comparison", "level (unit of analysis)", "verdict"}
+    unmapped = [
+        cell for cell in cells if cell not in text_columns and module.column_fields(cell) is None
+    ]
+    assert unmapped == [], f"these stats columns name no field: {unmapped}"
