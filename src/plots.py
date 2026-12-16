@@ -395,7 +395,9 @@ def plot_lighting_distribution(
     return save_figure(figure, out_path)
 
 
-def plot_pipeline_diagram(out_path: Path, stage2_planned: bool = True) -> Path:
+def plot_pipeline_diagram(
+    out_path: Path, stage2_planned: bool = True, view: str = "stage1"
+) -> Path:
     """The pipeline as it actually is: preprocessing, then a frozen detector.
 
     Stage 1 has no learned restoration, and the diagram has to say so rather than
@@ -404,13 +406,31 @@ def plot_pipeline_diagram(out_path: Path, stage2_planned: bool = True) -> Path:
     with an arrow showing that it replaces the preprocessing branch rather than
     sitting on top of it.
 
+    ``view="thesis"`` draws the other pipeline figure instead: the whole project
+    on one page, from the two datasets to the three things the result says, with
+    the question each stage answers under it. That is the figure a reader needs
+    before they read any of the code, and it is a different figure from this one,
+    not a bigger version of it: this one is the Stage 1 run's own record of what
+    it measured. One function, because two pipeline drawings in one module drift
+    apart and the reader is then told two different stories.
+
     Args:
         out_path: Where to write the PNG.
-        stage2_planned: Draw the planned Stage 2 restoration box.
+        stage2_planned: Draw the planned Stage 2 restoration box (``stage1`` view).
+        view: ``"stage1"`` for the evaluated Stage 1 pipeline, ``"thesis"`` for
+            the whole-project overview.
 
     Returns:
         The path written.
+
+    Raises:
+        ValueError: If ``view`` is neither of the two names above.
     """
+    if view == "thesis":
+        return _plot_thesis_overview(out_path)
+    if view != "stage1":
+        raise ValueError(f"unknown pipeline view {view!r}: expected 'stage1' or 'thesis'")
+
     apply_style()
     figure, axes = plt.subplots(figsize=(7.2, 3.0))
     axes.set_xlim(0, 10)
@@ -474,6 +494,418 @@ def plot_pipeline_diagram(out_path: Path, stage2_planned: bool = True) -> Path:
     )
     axes.set_title("Restoration before detection: the evaluated pipeline", fontsize=9.5)
     figure.tight_layout()
+    return save_figure(figure, out_path)
+
+
+def _overlap(
+    first: tuple[float, float, float, float],
+    second: tuple[float, float, float, float],
+    tolerance: float = 0.008,
+) -> bool:
+    """Whether two boxes in inches share more than a hairline."""
+    overlap_x = min(first[2], second[2]) - max(first[0], second[0])
+    overlap_y = min(first[3], second[3]) - max(first[1], second[1])
+    return overlap_x > tolerance and overlap_y > tolerance
+
+
+def _layout_problems(
+    figure: plt.Figure,
+    axes: plt.Axes,
+    containers: Sequence[tuple[plt.text.Text, tuple[float, float, float, float]]],
+) -> list[str]:
+    """Every label that collides with another or runs outside its own box.
+
+    A figure whose labels overlap is a figure nobody can read, and the mistake is
+    invisible to the code that drew it: the text was placed at a number, not at a
+    place. So the extents are measured on the drawn canvas and the figure is
+    refused rather than written. Boxes are ``(x, y, width, height)`` in inches,
+    the same coordinates the drawing uses.
+    """
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    to_data = axes.transData.inverted()
+
+    drawn: list[tuple[str, tuple[float, float, float, float]]] = []
+    for artist in axes.texts:
+        body = artist.get_text().strip()
+        if not body:
+            continue
+        box = artist.get_window_extent(renderer=renderer)
+        corners = [to_data.transform((box.x0, box.y0)), to_data.transform((box.x1, box.y1))]
+        drawn.append(
+            (
+                body,
+                (
+                    min(point[0] for point in corners),
+                    min(point[1] for point in corners),
+                    max(point[0] for point in corners),
+                    max(point[1] for point in corners),
+                ),
+            )
+        )
+
+    problems: list[str] = []
+    page_width, page_height = figure.get_size_inches()
+    for body, (x0, y0, x1, y1) in drawn:
+        if x0 < -0.02 or y0 < -0.02 or x1 > page_width + 0.02 or y1 > page_height + 0.02:
+            problems.append(f"label runs off the page: {body!r}")
+    for index, (body, box) in enumerate(drawn):
+        for other_body, other_box in drawn[index + 1 :]:
+            if _overlap(box, other_box):
+                problems.append(f"two labels collide: {body!r} and {other_body!r}")
+
+    for artist, (x, y, width, height) in containers:
+        box = _extent_in_inches(artist, to_data, renderer)
+        if box is None:
+            continue
+        if (
+            box[0] < x - 0.01
+            or box[1] < y - 0.01
+            or box[2] > x + width + 0.01
+            or box[3] > y + height + 0.01
+        ):
+            problems.append(f"label does not fit its box: {artist.get_text()!r}")
+    return problems
+
+
+def _extent_in_inches(
+    artist: plt.text.Text, to_data: Any, renderer: Any
+) -> tuple[float, float, float, float] | None:
+    """One text's drawn extent in the axes' own units, or ``None`` when empty."""
+    if not artist.get_text().strip():
+        return None
+    box = artist.get_window_extent(renderer=renderer)
+    corners = [to_data.transform((box.x0, box.y0)), to_data.transform((box.x1, box.y1))]
+    return (
+        min(point[0] for point in corners),
+        min(point[1] for point in corners),
+        max(point[0] for point in corners),
+        max(point[1] for point in corners),
+    )
+
+
+def _plot_thesis_overview(out_path: Path) -> Path:
+    """The whole project on one page: two datasets, four stages, one answer.
+
+    The reader this is drawn for has not opened the code, so the figure has to
+    answer three questions without a legend or a caption: what is being compared,
+    in what order, and what comes out at the end. Two lanes carry the two datasets
+    into the stage that uses each, the lanes meet at the stage that measures the
+    detector on restored images, and every stage has the question it answers on one
+    line underneath it. The two detection protocols sit side by side inside that
+    stage in two colours, because telling them apart is the point of the design.
+
+    Coordinates are inches on a page-width figure, so a font size here is the size
+    printed. Nothing is placed by eye alone: :func:`_layout_problems` measures every
+    label and refuses to write a figure whose labels overlap or overrun a box.
+    """
+    apply_style()
+    page_width, page_height = 7.2, 5.0
+    ink = "#1f1f1f"
+    navy = "#1f4e79"
+    rust = "#c55a11"
+    violet = "#5b4b8a"
+    bar_height = 0.24
+
+    figure = plt.figure(figsize=(page_width, page_height))
+    axes = figure.add_axes((0.0, 0.0, 1.0, 1.0))
+    axes.set_xlim(0.0, page_width)
+    axes.set_ylim(0.0, page_height)
+    axes.axis("off")
+
+    #: Labels that must also stay inside the box they were drawn in.
+    containers: list[tuple[plt.text.Text, tuple[float, float, float, float]]] = []
+
+    def panel(x, y, width, height, face, edge=ink, linewidth=0.9):
+        axes.add_patch(
+            plt.Rectangle(
+                (x, y), width, height, facecolor=face, edgecolor=edge, linewidth=linewidth
+            )
+        )
+
+    def write(
+        x,
+        y,
+        body,
+        fontsize=8.5,
+        weight="normal",
+        colour=ink,
+        style="normal",
+        ha="left",
+        box=None,
+    ):
+        artist = axes.text(
+            x,
+            y,
+            body,
+            fontsize=fontsize,
+            fontweight=weight,
+            color=colour,
+            fontstyle=style,
+            ha=ha,
+            va="center",
+        )
+        if box is not None:
+            containers.append((artist, box))
+        return artist
+
+    def card(x, y, width, height, title, lines, face="#ffffff", step=0.15):
+        """A titled card: a dark bar naming the stage, then the body lines."""
+        box = (x, y, width, height)
+        panel(x, y, width, height, face)
+        panel(x, y + height - bar_height, width, bar_height, navy)
+        write(x + 0.08, y + height - bar_height / 2, title, weight="bold", colour="#ffffff", box=box)
+        top = y + height - bar_height - 0.13
+        for index, line in enumerate(lines):
+            write(
+                x + 0.08,
+                top - index * step,
+                line,
+                weight="bold" if index == 0 else "normal",
+                box=box,
+            )
+
+    def lane(x, y, width, height, label, lines, face, edge, style="normal"):
+        """One labelled box inside a card: a bold heading, then short lines."""
+        box = (x, y, width, height)
+        panel(x, y, width, height, face, edge=edge, linewidth=1.0)
+        write(x + 0.07, y + height - 0.13, label, fontsize=8, weight="bold", colour=edge, box=box)
+        for index, line in enumerate(lines):
+            write(x + 0.07, y + height - 0.29 - index * 0.145, line, fontsize=8, style=style, box=box)
+
+    def arrow(x_start, y_start, x_end, y_end):
+        axes.annotate(
+            "",
+            xy=(x_end, y_end),
+            xytext=(x_start, y_start),
+            arrowprops=dict(
+                arrowstyle="-|>",
+                linewidth=1.0,
+                color=ink,
+                shrinkA=0.0,
+                shrinkB=0.0,
+                mutation_scale=9.0,
+            ),
+        )
+
+    columns = ((0.10, 1.26), (1.60, 1.70), (3.48, 1.62), (5.28, 1.72))
+    left_edge = columns[0][0]
+    right_edge = columns[-1][0] + columns[-1][1]
+    problem_span = (left_edge, 4.12, right_edge - left_edge, 0.52)
+    card_top, short_height = 4.00, 1.12
+    row_one = card_top - short_height
+    row_two = row_one - 0.40 - short_height
+    tall_height = card_top - row_two
+    question_gap = 0.14
+
+    write(
+        left_edge,
+        4.75,
+        "Restoration before detection: what the code measures, stage by stage",
+        fontsize=11,
+        weight="bold",
+    )
+
+    panel(*problem_span, face="#f2f2f2")
+    write(
+        left_edge + 0.12,
+        4.46,
+        "The problem: in low light the detector misses objects it should find.",
+        fontsize=9,
+        weight="bold",
+        box=problem_span,
+    )
+    write(
+        left_edge + 0.12,
+        4.26,
+        "The question: does restoring the image first make detection better?",
+        style="italic",
+        box=problem_span,
+    )
+
+    # The two datasets, one lane each, so which data belongs to which stage is
+    # visible before a single arrow is followed.
+    card(
+        columns[0][0],
+        row_one,
+        columns[0][1],
+        short_height,
+        "ExDark",
+        ["Detection data", "7,363 dark photos", "23,710 boxes", "12 object classes"],
+        face="#dbe5f1",
+    )
+    card(
+        columns[0][0],
+        row_two,
+        columns[0][1],
+        short_height,
+        "LOL",
+        ["Restoration data", "500 dark + bright", "pairs, no boxes", "485 train, 15 test"],
+        face="#e8f0e0",
+    )
+
+    card(
+        columns[1][0],
+        row_one,
+        columns[1][1],
+        short_height,
+        "STAGE 1",
+        [
+            "The reference",
+            "Frozen COCO detectors:",
+            "YOLO26s and YOLO11s,",
+            "no training, on raw",
+            "ExDark: the bar to beat.",
+        ],
+    )
+    card(
+        columns[1][0],
+        row_two,
+        columns[1][1],
+        short_height,
+        "STAGE 2",
+        [
+            "Restore the image",
+            "Three families on",
+            "LOL pairs: AE, VAE",
+            "and GAN, same",
+            "data, same budget.",
+        ],
+    )
+
+    card(
+        columns[2][0],
+        row_two,
+        columns[2][1],
+        tall_height,
+        "STAGE 3",
+        ["Detect again", "The same test frames,", "now restored."],
+        face="#fbf6f2",
+    )
+    lane_x = columns[2][0] + 0.08
+    lane_width = columns[2][1] - 0.16
+    lane(
+        lane_x,
+        row_two + 0.86,
+        lane_width,
+        0.68,
+        "PROTOCOL A",
+        ["frozen detector,", "no training:", "the restorer alone"],
+        face="#dbe5f1",
+        edge=navy,
+    )
+    lane(
+        lane_x,
+        row_two + 0.10,
+        lane_width,
+        0.68,
+        "PROTOCOL B",
+        ["detector trained", "on that arm:", "the whole pipeline"],
+        face="#fbe4d5",
+        edge=rust,
+    )
+
+    card(
+        columns[3][0],
+        row_two,
+        columns[3][1],
+        tall_height,
+        "STAGE 4",
+        ["Is it real?", "Four checks per arm."],
+        face="#f2eff7",
+    )
+    checks = (
+        ("Bootstrap intervals", "how wide the gap is"),
+        ("Paired tests", "is the gap real?"),
+        ("Effect sizes", "how big the gap is"),
+        ("Transfer coefficient", "does quality predict mAP"),
+    )
+    check_x = columns[3][0] + 0.08
+    check_width = columns[3][1] - 0.16
+    for index, (label, gloss) in enumerate(checks):
+        lane(
+            check_x,
+            row_two + 0.10 + (3 - index) * 0.46,
+            check_width,
+            0.40,
+            label,
+            [gloss],
+            face="#ffffff",
+            edge=violet,
+            style="italic",
+        )
+
+    answer_span = (left_edge, 0.22, right_edge - left_edge, 0.80)
+    panel(*answer_span, face=navy, edge=navy)
+    write(
+        left_edge + 0.14,
+        0.62,
+        "THE ANSWER",
+        fontsize=9.5,
+        weight="bold",
+        colour="#ffffff",
+        box=answer_span,
+    )
+
+    answers = (
+        ("Does it help?", "yes or no, with interval"),
+        ("How big is the gain?", "mAP difference per arm"),
+        ("Which family wins?", "AE vs VAE vs GAN"),
+    )
+    answer_width = 1.76
+    for index, (question, detail) in enumerate(answers):
+        x = left_edge + 1.34 + index * (answer_width + 0.10)
+        box = (x, 0.29, answer_width, 0.66)
+        panel(*box, face="#ffffff", edge="#ffffff")
+        write(x + 0.10, 0.72, question, fontsize=8.5, weight="bold", box=box)
+        write(x + 0.10, 0.47, detail, fontsize=8, box=box)
+
+    # The question each stage answers, on one line under the stage itself.
+    write(
+        columns[1][0] + columns[1][1] / 2,
+        row_one - question_gap,
+        "How weak is the baseline?",
+        style="italic",
+        ha="center",
+    )
+    write(
+        columns[1][0] + columns[1][1] / 2,
+        row_two - question_gap,
+        "Can each family restore?",
+        style="italic",
+        ha="center",
+    )
+    write(
+        columns[2][0] + columns[2][1] / 2,
+        row_two - question_gap,
+        "Does restored input detect better?",
+        style="italic",
+        ha="center",
+    )
+    write(
+        columns[3][0] + columns[3][1] / 2,
+        row_two - question_gap,
+        "Is the difference real?",
+        style="italic",
+        ha="center",
+    )
+
+    row_one_middle = row_one + short_height / 2
+    row_two_middle = row_two + short_height / 2
+    tall_middle = row_two + tall_height / 2
+    arrow(columns[0][0] + columns[0][1], row_one_middle, columns[1][0], row_one_middle)
+    arrow(columns[0][0] + columns[0][1], row_two_middle, columns[1][0], row_two_middle)
+    arrow(columns[1][0] + columns[1][1], row_one_middle, columns[2][0], row_one_middle)
+    arrow(columns[1][0] + columns[1][1], row_two_middle, columns[2][0], row_two_middle)
+    arrow(columns[2][0] + columns[2][1], tall_middle, columns[3][0], tall_middle)
+    # Down into the answer band, in the gap between the last two questions so the
+    # arrow never crosses a label.
+    arrow(5.375, row_two, 5.375, answer_span[1] + answer_span[3])
+
+    problems = _layout_problems(figure, axes, containers)
+    if problems:
+        plt.close(figure)
+        raise RuntimeError("the thesis overview figure does not fit: " + "; ".join(problems))
     return save_figure(figure, out_path)
 
 
