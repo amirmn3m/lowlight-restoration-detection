@@ -1,0 +1,74 @@
+# Stage 6: protocol B, the detector trained on ExDark.
+#
+# Protocol A (Stages 1 and 3) applies a detector that has never seen ExDark to raw and
+# restored frames, so it isolates what restoration does to a fixed instrument. This stage
+# asks the other question: with a detector that was trained on ExDark, does restoration
+# still buy anything? One detector training run per arm, then one evaluation per trained
+# detector on the same 2,557-frame test split, by the same scoring code, into the same row
+# layout. RUN_STAGE6.md says where the stage sits and what each arm means.
+#
+# It extends stage3.yaml (and through it stage2.yaml and stage1.yaml), so:
+#   * the detector, imgsz, conf, iou, max_det, the bootstrap and the strata are the objects
+#     protocol A measured with, and nothing in this file may change any of them;
+#   * stage3.working_size is the size the arm's frames are materialised at, which is the
+#     size protocol A's control rows are measured at;
+#   * the training recipe is stage2's detector block (epochs, batch, imgsz, early stopping,
+#     optimizer, augmentation), which was written for exactly this stage.
+extends: stage3.yaml
+stage: stage6
+
+stage6:
+  # Which arms train the detector, by name from evaluation.preprocessing.
+  #
+  # The default is the original frames alone: `none` is the control every restoration arm is
+  # subtracted from. `gamma` and `clahe` are available and deliberately off, because protocol
+  # A already answers the preprocessing question on a frozen detector - its control rows are
+  # `none`, `gamma` and `clahe` measured at the same working size - and each extra arm here is
+  # a full detector training run, so switching them on costs two more runs per detector to
+  # re-answer a question that has an answer. Add them when the thesis wants the trained
+  # detector's own dose response, and say in the text that they are a second measurement of
+  # the same three conditions rather than a new comparison.
+  arms: [none]
+  # arms: [none, gamma, clahe]
+
+  # Which restoration families train behind the detector. Each resolves to the newest
+  # finished Stage 2 run of that family at the seed below. Empty trains the control arm only.
+  families: [ae, vae, gan]
+
+  # Which Stage 2 seed's checkpoints the restoration arms are trained behind. One seed per
+  # family keeps protocol B at one training run per family; a second restoration seed is a
+  # second full detector training run, and the seeds protocol A averages over are not free
+  # here.
+  restoration_seed: 0
+
+  # Which detectors to train, by name from baseline.models. The primary detector only: the
+  # reference detector is one entry away and doubles the cost of the most expensive stage.
+  models: [yolo26s]
+  # models: [yolo26s, yolo11s]
+
+  # Detector-training seeds. One fixed seed per run, recorded in that run's metadata, with
+  # the data order, the augmentation and the initialisation all derived from it.
+  seeds: [0]
+
+  # Which checkpoint of a trained run is evaluated on the test split.
+  #
+  # `best` is the epoch with the best validation mAP@0.5:0.95, which is the epoch early
+  # stopping exists to keep; `last` is the epoch training stopped at, which for an arm that
+  # early-stopped is `patience` epochs past its best. Protocol B reports `best`, and the run
+  # records both epochs and both digests so the choice is visible rather than assumed. (Stage
+  # 3 reports `last` for the opposite reason: the restoration arms train a fixed budget with
+  # no selection, so the end of the budget is the result.)
+  checkpoint: best
+
+  # Delete an arm's materialised frames once its detector has finished training. The tree is
+  # rebuilt from the source frames on the next attempt - a couple of minutes per restoration
+  # arm on a GPU - and keeping every arm needs roughly 2 GB each at 640 px, which is 8 GB for
+  # the default four arms. Set true to keep them for inspection.
+  keep_frames: false
+
+  # Mixed precision for the detector's own training pass. A detector has always been trained
+  # with amp on a GPU; the restoration pass is fp32 for a different reason (see stage3.amp).
+  amp: true
+
+  # cuDNN deterministic kernels, TF32 off, every loader worker seeded from the run seed.
+  determinism: true

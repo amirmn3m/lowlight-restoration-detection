@@ -56,6 +56,7 @@ RUN_MARKERS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("_stage3-grid", ("figures/fig_stage3_grid.png",), "Stage 3 grid"),
     ("_stage3", ("stage3.json",), "Stage 3 run"),
     ("_stage4", ("stats.json",), "Stage 4 statistics run"),
+    ("_stage6", ("stage6.json",), "Stage 6 protocol B run"),
 )
 
 #: A run type nobody has special-cased yet: the scripts every Stage 1 step uses
@@ -64,7 +65,7 @@ DEFAULT_MARKERS: tuple[str, ...] = ("results.json",)
 DEFAULT_KIND = "run"
 
 #: The kinds that are measurements of trained models rather than training itself.
-ANALYSIS_SUFFIXES = ("_stage2-test", "_stage3-grid", "_stage3", "_stage4")
+ANALYSIS_SUFFIXES = ("_stage2-test", "_stage3-grid", "_stage3", "_stage4", "_stage6")
 
 
 def run_kind(run_dir: Path) -> tuple[str, tuple[str, ...]]:
