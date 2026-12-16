@@ -47,7 +47,7 @@ archive under `archive/stage1-2026-12-12/`.
 | | |
 | --- | --- |
 | What it shows | What ExDark is: per-class counts, the brightness histogram, image sizes, box density, label distribution, lighting distribution; and the LOL pairs' brightness against their references, which is the training distribution the restorer saw. |
-| Produced by | `scripts/make_data_card.py`, run by `run_grid.py` step 7 |
+| Produced by | `scripts/make_data_card.py`, run by `run_grid.py` step 2 (the Stage 1 step), before the baseline it describes |
 | Filename | `<stamp>_datacard/exdark/fig_class_counts.png`, `fig_brightness_histogram.png`, `fig_image_sizes.png`, `fig_label_distribution.png`, `fig_box_density.png`, `fig_lighting_distribution.png`; `<stamp>_datacard/lol/fig_lol_brightness_pairs.png` |
 | Status | **Grid** (12 December copy in the archive) |
 
