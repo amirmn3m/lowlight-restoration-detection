@@ -236,3 +236,18 @@ def test_nothing_in_the_pipeline_reads_the_archived_stage1_runs() -> None:
     assert offenders == [], f"these modules name the archived Stage 1 runs: {offenders}"
     driver = (ROOT / "run_grid.py").read_text(encoding="utf-8")
     assert "archive/stage1" not in driver.replace("archive/stage1-2026-12-12/` is a record", "")
+
+
+def test_the_step_numbers_run_in_order_without_a_gap() -> None:
+    """The banner numbers are what a person reads in a long log, so they count the steps."""
+    import re
+
+    source = (ROOT / "run_grid.py").read_text(encoding="utf-8")
+    numbers = [int(match) for match in re.findall(r'banner\("(\d+)"', source)]
+    # A number may be repeated - the skip branch re-banners step 2 - so the first appearance of
+    # each number is what has to count up from 1 with no gap.
+    first_seen: list[int] = []
+    for number in numbers:
+        if number not in first_seen:
+            first_seen.append(number)
+    assert first_seen == list(range(0, len(first_seen))), numbers

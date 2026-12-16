@@ -987,7 +987,7 @@ def _history_rows(run_dir: Path) -> list[dict]:
 # step 5: the test number
 # ---------------------------------------------------------------------------------------------
 def test_step(args: argparse.Namespace) -> None:
-    banner("4", "eval15, once per trained model")
+    banner("5", "eval15, once per trained model")
     argv = override_flags(args)
     if args.smoke:
         argv += ["--no-lpips"]
