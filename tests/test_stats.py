@@ -1707,3 +1707,32 @@ def test_a_baseline_is_matched_by_its_rows_not_by_a_frozen_label() -> None:
     )
     assert [row.label for row in rows] == ["ae vs none", "ae vs clahe(clip=3.0, tile=8)"]
     assert all(row.role == HEADLINE for row in rows)
+
+
+def test_the_seed_rule_docstring_describes_the_comparison_it_applies():
+    """The docstring said the literal variance test was applied, and the code did not.
+
+    Section 5.6's sentence is "larger than the variance between seeds", and the rule compares
+    the difference with the between-seed standard deviation, which is what the returned note
+    and PAPER_NOTES say. A docstring that describes the other comparison is the one a reader
+    quotes into the paper, so it is held to the code here: the standard deviation is named as
+    the quantity compared, the variance is named as the reported companion, and the sentence
+    that claimed the variance was the test cannot come back.
+    """
+    text = " ".join((seed_variance_rule.__doc__ or "").split())
+    assert "standard deviation" in text, "the docstring does not name the quantity compared"
+    assert "the literal test is the one applied" not in text, (
+        "the docstring still claims the literal variance comparison is the one applied"
+    )
+    assert "variance is reported" in text, (
+        "the docstring does not say the variance is still reported beside it"
+    )
+
+    # And the code the docstring now describes: a difference inside the spread fails, one
+    # beyond it passes, and both numbers come back so the reader can see the other comparison.
+    inside = seed_variance_rule(0.004, [0.010, 0.060, 0.035])
+    outside = seed_variance_rule(0.090, [0.010, 0.060, 0.035])
+    assert inside["passed"] is False and outside["passed"] is True
+    assert inside["between_seed_variance"] == pytest.approx(
+        inside["between_seed_sd"] ** 2
+    )
