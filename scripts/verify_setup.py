@@ -609,21 +609,28 @@ def check_claim_index(ctx: Context) -> Result:
     unmatched = len(summary.get("unmatched", []))
     mismatch = len(summary.get("mismatch", []))
     claims = summary.get("claims", 0)
-    # The index's own run directory is created before it lists the runs to read, so it is in
-    # that list holding no report. Counting it would report a run that contributed nothing.
-    own = summary_path.parent.resolve()
-    indexed = len([run for run in summary.get("runs", []) if Path(run).resolve() != own])
+    # How many of those runs hold a report to index at all: ``make_claim_index.READERS`` reads
+    # these four artifacts, and a run directory holding none of them (a convert run, an earlier
+    # index run) is listed but contributes no claim. Counting those would overstate what was
+    # checked.
+    artifacts = ("stage3.json", "stats.json", "stage6.json", "results.json")
+    indexed = sum(
+        1
+        for run in summary.get("runs", [])
+        if any((Path(run) / name).is_file() for name in artifacts)
+    )
     if unmatched or mismatch:
         return Result(
             "claims",
             FAIL,
-            f"{claims} claim(s) over {indexed} run(s): {unmatched} unmatched, {mismatch} mismatch",
+            f"{claims} claim(s) from {indexed} run(s) with a report: {unmatched} unmatched, "
+            f"{mismatch} mismatch",
             f"claims.json names every one of them: {summary_path}",
         )
     return Result(
         "claims",
         PASS,
-        f"{claims} claim(s) over {indexed} run(s): 0 unmatched, 0 mismatch",
+        f"{claims} claim(s) from {indexed} run(s) with a report: 0 unmatched, 0 mismatch",
     )
 
 

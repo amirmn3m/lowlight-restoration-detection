@@ -129,8 +129,8 @@ SKIP  data.converted  data/processed/exdark_yolo holds no conversion_report.json
 A `SKIP` is not a failure: it says the check could not run here, and why. The one to read is the
 data tree - a fresh clone has not downloaded it, and the three data checks say so instead of
 failing. `--full` adds three lines: `tests` (the suite's own pytest summary), `smoke` (the run
-directories `run_grid.py --smoke` wrote) and `claims` (`N claim(s) over M run(s): 0 unmatched, 0
-mismatch`, which is the claim index over that smoke run). It never runs the real training or the
+directories `run_grid.py --smoke` wrote) and `claims` (`N claim(s) from M run(s) with a report: 0
+unmatched, 0 mismatch`, which is the claim index over that smoke run). It never runs the real training or the
 real baseline.
 
 **The steps by hand**, if you would rather see the parts (section 3 has the details):
