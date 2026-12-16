@@ -198,15 +198,34 @@ does not hold, so the table cannot imply a claim it did not check.
 | Filename | `<stamp>_benchmark/benchmark.csv`, `benchmark.md`, `benchmark.json`, `figures/fig_benchmark.png`; `<stamp>_baseline/figures/fig_curves_*.png`, `fig_confusion_*.png`, `fig_map50_by_variant.png`, `fig_ap50_per_class.png`, `fig_map50_by_size.png` |
 | Status | **Elsewhere** - measured, kept, and outside the grid on purpose (`run_grid.py`'s docstring says why). The 12 December copies are in the archive. |
 
+### 19. Figure 9 - the failure grid: the frames where restoration cost the most
+
+| | |
+| --- | --- |
+| What it shows | The same scene raw, raw with the detector's boxes and restored with the boxes, as Figure 7 does - but for the frames the failure-case table (entry 16) ranks worst, not for a random sample, with the objects each frame lost in the row title. It is the other half of the claim: Figure 7 says what usually happens, this one says what happened when it went wrong. |
+| Produced by | `scripts/make_stage3_grid.py --failure-cases <stamp>_failure_cases/failure_cases_all.csv`, after `scripts/find_failure_cases.py` has written that table from the same Stage 3 run |
+| Filename | `<stamp>_stage3-grid/figures/fig_failure_grid.png` |
+| Status | **Missing** - the script takes the frame list now; the figure needs the grid's Stage 3 run and its failure-case table, so it does not exist before either. The ranking sums the objects a frame loses across arms, because the figure draws a frame once. |
+
+### 20. Table 12 - the recipe, one column per run
+
+| | |
+| --- | --- |
+| What it shows | What each run actually trained with: the optimiser, the learning rate and its schedule, the epochs and batch, the early-stopping rule, the augmentation probabilities, the losses, the seeds, the AMP setting and the device - read from the `config.yaml` each run wrote into its own directory, so an `--override` a run was given is in the table and an edit to the stage file afterwards is not. The settings two runs disagree on are listed under the table rather than smoothed over. |
+| Produced by | **`scripts/make_recipe_table.py`** (new) |
+| Filename | `<stamp>_recipe/recipe.csv`, `recipe.md`, `recipe.json` |
+| Status | **Missing until now.** The recipe lived in the stage YAML files and in prose; nothing tabulated what a run used. It needs no data and no GPU, but it needs a run: with none on disk it refuses, and `--planned` writes the config file's recipe as one column labelled planned, which is not a record of any number. Machine-specific blocks (`paths`, `outputs`, `logging`) are left out and the report says so. |
+
 ---
 
 ## Part 2 - Running the post-hoc scripts after the grid
 
-Two sets of four. The first four below are the paper's own tables. The second four, at the end of
+Two sets. The first six below are the paper's own tables and figures. The second four, at the end of
 this part, are the ones a reader runs to check a number rather than to print it.
 
 They are not steps in `run_grid.py`'s `main`: the grid is the measurement, and these read what it
-wrote. `notebooks/colab_full_grid.ipynb` runs all four of them, in this order, in its section 13
+wrote. The last two read a run as well: step 5 tabulates the recipe the runs recorded, and step 6
+draws figure 9 from the failure table step 3 wrote. `notebooks/colab_full_grid.ipynb` runs all four of them, in this order, in its section 13
 (through `run_grid.artifact_step`) and packs what they produce into the zip's `numbers/` as
 `capacity_table.md`, `mde_table.md`, `failure_cases.md` and `runtime_table.md`. The commands below
 are the same ones, for a machine where the grid was run by hand; run them in this order once the
@@ -224,6 +243,12 @@ python scripts/find_failure_cases.py --top 25
 
 # 4. compute - reads every run directory the grid wrote
 python scripts/make_runtime_table.py
+
+# 5. the recipe - one column per run, from the config each run wrote
+python scripts/make_recipe_table.py
+
+# 6. the failure grid - the frames step 3 ranks worst, drawn as figure 9
+python scripts/make_stage3_grid.py --failure-cases outputs/runs/<stamp>_failure_cases/failure_cases_all.csv
 ```
 
 Each writes its own run directory, the way every other stage does, and each refuses rather
@@ -390,11 +415,10 @@ this file will not pretend otherwise.
    condition of the decision rule, any family-level claim, and the seed-level transfer
    coefficient are not evaluable. No script can produce them from this grid, and inventing a
    spread would be the single worst thing in the paper.
-3. **A figure for the quality axis and a figure for the failure cases.** Both tables exist
-   (or will, once the new scripts run) and neither has a figure. The failure table carries the
-   frame paths so the figure can be drawn from it; the quality scatter would need a new plot
-   from `stats.json`'s image-level rows. Both are small, and both are work this repository
-   does not do yet.
+3. **A figure for the quality axis.** The failure cases now have one: figure 9 draws the frames
+   the failure table ranks worst, through `scripts/make_stage3_grid.py --failure-cases`. The
+   quality axis does not: the scatter the transfer coefficient is read from would be a new plot
+   over `stats.json`'s image-level rows, and this repository does not draw it yet.
 4. **A per-arm mAP-by-brightness figure.** The numbers are in `results_strata.csv` and
    `plot_map_by_brightness` exists, but nothing draws it for the restored rows, so the one
    figure that would show *where in the brightness range* restoration hurts does not exist.
