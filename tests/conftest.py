@@ -26,6 +26,30 @@ from src.constants import EXDARK_CLASSES
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = REPO_ROOT / "configs" / "stage1.yaml"
 
+def load_script(name: str):
+    """Import a script by path, the way the grid invokes it.
+
+    ``scripts/`` is not a package and never will be: the grid runs each script as a file,
+    so a test that wants one of them imported has to load it the same way. It lived in
+    three test modules at once, which is three places for the same four lines to drift.
+
+    Args:
+        name: The script's stem, e.g. ``make_recipe_table``.
+
+    Returns:
+        The imported module.
+    """
+    import importlib.util
+
+    path = REPO_ROOT / "scripts" / f"{name}.py"
+    assert path.is_file(), f"scripts/{name}.py is missing"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 #: One entry per image: file name, official split column, ExDark class number
 #: (1..12), and the absolute COCO boxes of the image.
 ImagePlan = tuple[str, int, int, list[tuple[float, float, float, float]]]

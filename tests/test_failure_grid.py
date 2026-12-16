@@ -10,7 +10,6 @@ wrong frames makes a different claim than the one the paper makes.
 from __future__ import annotations
 
 import csv
-import importlib.util
 from pathlib import Path
 
 import pytest
@@ -19,13 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 
 
-def load(name: str):
-    """Import a script by path, the way the grid invokes it."""
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+from conftest import load_script  # noqa: E402 - the shared importer
 
 
 def write_failure_table(path: Path, rows: list[dict[str, str]]) -> Path:
@@ -52,7 +45,7 @@ def write_failure_table(path: Path, rows: list[dict[str, str]]) -> Path:
 
 def test_a_frame_that_loses_under_two_arms_is_summed_not_listed_twice(tmp_path: Path) -> None:
     """The figure draws a frame once, so its rows are summed across the arms that lost on it."""
-    module = load("make_stage3_grid")
+    module = load_script("make_stage3_grid")
     table = write_failure_table(
         tmp_path / "failure_cases_all.csv",
         [
@@ -70,7 +63,7 @@ def test_a_frame_that_loses_under_two_arms_is_summed_not_listed_twice(tmp_path: 
 
 def test_a_frame_that_lost_nothing_is_not_drawn(tmp_path: Path) -> None:
     """A figure of frames where restoration cost nothing shows nothing."""
-    module = load("make_stage3_grid")
+    module = load_script("make_stage3_grid")
     table = write_failure_table(
         tmp_path / "failure_cases.csv",
         [
@@ -83,7 +76,7 @@ def test_a_frame_that_lost_nothing_is_not_drawn(tmp_path: Path) -> None:
 
 def test_the_number_of_frames_drawn_is_the_number_asked_for(tmp_path: Path) -> None:
     """``--scenes`` bounds the figure, however long the table is."""
-    module = load("make_stage3_grid")
+    module = load_script("make_stage3_grid")
     table = write_failure_table(
         tmp_path / "failure_cases_all.csv",
         [
@@ -96,7 +89,7 @@ def test_the_number_of_frames_drawn_is_the_number_asked_for(tmp_path: Path) -> N
 
 def test_a_table_with_no_lost_column_is_refused(tmp_path: Path) -> None:
     """A table that cannot be ranked is refused rather than read as an empty one."""
-    module = load("make_stage3_grid")
+    module = load_script("make_stage3_grid")
     path = tmp_path / "wrong.csv"
     path.write_text("arm,image_id\n ae(seed=0),2015_00001\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="no lost column"):
@@ -105,7 +98,7 @@ def test_a_table_with_no_lost_column_is_refused(tmp_path: Path) -> None:
 
 def test_a_table_where_nothing_was_lost_is_refused(tmp_path: Path) -> None:
     """No lost object means there is no failure figure to draw, and that is said, not drawn."""
-    module = load("make_stage3_grid")
+    module = load_script("make_stage3_grid")
     table = write_failure_table(
         tmp_path / "failure_cases_all.csv",
         [{"arm": "ae(seed=0)", "image_id": "2015_00001", "lost": "0"}],

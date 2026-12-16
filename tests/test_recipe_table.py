@@ -8,25 +8,18 @@ out, and name the settings two runs do not share instead of smoothing them over.
 
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 
 
-def load(name: str):
-    """Import a script by path, the way the grid invokes it."""
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+from conftest import load_script  # noqa: E402 - the shared importer
 
 
 def test_the_recipe_leaves_out_where_the_run_happened(tmp_path: Path) -> None:
     """Paths, outputs and logging describe the machine; the recipe is everything else."""
-    module = load("make_recipe_table")
+    module = load_script("make_recipe_table")
     flat = module.flatten(
         {
             "seed": 0,
@@ -46,7 +39,7 @@ def test_the_recipe_leaves_out_where_the_run_happened(tmp_path: Path) -> None:
 
 def test_two_runs_that_disagree_produce_a_row_that_differs() -> None:
     """The table's whole point: a setting two runs do not share is named, not averaged."""
-    module = load("make_recipe_table")
+    module = load_script("make_recipe_table")
     names = ["20261215-010101_stage2-ae", "20261215-020202_stage2-vae"]
     rows, differing = module.build_rows(
         names,
@@ -61,7 +54,7 @@ def test_two_runs_that_disagree_produce_a_row_that_differs() -> None:
 
 def test_a_run_without_a_config_is_not_a_run_this_project_wrote(tmp_path: Path) -> None:
     """A directory with no config.yaml is skipped, not given the current file's recipe."""
-    module = load("make_recipe_table")
+    module = load_script("make_recipe_table")
     for name, write in (
         ("20261215-010101_stage2-ae", True),
         ("20261215-020202_stage3", True),
@@ -81,7 +74,7 @@ def test_the_recipe_of_a_run_is_the_config_that_run_wrote(tmp_path: Path) -> Non
 
     from src.config import load_config
 
-    module = load("make_recipe_table")
+    module = load_script("make_recipe_table")
     run_dir = tmp_path / "20261215-010101_stage2-ae"
     run_dir.mkdir()
     # What src.cli.start_run leaves in a run directory: the merged, resolved config, with
@@ -97,7 +90,7 @@ def test_the_recipe_of_a_run_is_the_config_that_run_wrote(tmp_path: Path) -> Non
 
 def test_the_markdown_names_the_settings_that_differ() -> None:
     """A reader has to be told which rows are the design and which are an override."""
-    module = load("make_recipe_table")
+    module = load_script("make_recipe_table")
     text = module.render_markdown(
         ["run-a", "run-b"],
         [
@@ -114,7 +107,7 @@ def test_the_markdown_names_the_settings_that_differ() -> None:
 
 def test_a_planned_table_says_it_is_not_a_record() -> None:
     """A recipe with no run behind it is a plan, and the report says so above the table."""
-    module = load("make_recipe_table")
+    module = load_script("make_recipe_table")
     text = module.render_markdown(
         ["stage2_strong_stable (planned)"],
         [{"setting": "seed", "stage2_strong_stable (planned)": "0"}],
