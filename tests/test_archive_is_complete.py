@@ -13,13 +13,14 @@ absent are the short explicit list below.
 
 from __future__ import annotations
 
-import importlib.util
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
+
+from conftest import load_script  # noqa: E402 - the shared importer
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,13 +34,7 @@ EXCLUDED_NAMES = {".DS_Store", "Thumbs.db"}
 KEEP_INSIDE_EXCLUDED = {"outputs/README.md"}
 
 
-def _load(name: str):
-    path = ROOT / "scripts" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"_pkg_{name}", path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+_load = load_script
 
 
 @pytest.fixture(scope="module")

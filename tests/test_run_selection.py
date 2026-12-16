@@ -9,7 +9,6 @@ abandoned run. These tests build exactly that tree and check every selector.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -29,6 +28,8 @@ from src.runs import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+from conftest import load_script  # noqa: E402 - the shared importer
 NOTEBOOKS = ROOT / "notebooks"
 
 
@@ -138,13 +139,7 @@ def test_the_family_filter_ignores_other_families(tmp_path: Path) -> None:
     assert newest_finished(runs, pattern="*_stage2-ae", family="ae") is None
 
 
-def _load_script(name: str):
-    path = ROOT / "scripts" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"_script_{name}", path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+_load_script = load_script
 
 
 def test_the_test_step_discovers_only_finished_runs(tree: Path, capsys) -> None:
