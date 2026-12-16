@@ -1361,6 +1361,13 @@ def build_smoke_dataset(root: Path, *, train: int = 8, val: int = 4, test: int =
     root = Path(root)
     yolo = root / "processed" / "exdark_yolo"
     coco = root / "processed" / "exdark_yolo_coco80"
+    # A smoke tree is scratch, and a second run has to produce the same tree as the first:
+    # writing over whatever was there left the frames of the previous run in place, so the
+    # counts drifted (ten training frames for an eight-frame plan) and a stale tree from
+    # another builder made the membership check compare two different splits.
+    for tree in (yolo, coco):
+        if tree.exists():
+            shutil.rmtree(tree)
     plan = {"train": int(train), "val": int(val), "test": int(test)}
     #: One class per split, so a prediction can be traced to the label it should match.
     class_id = {"train": 5, "val": 5, "test": 5}

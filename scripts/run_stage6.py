@@ -130,7 +130,11 @@ def smoke_overrides(args: argparse.Namespace) -> list[str]:
         if args.data_root is not None
         else (ROOT / "data")
     )
-    smoke = base / "smoke"
+    # A directory of its own under the smoke root: run_grid's smoke writes a different
+    # synthetic tree at ``<data-root>/smoke`` (four frames, its own raw classlist), and two
+    # smoke runs sharing one tree left this stage comparing its eight frames against the
+    # other builder's split list and stopping on a membership mismatch.
+    smoke = base / "smoke" / "stage6"
     items = [
         f"paths.data_root={smoke.as_posix()}",
         f"outputs.root={(smoke / 'outputs').as_posix()}",
@@ -146,6 +150,13 @@ def smoke_overrides(args: argparse.Namespace) -> list[str]:
         # check, and its interval is printed as the subset it is.
         "evaluation.bootstrap_iterations=25",
         "evaluation.strata_bootstrap_iterations=10",
+        # The committed exclusion list names ten frames of the real ExDark download. A
+        # synthetic tree holds none of them, and src/data/exclusions.py refuses a list whose
+        # frames are not in the split rather than applying the half it recognises, so a smoke
+        # run names no list at all: its frames have no duplicates. run_grid's smoke carries the
+        # same override; without it this stage's smoke stopped in build_ground_truth as soon as
+        # a raw smoke tree from a grid smoke was on disk.
+        'data.exdark.exclusions_file=""',
     ]
     if args.checkpoints:
         # A smoke run with a checkpoint exercises the restoration arm too, and only for the
