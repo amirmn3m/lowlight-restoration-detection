@@ -544,3 +544,59 @@ def test_the_table_puts_the_control_arm_first_and_computes_the_delta() -> None:
     assert pd.isna(table["delta_map50_95"].iloc[0])
     markdown = table_markdown(table)
     assert "| ae(seed=0) | restoration |" in markdown and "+0.0200" in markdown
+
+
+def test_the_smoke_tree_is_rebuilt_from_scratch_each_run(tmp_path: Path) -> None:
+    """A smoke tree is scratch, and the second run has to produce the first run's tree.
+
+    Writing over whatever was there left the previous run's frames in place, so the counts
+    drifted - ten training frames for an eight-frame plan - and a stale tree from another
+    builder made the membership check compare two different splits.
+    """
+    root = tmp_path / "smoke"
+    first = build_smoke_dataset(root)
+    stale = root / "processed" / "exdark_yolo" / "images" / "train" / "stale.png"
+    stale.write_bytes(b"not a frame")
+
+    second = build_smoke_dataset(root)
+
+    assert second["splits"] == first["splits"]
+    train_frames = sorted(
+        path.name for path in (root / "processed" / "exdark_yolo" / "images" / "train").iterdir()
+    )
+    assert "stale.png" not in train_frames
+    assert len(train_frames) == first["splits"]["train"]
+
+
+def test_the_smoke_run_names_no_exclusion_list(tmp_path: Path) -> None:
+    """A synthetic tree holds none of the ten excluded frames, and the exclusion loader refuses
+    a list whose frames are not in the split rather than applying the half it recognises. The
+    grid's smoke names no list for exactly that reason; this stage's smoke did not, so
+    ``python scripts/run_stage6.py --smoke`` stopped in build_ground_truth as soon as a raw
+    smoke tree from another builder was on disk."""
+    from conftest import load_script  # noqa: PLC0415 - the shared script importer
+    from src.cli import read_config  # noqa: PLC0415 - the script reads the config the same way
+
+    script = load_script("run_stage6")
+    args = script.parse_args(["--smoke", "--data-root", str(tmp_path)])
+    overrides = script.smoke_overrides(args)
+    assert 'data.exdark.exclusions_file=""' in overrides
+
+    cfg = read_config(script._namespace_with_overrides(args, overrides))
+    built = build_smoke_dataset(Path(cfg.paths.data_root))
+    raw = Path(cfg.paths.exdark_raw)
+    raw.mkdir(parents=True, exist_ok=True)
+    split_column = {"train": 1, "val": 2, "test": 3}
+    rows = [
+        f"smoke_{split}_{index:02d}.jpg 11 2 2 {split_column[split]}"
+        for split, count in built["splits"].items()
+        for index in range(count)
+    ]
+    (raw / cfg.data.exdark.classlist_filename).write_text(
+        "Name | Class | Light | In/Out | Train/Val/Test\n" + "\n".join(rows) + "\n",
+        encoding="utf-8",
+    )
+
+    ground_truth = build_ground_truth(cfg, get_logger("test-stage6-smoke"))
+
+    assert len(ground_truth.image_paths) == built["splits"]["test"]
