@@ -533,3 +533,172 @@ def test_every_column_of_the_stats_report_names_a_field() -> None:
         cell for cell in cells if cell not in text_columns and module.column_fields(cell) is None
     ]
     assert unmapped == [], f"these stats columns name no field: {unmapped}"
+
+
+def test_the_seed_column_resolves_to_the_per_seed_row_not_the_family_mean() -> None:
+    """A family's mean row and the per-seed row under it name the same frame and explain the
+    same cells, so on a published arm the two tie and the row that comes first in the artifact
+    won by default. The mean row has no ``seed`` and no ``checkpoint_epoch``, so a printed seed
+    and epoch of 0 matched only because a mean row holds other zeros, and the index accused two
+    correct cells of being mismatches."""
+    module = _index_script()
+    header = [
+        "detector",
+        "frame",
+        "seed",
+        "epoch",
+        "weights",
+        "mAP@0.5",
+        "mAP@0.5:0.95",
+        "restore ms/frame",
+        "frames changed",
+    ]
+    cells = [
+        "yolo26s",
+        "retinexformer",
+        "0",
+        "0",
+        "published",
+        "0.0000",
+        "0.0000",
+        "104.2",
+        "2 of 2",
+    ]
+    family_mean = {
+        "model": "yolo26s",
+        "family": "retinexformer",
+        "alpha": 1.0,
+        "seeds": [0],
+        "seeds_used": {"map50": [0], "map50_95": [0]},
+        "map50": {"mean": 0.0, "std": None},
+        "map50_95": {"mean": 0.0, "std": None},
+        "restore_ms": {"mean": 104.2},
+        "images": 2,
+        "changed_frames": 2,
+        "tiled_frames": 0,
+        "subset": True,
+        # Present but empty, which is what a run on a generated split records. An empty string
+        # starts every cell, so this one field made the mean row name all four text cells.
+        "split_fingerprint": "",
+    }
+    per_seed = {
+        "model": "yolo26s",
+        "family": "retinexformer",
+        "seed": 0,
+        "checkpoint_epoch": 0,
+        "reported_weights": "published",
+        "map50": 0.0,
+        "map50_95": 0.0,
+        "restore_ms": 104.2,
+        "images": 2,
+        "blend_changed_frames": 2,
+    }
+
+    chosen = module.pick_source_row(header, cells, [family_mean, per_seed])
+    assert chosen is per_seed
+
+
+def test_the_transfer_table_is_matched_to_the_row_it_prints_not_the_paired_test() -> None:
+    """The image-level transfer table and the paired-test table print the same comparison
+    text, so identity alone cannot pick the row: a transfer row must go to the row that holds
+    the slope, the axis and the paired-image count, and a paired-test row to the row that
+    holds the difference and its interval."""
+    module = _index_script()
+    transfer_header = [
+        "detector",
+        "comparison",
+        "axis",
+        "orientation",
+        "images",
+        "slope (per-image AP per unit of the axis)",
+        "95% interval",
+        "r",
+    ]
+    transfer_cells = [
+        "yolo26s",
+        "ae(seed=0) vs clahe(clip=2.0, tile=8)",
+        "brisque",
+        "higher-is-better",
+        "0",
+        "not reported",
+        "-",
+        "-",
+    ]
+    paired_test = {
+        "label": "ae vs clahe",
+        "level": "image",
+        "detector": "yolo26s",
+        "comparison": "ae vs clahe(clip=2.0, tile=8)",
+        "mean_difference": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0,
+        "p_value": 1.0,
+    }
+    transfer = {
+        "label": "ae(seed=0) vs clahe(clip=2.0, tile=8)",
+        "level": "image",
+        "detector": "yolo26s",
+        "comparison": "ae(seed=0) vs clahe(clip=2.0, tile=8)",
+        "quality_axis": "brisque",
+        "quality_direction": "higher-is-better",
+        "slope": None,
+        "interval": None,
+        "r": None,
+        "n": 0,
+        "n_paired": 0,
+    }
+
+    chosen = module.pick_source_row(transfer_header, transfer_cells, [paired_test, transfer])
+    assert chosen is transfer
+
+    test_header = ["detector", "comparison", "difference", "95% interval", "p"]
+    test_cells = ["yolo26s", "ae(seed=0) vs clahe(clip=2.0, tile=8)", "+0.0000", "[+0.0000, +0.0000]", "1.0000"]
+    chosen = module.pick_source_row(test_header, test_cells, [transfer, paired_test])
+    assert chosen is paired_test
+
+
+def test_the_transfer_table_row_is_matched_to_an_image_level_candidate(tmp_path: Path) -> None:
+    """The image-level transfer table is rendered from ``image_level``, and those rows have to
+    be candidates: a transfer row shares its comparison text with a paired-test row, so with
+    ``image_level`` missing every one of them was matched to a row that holds no axis and no
+    paired-image count, and the images column read as a number nothing explained."""
+    module = _index_script()
+    run = tmp_path / "20260101-000000_stage4"
+    run.mkdir()
+    stats = {
+        "comparisons": [
+            {
+                "comparison": "ae vs clahe",
+                "mean_difference": 0.0,
+                "ci_low": 0.0,
+                "ci_high": 0.0,
+            }
+        ],
+        "image_level": [
+            {
+                "comparison": "ae(seed=0) vs clahe",
+                "quality_axis": "brisque",
+                "quality_direction": "higher-is-better",
+                "slope": None,
+                "interval": None,
+                "r": None,
+                "n": 0,
+                "n_paired": 3,
+            }
+        ],
+        "transfer_coefficients": [],
+        "correlations": [],
+    }
+    (run / "stats.json").write_text(json.dumps(stats), encoding="utf-8")
+    (run / "stats.md").write_text(
+        "| detector | comparison | axis | orientation | images | slope | 95% interval | r |\n"
+        "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        "| yolo26s | ae(seed=0) vs clahe | brisque | higher-is-better | 3 | not reported | - | - |\n",
+        encoding="utf-8",
+    )
+
+    claims = module.stats_claims(run)
+    images = [claim for claim in claims if claim["column"] == "images"]
+    assert images, claims
+    assert images[0]["status"] == "matched", images
+    assert images[0]["key_paths"] == "n_paired", images
