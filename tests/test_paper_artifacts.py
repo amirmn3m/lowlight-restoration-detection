@@ -14,7 +14,6 @@ files it reads.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import math
 import os
@@ -32,13 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 
 
-def load(name: str):
-    """Import a script by path, the way the grid invokes it."""
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+from conftest import load_script as load  # noqa: E402 - the shared importer
 
 
 # ---------------------------------------------------------------------------------------------
