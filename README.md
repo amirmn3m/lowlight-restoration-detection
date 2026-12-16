@@ -91,6 +91,48 @@ run, and `--smoke` proves the whole plumbing on a synthetic tree in about a minu
 python -m pytest -q
 ```
 
+**One command that checks the setup.** `scripts/verify_setup.py` runs every check the delivery
+needs in one pass and prints one line per check - the interpreter, torch and the GPU, the one
+OpenCV that carries BRISQUE, the commit and whether the tree is clean, the configs and the
+approved recipe, and the data tree. Anything that failed says what to do about it, and the exit
+status is 0 only when nothing that matters failed:
+
+```bash
+python scripts/verify_setup.py            # the fast checks, a few seconds
+python scripts/verify_setup.py --full     # adds the test suite, the smoke run and the claim index
+python scripts/verify_setup.py --data-root D:/thesis/data
+```
+
+On the laptop after section 0b's install, before the data is downloaded, it looks like this (the
+versions, the GPU and the commit are that machine's; yours will differ):
+
+```text
+checking lowlight-restoration-detection at ...
+mode      fast: the checks that take seconds (--full adds the suite and the smoke run)
+
+PASS  python          3.11.18 CPython, 64-bit
+PASS  torch           2.14.1+cu130 (CUDA 13.0), NVIDIA GeForce RTX 3060 Laptop GPU, 6.0 GB VRAM (5.4 GB free)
+PASS  opencv          opencv-contrib-python 4.14.0.94 (cv2 4.14.0), cv2.quality imports
+PASS  git             7d7acee on main, clean
+PASS  configs         7 stage configs load (base.yaml is the fragment they extend), including stage2_strong_stable.yaml
+PASS  recipe          configs/stage2_strong_stable.yaml is the approved recipe (071e18075299)
+SKIP  data            nothing at data: the data has not been downloaded yet, and the three data checks below are skipped for that reason
+                      -> python scripts/download_data.py (about 1.9 GB, resumable), then run this again
+SKIP  data.lol        data/raw/lol/lol_dataset is not there, so LOL has not been downloaded
+SKIP  data.exdark     data/raw/exdark is not there, so ExDark has not been downloaded
+SKIP  data.converted  data/processed/exdark_yolo holds no conversion_report.json, so the YOLO tree has not been built
+                      -> python scripts/convert_labels.py
+
+6 passed, 0 failed, 4 skipped: every check that ran passed; the skipped ones are named above.
+```
+
+A `SKIP` is not a failure: it says the check could not run here, and why. The one to read is the
+data tree - a fresh clone has not downloaded it, and the three data checks say so instead of
+failing. `--full` adds three lines: `tests` (the suite's own pytest summary), `smoke` (the run
+directories `run_grid.py --smoke` wrote) and `claims` (`N claim(s) over M run(s): 0 unmatched, 0
+mismatch`, which is the claim index over that smoke run). It never runs the real training or the
+real baseline.
+
 **The steps by hand**, if you would rather see the parts (section 3 has the details):
 
 ```bash
