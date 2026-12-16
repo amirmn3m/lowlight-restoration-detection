@@ -100,7 +100,10 @@ COLUMN_FIELDS: dict[str, tuple[str, ...]] = {
     # Stage 3: the headline table, the per-seed table and the alpha dose response.
     "map@0.5": ("map50", "map50_low", "map50_high"),
     "map@0.5:0.95": ("map50_95", "map50_95_low", "map50_95_high"),
-    "images": ("images",),
+    # The image-level transfer table prints its paired-image count under this header, and
+    # the artifact records that count as ``n_paired``: the field the column prints is the
+    # one named here, not the header a reader sees.
+    "images": ("images", "n_paired"),
     "seed ids": ("seeds",),
     "seed": ("seed",),
     "epoch": ("checkpoint_epoch",),
@@ -383,14 +386,18 @@ def pick_source_row(
     ``headline``, so a prefix match is the honest comparison.
     """
     texts = {column: cell for column, cell in zip(header, cells) if cell}
-    best: tuple[tuple[int, int], dict[str, Any]] | None = None
+    best: tuple[tuple[int, int, int], dict[str, Any]] | None = None
     for row in candidates:
         named = 0
         for column, cell in texts.items():
             if NUMBER.fullmatch(cell) or cell in {"-", "n/a"}:
                 continue
             for value in row.values():
-                if isinstance(value, str) and (value == cell or cell.startswith(value)):
+                # An empty string is in every cell: ``"published".startswith("")`` is true, so a
+                # row carrying a field that is present but empty - ``split_fingerprint`` on a run
+                # whose split file was generated rather than committed - named every text cell of
+                # the report and tied with the row the cell actually came from.
+                if isinstance(value, str) and value and (value == cell or cell.startswith(value)):
                     named += 1
                     break
         if not named:
@@ -406,10 +413,37 @@ def pick_source_row(
             for token in tokens_in(cell)
             if any(token_matches(token, value) for value in leaves)
         )
-        score = (named, explained)
+        # A family's mean row and the per-seed row under it name the same frame and explain
+        # the same cells, so those two counts tie on a published arm and the row that comes
+        # first in the artifact won by default. The tie has to go to the row that explains the
+        # numbers under the columns that name a field: the mean row has no ``seed`` and no
+        # ``checkpoint_epoch``, so a printed seed of 0 matched only because a mean row holds
+        # other zeros, and the index accused two correct cells of being mismatches.
+        score = (named_field_hits(header, cells, row), explained, named)
         if best is None or score > best[0]:
             best = (score, row)
     return best[1] if best else None
+
+
+def named_field_hits(header: list[str], cells: list[str], row: dict[str, Any]) -> int:
+    """How many printed numbers sit in a field their own column header names.
+
+    The last tie-break in :func:`pick_source_row`: of two artifact rows that explain a report
+    row equally well, the one whose fields are the ones the columns point at is the row the
+    report row came from.
+    """
+    leaves = list(flatten(row))
+    hits = 0
+    for column, cell in zip(header, cells):
+        named = column_fields(column)
+        if named is None:
+            continue
+        for token in tokens_in(cell):
+            if any(
+                names_field(key, named) and token_matches(token, value) for key, value in leaves
+            ):
+                hits += 1
+    return hits
 
 
 def stage3_claims(run_dir: Path) -> list[dict[str, Any]]:
@@ -438,7 +472,12 @@ def stats_claims(run_dir: Path) -> list[dict[str, Any]]:
     report = run_dir / "stats.md"
     if not isinstance(stats, dict) or not report.is_file():
         return []
-    candidates = [row for row in stats.get("comparisons") or [] if isinstance(row, dict)]
+    # The image-level transfer table is rendered from ``image_level``, and those rows were
+    # missing from this list: a transfer row shares its comparison text with a paired-test row,
+    # so every one of them was matched to a comparison row that holds no slope, no axis and no
+    # paired-image count, and the images column read as a number nothing explained.
+    candidates = [row for row in stats.get("image_level") or [] if isinstance(row, dict)]
+    candidates += [row for row in stats.get("comparisons") or [] if isinstance(row, dict)]
     candidates += [row for row in stats.get("transfer_coefficients") or [] if isinstance(row, dict)]
     candidates += [row for row in stats.get("correlations") or [] if isinstance(row, dict)]
     claims: list[dict[str, Any]] = []
