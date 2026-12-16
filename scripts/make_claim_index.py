@@ -18,6 +18,13 @@ A number that matches more than one field in its own row is reported as ``ambigu
 every candidate key path, because picking one would be a guess. Ambiguity is normal for round
 values like 0.0000; the key paths are there so a reader can see which one the column is.
 
+A number is checked against the field its own column names, not against the row. Each column of
+these reports prints one known field (``mAP@0.5`` prints ``map50``, ``restore ms/frame`` prints
+``restore_ms``), and that mapping is declared in ``COLUMN_FIELDS``. A cell that prints a value
+belonging to a *different* field of the same row - two columns swapped, or one digit edited into
+a value a neighbouring field happens to hold - is reported as ``mismatch``, which a row-wide
+match called a match.
+
 Examples
 --------
     python scripts/make_claim_index.py --run outputs/runs/<stamp>_stage3
@@ -80,6 +87,81 @@ COLUMNS = (
     "candidates",
     "status",
 )
+
+
+#: The field(s) each report column prints, by the column's own header in lower case.
+#:
+#: A column that prints an interval names both ends, because either end may hold the printed
+#: number; a column whose cell prints two quantities names both (``frames changed`` prints the
+#: changed count and the frame count). A header that is not here is matched the old way - by the
+#: value alone, narrowed by the header's words - so an unmapped column is indexed rather than
+#: dropped, and the tests hold the real renderers' headers to this map.
+COLUMN_FIELDS: dict[str, tuple[str, ...]] = {
+    # Stage 3: the headline table, the per-seed table and the alpha dose response.
+    "map@0.5": ("map50", "map50_low", "map50_high"),
+    "map@0.5:0.95": ("map50_95", "map50_95_low", "map50_95_high"),
+    "images": ("images",),
+    "seed ids": ("seeds",),
+    "seed": ("seed",),
+    "epoch": ("checkpoint_epoch",),
+    "weights": ("reported_weights",),
+    "restore ms/frame": ("restore_ms",),
+    "frames changed": ("blend_changed_frames", "images"),
+    "alpha": ("alpha",),
+    # Stage 1: the overall table and the per-class tables.
+    "params": ("parameters",),
+    "gflops": ("gflops",),
+    "ms/img": ("speed.inference",),
+    "instances": ("instances",),
+    "precision": ("precision", "precision_low", "precision_high"),
+    "recall": ("recall", "recall_low", "recall_high"),
+    "ap@0.5": ("ap50", "ap50_low", "ap50_high"),
+    "ap@0.5:0.95": ("ap50_95", "ap50_95_low", "ap50_95_high"),
+    "objects": ("objects",),
+    # Stage 4: the comparison tables.
+    "pairs": ("n",),
+    "used": ("effective_n",),
+    "difference": ("mean_difference",),
+    "95% interval": ("ci_low", "ci_high"),
+    "p (descriptive only)": ("p_value",),
+    "rank-biserial [95%]": ("rank_biserial", "rank_biserial_low", "rank_biserial_high"),
+    "cohen's dz [95%]": ("cohens_dz", "cohens_dz_low", "cohens_dz_high"),
+    # Stage 2: the candidate row is built per metric and keyed by the column label itself, so
+    # the column's own label is the key path its numbers sit under.
+    "primary: last epoch": ("primary: last epoch",),
+    "secondary: best by validation": ("secondary: best by validation",),
+    "dark frame, no restoration": ("dark frame, no restoration",),
+}
+
+#: A stratum table has one column per preprocessing variant, each named ``<variant> mAP@0.5``,
+#: so the variant cannot be listed above: the candidate row for a bin holds one field per
+#: variant, named after the variant. The column therefore names the variant, which is the part
+#: of the header before the metric, and the longer metric is tried first so ``mAP@0.5:0.95`` is
+#: not read as ``mAP@0.5``.
+STRATUM_SUFFIXES: tuple[str, ...] = (" map@0.5:0.95", " map@0.5")
+
+
+def column_fields(column: str) -> tuple[str, ...] | None:
+    """The artifact field(s) one report column prints, or ``None`` when it names none."""
+    key = " ".join(column.lower().split())
+    if key in COLUMN_FIELDS:
+        return COLUMN_FIELDS[key]
+    for suffix in STRATUM_SUFFIXES:
+        if key.endswith(suffix) and len(key) > len(suffix):
+            return (key[: -len(suffix)].strip(),)
+    return None
+
+
+def names_field(key_path: str, fields: Iterable[str]) -> bool:
+    """Whether a flattened key path is one of ``fields``, or sits inside one.
+
+    ``seeds`` names ``seeds[0]``, and ``speed.inference`` names itself: a column that prints a
+    list or a nested value names the whole of it.
+    """
+    return any(
+        key_path == field or key_path.startswith(f"{field}.") or key_path.startswith(f"{field}[")
+        for field in fields
+    )
 
 
 def parse_tables(text: str) -> list[dict[str, Any]]:
@@ -203,13 +285,44 @@ def claims_for_table(
             continue
         leaves = list(flatten(matched))
         for column, cell in zip(header, cells):
+            named = column_fields(column)
             for token in tokens_in(cell):
-                hits = narrow(column, [key for key, value in leaves if token_matches(token, value)])
-                status = "unmatched" if not hits else ("ambiguous" if len(hits) > 1 else "matched")
+                hits, status = resolve(column, token, leaves, named)
                 claims.append(
                     claim(report, line, table["section"], row_key, column, token, artifact, hits, status)
                 )
     return claims
+
+
+def resolve(
+    column: str,
+    token: str,
+    leaves: list[tuple[str, float]],
+    named: tuple[str, ...] | None,
+) -> tuple[list[str], str]:
+    """Where one printed number came from, and whether that is where its column points.
+
+    Args:
+        column: The column header.
+        token: The number as printed.
+        leaves: Every ``(key path, value)`` of the artifact row this report row names.
+        named: The fields the column names, or ``None`` when the header names none.
+
+    Returns:
+        The candidate key paths and the status. With a named column the number must sit in one
+        of that column's own fields: a number that only matches another field of the same row
+        is a ``mismatch``, which is the case a row-wide match could not see.
+    """
+    matching = [key for key, value in leaves if token_matches(token, value)]
+    if named is None:
+        hits = narrow(column, matching)
+        return hits, ("unmatched" if not hits else ("ambiguous" if len(hits) > 1 else "matched"))
+    hits = [key for key in matching if names_field(key, named)]
+    if len(hits) == 1:
+        return hits, "matched"
+    if len(hits) > 1:
+        return hits, "ambiguous"
+    return [], ("mismatch" if matching else "unmatched")
 
 
 def narrow(column: str, hits: list[str]) -> list[str]:
@@ -498,6 +611,10 @@ def summarise(claims: Iterable[dict[str, Any]]) -> dict[str, Any]:
     by_status: dict[str, int] = {}
     for row in rows:
         by_status[row["status"]] = by_status.get(row["status"], 0) + 1
+    # Two statuses are findings and both are listed: a number no field explains, and a number
+    # that sits in a field its own column does not name - the second is what a swap or a digit
+    # edited into a neighbouring value looks like, and a row-wide match called it a match.
+    findings = ("unmatched", "mismatch")
     return {
         "claims": len(rows),
         "by_status": by_status,
@@ -506,6 +623,12 @@ def summarise(claims: Iterable[dict[str, Any]]) -> dict[str, Any]:
             for row in rows
             if row["status"] == "unmatched"
         ],
+        "mismatch": [
+            {key: row[key] for key in ("report", "line", "row_key", "column", "token")}
+            for row in rows
+            if row["status"] == "mismatch"
+        ],
+        "findings": sum(1 for row in rows if row["status"] in findings),
     }
 
 
@@ -551,17 +674,20 @@ def main(argv: list[str] | None = None) -> int:
         len(summary["unmatched"]),
         csv_path,
     )
-    if summary["unmatched"]:
-        # A number in a report that no artifact field explains is the one finding this script
-        # exists to surface, so it is said in the log and not only written to a file.
+    if summary["findings"]:
+        # A number no artifact field explains, or one that sits in a field its column does not
+        # name, is the finding this script exists to surface: said in the log as well as written
+        # to claims.json, because a warning in a file nobody opens is not a finding.
+        first = (summary["unmatched"] + summary["mismatch"])[0]
         logger.warning(
-            "%d printed number(s) match no field of the artifact that backs their report; see "
-            "claims.json. The first is %s line %s, %s: %s",
+            "%d printed number(s) do not sit in the field their column names (%d match no field "
+            "at all); see claims.json. The first is %s line %s, %s: %s",
+            summary["findings"],
             len(summary["unmatched"]),
-            summary["unmatched"][0]["report"],
-            summary["unmatched"][0]["line"],
-            summary["unmatched"][0]["column"],
-            summary["unmatched"][0]["token"],
+            first["report"],
+            first["line"],
+            first["column"],
+            first["token"],
         )
     finish_run(context, summary)
     return 0
