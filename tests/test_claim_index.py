@@ -702,3 +702,59 @@ def test_the_transfer_table_row_is_matched_to_an_image_level_candidate(tmp_path:
     assert images, claims
     assert images[0]["status"] == "matched", images
     assert images[0]["key_paths"] == "n_paired", images
+
+
+def test_the_stage6_table_is_indexed_and_a_swapped_cell_is_a_mismatch(tmp_path: Path) -> None:
+    """Protocol B's table is the newest numbers in the tree, and it had no mechanical check.
+
+    ``stage6.json`` is written beside ``stage6_table.md`` from the same frame, so every printed
+    cell has a row to match; a cell moved to the column next to it is a mismatch, which is the
+    case a reader most needs to see.
+    """
+    from src.stage6 import table_markdown, table_records, table_rows, write_table_outputs
+
+    module = _index_script()
+    entries = [
+        {
+            "preprocessing": "none",
+            "arm_kind": "control",
+            "model": "yolo26s",
+            "detector_seed": 0,
+            "map50": 0.1000,
+            "map50_95": 0.0500,
+            "map50_ci": [0.0100, 0.2000],
+            "map50_95_ci": [0.0100, 0.1000],
+            "training": {"epochs_run": 10, "best_epoch": 8, "stopped_early": False},
+        },
+        {
+            "preprocessing": "ae(seed=0)",
+            "arm_kind": "restoration",
+            "model": "yolo26s",
+            "detector_seed": 0,
+            "map50": 0.1400,
+            "map50_95": 0.0700,
+            "map50_ci": [0.0200, 0.3000],
+            "map50_95_ci": [0.0200, 0.1200],
+            "training": {"epochs_run": 10, "best_epoch": 9, "stopped_early": True},
+        },
+    ]
+    run = tmp_path / "20260101-000000_stage6"
+    run.mkdir()
+    write_table_outputs(run, entries, [], notes=())
+    (run / "stage6.json").write_text(
+        json.dumps({"stage": "stage6", "table_rows": table_records(table_rows(entries))}),
+        encoding="utf-8",
+    )
+
+    claims = module.stage6_claims(run)
+    assert claims, "the table has numbers in it"
+    assert [claim for claim in claims if claim["status"] != "matched"] == [], claims
+
+    frame = table_rows(entries)
+    swapped = frame.copy()
+    swapped["map50"] = frame["map50_95"]
+    swapped["map50_95"] = frame["map50"]
+    (run / "stage6_table.md").write_text(table_markdown(swapped), encoding="utf-8")
+
+    claims = module.stage6_claims(run)
+    assert [claim for claim in claims if claim["status"] == "mismatch"], claims

@@ -310,7 +310,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "smoke": bool(args.smoke),
         "seconds": round(time.perf_counter() - started, 1),
         "membership": {split: entry["frames"] for split, entry in membership["splits"].items()},
-        "table": paths,
+        "table": {key: value for key, value in paths.items() if key != "table_rows"},
+        "table_rows": paths["table_rows"],
         "results": [
             {
                 "arm": entry.get("preprocessing"),

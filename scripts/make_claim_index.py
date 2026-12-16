@@ -104,6 +104,15 @@ COLUMN_FIELDS: dict[str, tuple[str, ...]] = {
     # the artifact records that count as ``n_paired``: the field the column prints is the
     # one named here, not the header a reader sees.
     "images": ("images", "n_paired"),
+    # Stage 6: the protocol-B table, one row per arm and detector. A Stage 6 row names its
+    # detector under both ``detector`` and ``model`` so the header means the same thing in
+    # this table as in the Stage 3 and Stage 4 ones.
+    "arm": ("arm",),
+    "kind": ("kind",),
+    "detector": ("detector", "model"),
+    "epochs": ("epochs",),
+    "best epoch": ("best_epoch",),
+    "delta vs none": ("delta_map50_95",),
     "seed ids": ("seeds",),
     "seed": ("seed",),
     "epoch": ("checkpoint_epoch",),
@@ -125,7 +134,7 @@ COLUMN_FIELDS: dict[str, tuple[str, ...]] = {
     "pairs": ("n",),
     "used": ("effective_n",),
     "difference": ("mean_difference",),
-    "95% interval": ("ci_low", "ci_high"),
+    "95% interval": ("ci_low", "ci_high", "map50_95_ci"),
     "p (descriptive only)": ("p_value",),
     "rank-biserial [95%]": ("rank_biserial", "rank_biserial_low", "rank_biserial_high"),
     "cohen's dz [95%]": ("cohens_dz", "cohens_dz_low", "cohens_dz_high"),
@@ -466,6 +475,24 @@ def stage3_claims(run_dir: Path) -> list[dict[str, Any]]:
     return claims
 
 
+def stage6_claims(run_dir: Path) -> list[dict[str, Any]]:
+    """``stage6_table.md`` against ``stage6.json``: one row per arm and detector."""
+    table = read_json_or_none(run_dir / "stage6.json")
+    report = run_dir / "stage6_table.md"
+    if not isinstance(table, dict) or not report.is_file():
+        return []
+    candidates = [row for row in table.get("table_rows") or [] if isinstance(row, dict)]
+    if not candidates:
+        # A run written before the table rows were recorded in its own stage6.json: there is
+        # nothing to match against, and calling every printed number unmatched would accuse a
+        # report of saying something its artifact cannot be asked about.
+        return []
+    claims: list[dict[str, Any]] = []
+    for parsed in parse_tables(report.read_text(encoding="utf-8")):
+        claims.extend(claims_for_table(report.name, parsed, "stage6.json", candidates))
+    return claims
+
+
 def stats_claims(run_dir: Path) -> list[dict[str, Any]]:
     """``stats.md`` against ``stats.json``: every comparison row and its interval."""
     stats = read_json_or_none(run_dir / "stats.json")
@@ -614,6 +641,7 @@ def results_claims(run_dir: Path) -> list[dict[str, Any]]:
 READERS: tuple[tuple[str, Callable[[Path], list[dict[str, Any]]]], ...] = (
     ("stage3.json", stage3_claims),
     ("stats.json", stats_claims),
+    ("stage6.json", stage6_claims),
     ("results.json", results_claims),
 )
 
