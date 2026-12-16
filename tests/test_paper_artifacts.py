@@ -409,10 +409,16 @@ def test_a_directory_without_metadata_is_named_not_silently_skipped(tmp_path: Pa
 # ---------------------------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "name",
-    ["make_capacity_table", "make_mde", "find_failure_cases", "make_runtime_table"],
+    [
+        "make_capacity_table",
+        "make_mde",
+        "find_failure_cases",
+        "make_runtime_table",
+        "make_recipe_table",
+    ],
 )
 def test_each_artifact_script_exists_and_has_a_main(name: str) -> None:
-    """The four scripts the paper's artifacts come from are on disk and callable."""
+    """Every script the paper's artifacts come from is on disk and callable."""
     path = SCRIPTS / f"{name}.py"
     assert path.is_file(), f"scripts/{name}.py is missing"
     assert callable(load(name).main)

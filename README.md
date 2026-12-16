@@ -358,6 +358,8 @@ python scripts/run_stage3.py --checkpoints outputs/runs/<stamp>_stage2-ae
 
 # the Stage 3 figure: the same scenes raw, restored and with boxes
 python scripts/make_stage3_grid.py
+# the other half of it: the frames a failure-case table ranks worst, not a sample
+python scripts/make_stage3_grid.py --failure-cases outputs/runs/<stamp>_failure_cases/failure_cases_all.csv
 
 # the VAE ablation the config lists but does not run
 python scripts/train_restoration.py --family vae --beta-kl 0.0001
@@ -711,6 +713,8 @@ outputs/runs/<stage2-run>/stage3/<detector>__<checkpoint>/
 The table reports one line per family as the mean and the sample standard deviation over seeds, because a single run says nothing about how much the number moves between runs. Two checkpoints of the same seed (a run and its resumed continuation, or `last` next to `best`) count once, and the extra rows are named in the notes instead of being averaged in as if they were another seed. A row measured on part of the split (`--limit`) is marked as a subset everywhere it appears.
 
 **The figure.** `python scripts/make_stage3_grid.py` draws the same scene raw, raw with the detector's boxes, and restored with the boxes, one column per trained family and seed, for `figures.detection_grid_scenes` scenes drawn from the same deterministic sample the Stage 1 grid uses. It is the figure a reader looks at to judge whether the boxes moved, appeared or disappeared.
+
+A sample is the right figure for the typical case and the wrong one for a null result, which needs the frames where restoration cost the most. `--failure-cases <csv>` draws those instead, taken from the table `scripts/find_failure_cases.py` writes, ranked by the objects each frame loses under any arm; the figure lands as `fig_failure_grid.png` beside the sample, and each row's title carries what that frame lost. The two are different claims and both are printed: the sample says what usually happens, the failure grid says what happened when it went wrong.
 
 ## 6b. External restoration arms: Zero-DCE and Retinexformer
 
@@ -1190,6 +1194,8 @@ honest one - what exists today, what is withdrawn, and what the grid has not pro
 | Per-row detection curves and confusion matrices: precision-recall, F1 against confidence, the confusion matrix raw and normalised | `scripts/run_stage3.py`, inside the Stage 3 step | `<stamp>_stage3/figures/`, and each row's `<stage2-run>/stage3/<detector>__<checkpoint>/figures/` | does not exist yet |
 | The detection grid: the same scenes raw, gamma and CLAHE, the detector's boxes drawn on each | `scripts/make_detection_grid.py`, run by `run_grid.py`'s figure step after the statistics | `<stamp>_detection_grid/figures/fig_detection_grid.png` | the 12 December grid is in `archive/stage1-2026-12-12/20261212-115610_detection_grid/`; a grid run draws it again, from its own scenes |
 | The Stage 3 grid: the same scenes raw and restored, boxes drawn on each, one column per trained restorer | `scripts/make_stage3_grid.py`, run by `run_grid.py`'s figure step after the statistics, with the checkpoints the Stage 3 run measured | `<stamp>_stage3-grid/figures/fig_stage3_grid.png` | does not exist yet: it needs an amp-off Stage 3 run to draw from |
+| The failure grid: the frames the failure-case table ranks worst, raw and restored, boxes on each, one row per frame with what it lost in the title | `scripts/make_stage3_grid.py --failure-cases <stamp>_failure_cases/failure_cases_all.csv` | `<stamp>_stage3-grid/figures/fig_failure_grid.png` | does not exist yet: it needs an amp-off Stage 3 run and the failure-case table, which is written from that same run |
+| The recipe: the optimiser, schedule, epochs, augmentation, losses and seeds each run used, one column per run, with the settings the runs disagree on named | `scripts/make_recipe_table.py` | `<stamp>_recipe/recipe.csv`, `recipe.md`, `recipe.json` | no run yet, so the table is planned until the grid trains; `--planned` writes the config file's recipe and labels it as planned |
 | Baseline curves and confusion matrices at native frame size | `scripts/run_baseline.py` | `<stamp>_baseline/figures/...` | the 12 December figures are in `archive/stage1-2026-12-12/20261212-113742_baseline/`; not part of the grid |
 
 The figure step draws the figures whose numbers come from the grid's own runs: the data card, the
@@ -1199,10 +1205,11 @@ their own: the baseline rows they describe are the native-size ones the paper do
 against, and the latency table is machine specific. Training curves and per-row detection figures
 are not missing either - the training and Stage 3 steps write them into their own run directories.
 
-**Eight artifacts this table does not list, because the run does not produce them.** Four are
+**Nine artifacts this table does not list, because the run does not produce them.** Five are
 paper tables: the capacity table (parameters and MACs), the minimum detectable effect, the
-failure-case table and the compute table, built as `scripts/make_capacity_table.py`,
-`scripts/make_mde.py`, `scripts/find_failure_cases.py` and `scripts/make_runtime_table.py`. Four
+failure-case table, the compute table and the recipe table, built as
+`scripts/make_capacity_table.py`, `scripts/make_mde.py`, `scripts/find_failure_cases.py`,
+`scripts/make_runtime_table.py` and `scripts/make_recipe_table.py`. Four
 are the tables a reader rebuilds to check a number rather than to print it:
 `scripts/make_per_image_table.py` (one row per frame, arm and class), `scripts/make_frame_list.py`
 (each row's frames with their sha256), `scripts/make_claim_index.py` (every printed number and the
