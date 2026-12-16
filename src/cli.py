@@ -22,7 +22,7 @@ from src.logging_utils import (
     get_logger,
     write_json,
 )
-from src.provenance import record_provenance
+from src.provenance import config_digests, record_provenance
 from src.runtime import environment_metadata
 
 __all__ = ["RunContext", "add_config_arguments", "finish_run", "start_run"]
@@ -75,6 +75,17 @@ def start_run(cfg: Config, stage: str) -> RunContext:
     # table in the thesis can always be traced back to the code and packages that
     # produced it.
     provenance = record_provenance(cfg.project_root, run_dir, logger)
+    # The resolved configuration is the recipe the numbers came from, so its hash is recorded
+    # with the commit: a commit alone cannot say which overrides a run passed, and an override
+    # alone cannot say which code read them. It is the sha256 of the config.yaml left in the run
+    # directory, which a reviewer recomputes from that file.
+    provenance["config"] = config_digests(run_dir)
+    if provenance["config"]["resolved_sha256"]:
+        logger.info(
+            "provenance: config %s... (resolved), source %s...",
+            provenance["config"]["resolved_sha256"][:12],
+            (provenance["config"]["source_sha256"] or "")[:12],
+        )
 
     started_at = datetime.now().astimezone()
     metadata: dict[str, Any] = {
@@ -82,6 +93,7 @@ def start_run(cfg: Config, stage: str) -> RunContext:
         "started_at": started_at.isoformat(timespec="seconds"),
         "command": " ".join([Path(sys.argv[0]).name, *sys.argv[1:]]),
         "config_file": str(cfg.source_path),
+        "config_hash": provenance["config"]["resolved_sha256"],
         "seed": cfg.seed,
         "device": cfg.device,
         "data_root": str(cfg.paths.data_root),

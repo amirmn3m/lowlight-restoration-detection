@@ -11,7 +11,7 @@ A run directory is written in this order, and every script that starts a run
 | `run.log` | every script | the full log, including warnings |
 | `config.yaml` | every script | the merged, resolved configuration the run actually used |
 | `config.source.yaml` | every script | the untouched stage file you pointed at |
-| `metadata.json` | every script | timestamps, command line, seed, Python/torch/Ultralytics versions, GPU name and VRAM, provenance; rewritten at the end with the duration and outcome |
+| `metadata.json` | every script | timestamps, command line, seed, Python/torch/Ultralytics versions, GPU name and VRAM, provenance (`provenance.git`: commit, branch and whether the tree was dirty, or why git could not be read; `provenance.config`: the sha256 of the resolved `config.yaml` and of `config.source.yaml`, also at the top level as `config_hash`); rewritten at the end with the duration and outcome |
 | `git.json` | every script | commit, branch and whether the tree was dirty |
 | `pip-freeze.txt` | every script | the exact package set of this run |
 | `figures/fig_curves_*`, `figures/fig_confusion_*` | `run_baseline.py` | curves and confusion matrices per model and variant |
