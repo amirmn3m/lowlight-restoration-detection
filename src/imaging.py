@@ -9,7 +9,7 @@ are many - the paired loader, the data card, the dataset verification, the Stage
 geometry scan, the preflight, the Streamlit viewer, the external-arm adapter - and
 patching one of them leaves the others just as blind.
 
-Two entry points, because the callers want two different things:
+Three entry points, because the callers want three different things:
 
 * :func:`open_image` decodes the pixels and returns a PIL image. It calls
   ``load()`` before returning, which is the point: PIL reads the header at
@@ -20,6 +20,9 @@ Two entry points, because the callers want two different things:
 * :func:`image_size` reads the dimensions, which is all a caller that is checking
   geometry needs, and raises the same error type so a caller that catches one
   catches both.
+* :func:`image_size_or_none` is that same size read, for a caller that scans a whole
+  dataset and reports the files it could not read instead of stopping on
+  the first one.
 
 Every error message carries the path, the file's size and, when the decoder says so,
 the fact that the file is truncated - which is the sentence that tells a reader
@@ -32,7 +35,7 @@ from pathlib import Path
 
 from PIL import Image
 
-__all__ = ["ImageDecodeError", "image_size", "open_image"]
+__all__ = ["ImageDecodeError", "image_size", "image_size_or_none", "open_image"]
 
 
 class ImageDecodeError(RuntimeError):
@@ -108,3 +111,14 @@ def image_size(path: str | Path) -> tuple[int, int]:
         raise ImageDecodeError(_describe(path, exc)) from exc
 
 
+def image_size_or_none(path: str | Path) -> tuple[int, int] | None:
+    """``(width, height)``, or ``None`` when the file will not open.
+
+    For the callers that scan a whole dataset and report the files they could not read
+    elsewhere: the preflight and the data verifier both want a size where there is one and a
+    ``None`` where there is not, and each used to carry its own six-line copy of this wrapper.
+    """
+    try:
+        return image_size(path)
+    except ImageDecodeError:
+        return None

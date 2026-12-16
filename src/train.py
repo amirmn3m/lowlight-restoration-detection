@@ -65,6 +65,7 @@ from src.checkpoint import (
     load_payload,
     record_digest,
 )
+from src.constants import FAMILIES
 from src.config import config_fingerprint, recipe_fingerprint, Config, RestorationConfig
 from src.data.datamodule import PairedAugment, _list_images, build_lol_loader, set_loader_epoch
 from src.data.lol_split import LolSplit, describe_split, resolve_split
@@ -102,9 +103,6 @@ __all__ = [
     "run_grid",
     "train_family",
 ]
-
-#: The three families compared in the thesis.
-FAMILIES: tuple[str, ...] = ("ae", "vae", "gan")
 
 #: Seeds required by the proposal (mean and standard deviation over three runs).
 SEEDS: tuple[int, ...] = (0, 1, 2)

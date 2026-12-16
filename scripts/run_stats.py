@@ -83,6 +83,16 @@ from src.stats import (  # noqa: E402
 #: Metric columns the report carries, and what they are called in prose.
 METRICS = (("map50", "mAP@0.5"), ("map50_95", "mAP@0.5:0.95"))
 
+#: Fewest training runs a headline row needs before its interval is printed. A percentile
+#: bootstrap over three points takes only a handful of distinct resampled means, so its coverage
+#: is nothing like the 95% its column header names: measured on this repository's own functions
+#: with three runs and 120 images per arm, every arm drawn from the same distribution, 300
+#: resamples and 120 replicates, a three-point interval excluded zero in 55.8% of runs, against a
+#: nominal 5%. Five is where a percentile bootstrap over runs starts to behave, and below it the
+#: row prints the count and no interval rather than a number that has not earned its label.
+MIN_RUNS_FOR_INTERVAL = 5
+
+
 #: Nothing here names a baseline by its rendered label. The labels embed the variant's
 #: parameters ("clahe(clip=2.0, tile=8)"), so a tuple of them is a second copy of the config
 #: that goes stale the moment a clip limit changes, and the comparisons then disappear without
@@ -571,19 +581,44 @@ def markdown_report(
     confidence: float,
     dataset_level: list[dict[str, Any]] | tuple = (),
     image_level: list[dict[str, Any]] | tuple = (),
+    frames_checked: bool = True,
     geometry: dict[str, Any] | None = None,
     one_seed: bool = False,
     seeds_per_family: dict[str, int] | None = None,
 ) -> str:
-    """The report a reader can put in front of a supervisor."""
+    """The report a reader can put in front of a supervisor.
+
+    ``frames_checked`` says whether this run compared per-image records, which is the only case
+    in which the frame set was verified. It defaults to ``True`` because every other caller
+    builds the report from records it has already checked; ``scripts/run_stats.py`` passes what
+    it actually did.
+    """
     lines: list[str] = []
     lines.append("# Stage 4/5: what the detection table can support")
     lines.append("")
+    # Whether the pairing was checked is a property of the run, not of the report's prose: the
+    # frame-set check runs only when the per-image records were read, and a run that skipped
+    # them (`--no-images`, or a run whose records are not in this session) compares row-level
+    # numbers whose frames nothing verified. The opening sentence used to claim the pairing
+    # either way.
+    paired = bool(frames_checked)
     lines.append(
-        "Every comparison below is paired: the same images go through both frames, so the "
-        "difference is the frame and not the difficulty of the sample. The interval is a "
-        f"percentile bootstrap over the paired units with {iterations} resamples at "
-        f"{confidence:.0%}."
+        (
+            "Every comparison below is paired: the same images go through both frames, so the "
+            "difference is the frame and not the difficulty of the sample. The interval is a "
+            f"percentile bootstrap over the paired units with {iterations} resamples at "
+            f"{confidence:.0%}."
+        )
+        if paired
+        else (
+            "**This report has no image-level rows, so nothing below checked that the rows were "
+            "measured on the same frames.** It compares the rows' own metric values, one per "
+            "training run, which is the seed-level comparison only; the frame-set and "
+            "per-image checks run when the per-image records are read, and this run did not "
+            "read them (`--no-images`, or the caches are not in this session). Treat every "
+            "number here as a comparison of two recorded summaries, not of two measurements on "
+            "the same images."
+        )
     )
     lines.append("")
     if (geometry or {}).get("subset"):
@@ -600,22 +635,32 @@ def markdown_report(
     lines.append(
         "**The headline is the seed-level comparison, and its unit is the training run.** Each "
         "row marked `headline` compares a family with a baseline at one point per seed: the mean "
-        "per-seed paired difference, with an interval over those points. The experimental unit is "
+        "per-seed paired difference. The experimental unit is "
         "the training run, because that is what the treatment was assigned to - a seed is one "
         "draw of a family, and every image of an arm is that one run's output. With three runs no "
         "significance test is claimed: the smallest two-sided p three pairs can produce is 0.25, "
-        "so the row reports the difference, its interval and the spread across runs, and its "
-        "verdict says that no test is claimed."
+        "so the row reports the difference and the spread across runs, and its verdict says that "
+        "no test is claimed. **Below five runs a headline row prints no "
+        "interval at all**, and the cell says how many runs it has. A percentile bootstrap over "
+        "three points takes only a handful of distinct resampled means, so its coverage is "
+        "nothing like the 95% the column header names: measured on this repository's own "
+        "functions, with every arm drawn from the same distribution, a three-point interval "
+        "excluded zero in 55.8% of runs against a nominal 5%. A number that has not earned its "
+        "label is not printed with a sentence beside it, so the cell names the run count and the "
+        "notes say what would earn it back: five or more training runs. The rank-biserial and "
+        "Cohen's dz intervals in the same row are bootstraps over the same points and are "
+        "withheld on the same rule."
     )
     lines.append("")
     lines.append(
         "**The image-level rows are descriptive, not a second test.** Each row marked "
         "`descriptive` runs the Wilcoxon signed-rank test the proposal names over the test "
-        "images, and those images are **not independent replicates**: one training run produced "
-        "all of them, so image-to-image spread is not the spread a second training run would "
-        "show, and a p-value computed over them counts one run as thousands of pieces of "
-        "evidence. It is printed because it describes the split; it is not corrected for "
-        "multiplicity, and no claim in this report rests on it."
+        "images, on the family's **mean over its seeds** at each image, and those images are "
+        "**not independent replicates**: averaging the seeds shrinks the image-to-image spread "
+        "by roughly the number of seeds, so the spread in this row is neither one run's nor the "
+        "spread a second training run would show, and a p-value computed over the images counts "
+        "the seeds as thousands of pieces of evidence. It is printed because it describes the "
+        "split; it is not corrected for multiplicity, and no claim in this report rests on it."
     )
     lines.append("")
     lines.append(
@@ -703,6 +748,10 @@ def markdown_report(
             p_text = "not run" if pd.isna(row["p_value"]) else f"{row['p_value']:.4g}"
             # The effect size gets its interval in the same cell: a point estimate beside a
             # p-value reads as exact, and it is a sample statistic like the mean above it.
+            withheld = (
+                row.get("level", HEADLINE) == HEADLINE
+                and int(row.get("n") or 0) < MIN_RUNS_FOR_INTERVAL
+            )
             if pd.isna(row["rank_biserial"]):
                 effect = "n/a"
             elif pd.isna(row.get("rank_biserial_low")) or pd.isna(row.get("rank_biserial_high")):
@@ -710,6 +759,8 @@ def markdown_report(
                 # estimated - fewer than MIN_PAIRS usable resamples - used to print the bare
                 # point under that header, which reads as an exact effect size, the one thing
                 # the interval exists to prevent. The cell says so instead.
+                effect = f"{row['rank_biserial']:+.2f} (no interval)"
+            elif withheld:
                 effect = f"{row['rank_biserial']:+.2f} (no interval)"
             else:
                 effect = (
@@ -721,6 +772,8 @@ def markdown_report(
             if pd.isna(row.get("cohens_dz")):
                 dz_text = "n/a"
             elif pd.isna(row.get("cohens_dz_low")) or pd.isna(row.get("cohens_dz_high")):
+                dz_text = f"{row['cohens_dz']:+.2f} (no interval)"
+            elif withheld:
                 dz_text = f"{row['cohens_dz']:+.2f} (no interval)"
             else:
                 dz_text = (
@@ -750,6 +803,12 @@ def markdown_report(
                 # is in exactly this state.
                 difference_text = f"{row['mean_difference']:+.4f}"
                 interval_text = "single pair: no interval"
+            elif row.get("level", HEADLINE) == HEADLINE and int(row.get("n") or 0) < MIN_RUNS_FOR_INTERVAL:
+                # A percentile bootstrap over a handful of runs is not the 95% interval the
+                # header names; see MIN_RUNS_FOR_INTERVAL for the measurement. The count goes in
+                # the cell and the notes say what would earn it back.
+                difference_text = f"{row['mean_difference']:+.4f}"
+                interval_text = f"{int(row['n'])} runs: no interval"
             else:
                 difference_text = f"{row['mean_difference']:+.4f}"
                 interval_text = f"[{row['ci_low']:+.4f}, {row['ci_high']:+.4f}]"
@@ -799,21 +858,25 @@ def markdown_report(
                 "produced a p-value."
             )
         lines.append("")
+        for row in table.to_dict("records"):
+            if row["why"]:
+                lines.append(f"- **{row['comparison']}**: {row['why']}.")
+        lines.append("")
+    # Once, after every table, not once per table: the same paragraph was printed under each
+    # metric and a two-metric report carried it twice, word for word.
+    if tables:
         lines.append(
             "**used** is the effective n: the pairs the signed-rank test actually used. It "
             "drops pairs whose difference is exactly zero, and a restorer that leaves a "
             "frame unchanged produces those, so this can be smaller than the split. A headline "
             "row prints a dash, because no test is run there and there is no effective n to "
-            "report. The interval is a bootstrap over the paired units - the training runs for "
-            "a headline row, the images for a descriptive one. For a descriptive row it is an "
-            "interval for the **mean per-image difference**, which is the per-image estimand; "
-            "it is not an interval for the change in the dataset's mAP, which is a different "
-            "quantity."
+            "report. An interval is a bootstrap over the paired units - the training runs for a "
+            "headline row, the images for a descriptive one - and a headline row with fewer "
+            f"than {MIN_RUNS_FOR_INTERVAL} runs prints none, with the run count in the cell. For "
+            "a descriptive row the interval is for the **mean per-image difference**, which is "
+            "the per-image estimand; it is not an interval for the change in the dataset's mAP, "
+            "which is a different quantity."
         )
-        lines.append("")
-        for row in table.to_dict("records"):
-            if row["why"]:
-                lines.append(f"- **{row['comparison']}**: {row['why']}.")
         lines.append("")
     lines.append("## The headline drop, dataset level")
     lines.append("")
@@ -982,7 +1045,8 @@ def markdown_report(
         lines.append("")
         for item in coefficients:
             if item.get("slope") is None:
-                lines.append(f"- **{item['detector']}**: {item['note']}.")
+                note = str(item["note"]).rstrip()
+                lines.append(f"- **{item['detector']}**: {note if note.endswith('.') else note + '.'}")
     else:
         lines.append("No coefficient was computed: no family had both a Stage 3 row and a Stage 2 LPIPS.")
     lines.append("")
@@ -1641,6 +1705,7 @@ def main(argv: list[str] | None = None) -> int:
         confidence,
         dataset_level=dataset_rows,
         image_level=image_level,
+        frames_checked=bool(records_by_label),
         geometry=geometry,
         one_seed=one_seed,
         seeds_per_family=seeds_per_family,

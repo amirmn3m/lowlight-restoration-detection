@@ -146,3 +146,20 @@ def test_a_non_string_stage_is_refused() -> None:
     """
     with pytest.raises(ConfigError, match="non-empty string"):
         load_config(CONFIG_PATH, ["stage=5"])
+
+
+def test_the_family_list_has_one_definition() -> None:
+    """Five modules used to spell ("ae", "vae", "gan") out separately.
+
+    The risk was not the repetition: a family added to the model builder and the trainer but
+    not to `run_grid.py` or the capacity table would train in the grid and then be missing from
+    the capacity table with no error at all. `is` rather than `==`, so a copy with the same
+    value fails here.
+    """
+    from src import constants, train
+    from src.config import RestorationConfig
+    from src.models import unet
+
+    assert train.FAMILIES is constants.FAMILIES
+    assert unet.FAMILIES is constants.FAMILIES
+    assert RestorationConfig().families is constants.FAMILIES
