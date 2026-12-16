@@ -82,7 +82,7 @@ What the smoke exercises, and what it stands in for:
 | exercised for real | stood in for |
 | --- | --- |
 | the config, the arm and trial plan, the membership check | the real ExDark split (synthetic frames, one class, one box per frame) |
-| materialising an arm, labels copied, `data.yaml` written | the 2,940-frame training split and the 1,796-frame validation split |
+| materialising an arm, labels copied, `data.yaml` written | the 3,000-frame training split and the 1,796-frame validation split |
 | the restoration arm's frame path (with `--checkpoints`) | a Stage 2 checkpoint trained on LOL rather than on 100 epochs |
 | the trainer, the history file, the figures, early stopping, the guard | 100 epochs, a GPU, mixed precision, and any number that means anything |
 | evaluation through `_predict_records`/`score_records` into `RESULT_COLUMNS` | a detector that has learned anything: one epoch from a random init predicts nothing, so mAP is 0 |
@@ -173,9 +173,9 @@ on a machine with no GPU. A real run prints its own epoch times, and those repla
 
 | step | estimate on the RTX 3060 laptop (6 GB) |
 | --- | --- |
-| materialise the `none` arm (4,736 frames downscaled and written) | 1-2 min |
-| materialise a restoration arm (4,736 frames restored, ~640 px) | 2-4 min |
-| one training epoch, `yolo26s`, 2,940 frames at 640, batch 8 | 3-4 min, plus ~30 s of validation over 1,796 frames |
+| materialise the `none` arm (4,796 frames downscaled and written) | 1-2 min |
+| materialise a restoration arm (4,796 frames restored, ~640 px) | 2-4 min |
+| one training epoch, `yolo26s`, 3,000 frames at 640, batch 8 | 3-4 min, plus ~30 s of validation over 1,796 frames |
 | a full 100-epoch arm | 6-7 h |
 | an arm that early-stops after ~40-50 epochs | 3-4 h |
 | the default four arms, one detector | 12-28 h, depending on how many arms stop early |
