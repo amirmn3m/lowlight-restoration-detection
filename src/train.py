@@ -749,47 +749,73 @@ class _Trainer:
 
     @torch.no_grad()
     def evaluate(self, model: nn.Module, *, collect: int = 0) -> dict[str, Any]:
-        """PSNR / SSIM / LPIPS on the validation split, plus the dark-frame baseline."""
+        """PSNR / SSIM / LPIPS on the validation split, plus the dark-frame baseline.
+
+        The same pass scores the objective: the loss the epoch optimised, on frames
+        the epoch did not train on. That is the number :mod:`src.diagnostics` compares
+        with the training loss to decide whether the gap is opening, so a run that
+        records no validation loss cannot be checked for overfitting at all.
+        """
         model.eval()
         restored_scores = ScoreAccumulator()
         input_scores = ScoreAccumulator()
         samples: list[dict[str, Any]] = []
+        losses: list[float] = []
+        # The GAN's objective needs the critic's score of the restored frame. The critic
+        # scores the validation split in eval mode: a batch-norm statistic that moved on
+        # the validation frames would change the model the next training step starts
+        # from. It goes back to the mode it arrived in when this pass ends.
+        critic_was_training = self.discriminator is not None and self.discriminator.training
+        if self.discriminator is not None:
+            self.discriminator.eval()
         batches = 0
-        for batch in self.val_loader:
-            if self.max_val_batches is not None and batches >= self.max_val_batches:
-                break
-            low = batch["low"].to(self.device, non_blocking=True)
-            high = batch["high"].to(self.device, non_blocking=True)
-            restored = model(low).restored
+        try:
+            for batch in self.val_loader:
+                if self.max_val_batches is not None and batches >= self.max_val_batches:
+                    break
+                low = batch["low"].to(self.device, non_blocking=True)
+                high = batch["high"].to(self.device, non_blocking=True)
+                output = model(low)
+                restored = output.restored
+                critic_score = (
+                    self.discriminator(low, restored) if self.discriminator is not None else None
+                )
+                losses.append(
+                    float(self.objective(output, high, fake_score=critic_score).total.detach())
+                )
 
-            restored_scores.update(
-                psnr(restored, high),
-                ssim(restored, high),
-                self.lpips(restored, high) if self.lpips is not None else None,
-            )
-            input_scores.update(
-                psnr(low, high),
-                ssim(low, high),
-                self.lpips(low, high) if self.lpips is not None else None,
-            )
-            if collect and len(samples) < collect:
-                for index in range(low.shape[0]):
-                    if len(samples) >= collect:
-                        break
-                    samples.append(
-                        {
-                            "low": low[index].detach().cpu(),
-                            "restored": restored[index].detach().cpu(),
-                            "high": high[index].detach().cpu(),
-                            "label": batch["name"][index],
-                        }
-                    )
-            batches += 1
+                restored_scores.update(
+                    psnr(restored, high),
+                    ssim(restored, high),
+                    self.lpips(restored, high) if self.lpips is not None else None,
+                )
+                input_scores.update(
+                    psnr(low, high),
+                    ssim(low, high),
+                    self.lpips(low, high) if self.lpips is not None else None,
+                )
+                if collect and len(samples) < collect:
+                    for index in range(low.shape[0]):
+                        if len(samples) >= collect:
+                            break
+                        samples.append(
+                            {
+                                "low": low[index].detach().cpu(),
+                                "restored": restored[index].detach().cpu(),
+                                "high": high[index].detach().cpu(),
+                                "label": batch["name"][index],
+                            }
+                        )
+                batches += 1
+        finally:
+            if critic_was_training:
+                self.discriminator.train()
 
         return {
             "images": restored_scores.images,
             "restored": restored_scores.means(),
             "input": input_scores.means(),
+            "loss": sum(losses) / len(losses) if losses else float("nan"),
             "samples": samples,
             "capped_to_batches": self.max_val_batches,
             "val_batches_available": len(self.val_loader),
@@ -1010,6 +1036,7 @@ class _Trainer:
                 "val_psnr_input": validation["input"]["psnr"],
                 "val_ssim_input": validation["input"]["ssim"],
                 "val_lpips_input": validation["input"]["lpips"],
+                "val_loss": validation["loss"],
                 "seconds": time.time() - epoch_started,
             })
             if raw is not None:
