@@ -586,10 +586,11 @@ def seed_variance_rule(difference: float, seed_means: Sequence[float]) -> dict[s
     """The proposal's third condition: the difference must beat the between-seed noise.
 
     Section 5.6 says a difference counts only if it is "larger than the variance
-    between seeds". Taken literally that compares a difference to a variance, so both
-    the variance and the standard deviation are returned and the literal test is the
-    one applied; the standard deviation is reported beside it so a reader can see the
-    comparison they would expect.
+    between seeds". A difference and a variance are not in the same units, so the
+    comparison applied is against the between-seed standard deviation, which is the
+    spread that sentence means; the variance is reported beside it so a reader can see
+    the number the sentence itself names. ``PAPER_NOTES`` states the same rule, and the
+    returned ``note`` says which two numbers were compared.
 
     Args:
         difference: The mean difference being judged.
