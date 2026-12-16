@@ -730,3 +730,36 @@ def test_a_test_frame_sharing_a_training_name_is_refused(stage2_config, tmp_path
 
     with pytest.raises(ValueError, match="would see test frames"):
         _Trainer("ae", 0, stage2_config, get_logger("test"), tmp_path / "overlap")
+
+
+def test_a_real_run_records_the_validation_loss_the_gap_guard_reads(
+    stage2_config, tmp_path: Path
+) -> None:
+    """The overfitting guard compares the training loss with a validation loss.
+
+    The validation pass used to score PSNR, SSIM and LPIPS only, so the history a real
+    run wrote carried no ``val_loss``: the gap branch in :mod:`src.diagnostics` could
+    only ever fire on a history a test built by hand, and never on a run. The check is
+    one Amir asked for, so the number it reads has to come out of the run itself.
+    """
+    from src.diagnostics import diagnose_training
+    from src.train import _diagnostics_patience
+
+    trainer = _Trainer(
+        "ae", 0, stage2_config, get_logger("test"), tmp_path / "gap", epochs=2, limit_batches=1
+    )
+    trainer.run()
+
+    history = json.loads((tmp_path / "gap" / "history.json").read_text())
+    assert len(history) == 2, history
+    for row in history:
+        assert math.isfinite(row["val_loss"]), row
+        assert math.isfinite(row["train_loss"]), row
+
+    # The guard's two numbers, computed from the run's own history rather than a fake.
+    columns = {key: [row.get(key, float("nan")) for row in history] for key in history[0]}
+    diagnosis = diagnose_training(
+        columns, _diagnostics_patience(stage2_config.stage2.restoration)
+    )
+    assert math.isfinite(diagnosis.loss_gap_start), diagnosis
+    assert math.isfinite(diagnosis.loss_gap_end), diagnosis
