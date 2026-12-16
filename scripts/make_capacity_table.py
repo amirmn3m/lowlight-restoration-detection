@@ -48,6 +48,7 @@ if str(ROOT) not in sys.path:
 import torch  # noqa: E402
 from torch import nn  # noqa: E402
 
+from src.constants import FAMILIES as _FAMILIES  # noqa: E402
 from src.cli import add_config_arguments, finish_run, read_config, start_run  # noqa: E402
 from src.external import EXTERNAL_WEIGHTS  # noqa: E402
 from src.logging_utils import write_frame_csv, write_json, write_text  # noqa: E402
@@ -55,8 +56,10 @@ from src.models import build_discriminator, build_restorer  # noqa: E402
 from src.models.unet import count_parameters  # noqa: E402
 from src.train import ParameterBudgetError, check_parameter_budget  # noqa: E402
 
-#: The families this table is about, in the order the paper lists them.
-FAMILIES: tuple[str, ...] = ("ae", "vae", "gan")
+#: The families this table is about, in the order the paper lists them, from the one definition
+#: in ``src.constants``: a copy here went stale the moment a family was added, and the table
+#: then printed three families while the grid trained four.
+FAMILIES: tuple[str, ...] = _FAMILIES
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

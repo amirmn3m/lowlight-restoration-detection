@@ -59,13 +59,16 @@ import time
 from pathlib import Path
 from typing import Sequence
 
+from src.constants import FAMILIES as _FAMILIES
+
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 #: The approved training recipe. The grid trains this and only this.
 CONFIG = "configs/stage2_strong_stable.yaml"
-FAMILIES: tuple[str, ...] = ("ae", "vae", "gan")
+#: From the one definition in src.constants; see the note there.
+FAMILIES: tuple[str, ...] = _FAMILIES
 SEED = 0
 EPOCHS = 100
 #: The primary detector. The reference detector is deferred: do not add yolo11s here.

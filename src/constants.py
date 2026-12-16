@@ -8,6 +8,13 @@ Streamlit app can never disagree about what class id 7 means.
 
 from __future__ import annotations
 
+#: The restoration families compared in the thesis. One definition, because four modules
+#: spelled it out separately: the model builder, the trainer, the grid and the capacity table.
+#: A family added to only some of them trains in the grid and then silently misses a row in the
+#: capacity table, or is refused by the model builder with "unknown family" - neither of which
+#: says that a copy of the list was forgotten.
+FAMILIES: tuple[str, ...] = ("ae", "vae", "gan")
+
 #: ExDark class order used for every YOLO label file in this project.
 #: The order matches the official ``imageclasslist.txt`` numbering
 #: (Bicycle=1 .. Table=12) with the last three names spelled the COCO way.

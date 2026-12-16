@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from src.imaging import ImageDecodeError, image_size
+from src.imaging import image_size_or_none
 
 __all__ = ["PreflightError", "run_preflight", "expected_recipe_check", "writable_check"]
 
@@ -196,7 +196,7 @@ def dimension_histogram(directory: Path, limit: int | None = None) -> dict[tuple
             continue
         if path.suffix.lower() not in IMAGE_EXTENSIONS:
             continue
-        size = _image_size(path)
+        size = image_size_or_none(path)
         if size is None:
             continue
         histogram[size] = histogram.get(size, 0) + 1
@@ -204,14 +204,6 @@ def dimension_histogram(directory: Path, limit: int | None = None) -> dict[tuple
         if limit is not None and seen >= limit:
             break
     return histogram
-
-
-def _image_size(path: Path) -> tuple[int, int] | None:
-    """``(width, height)`` from an image header, or ``None`` when it will not open."""
-    try:
-        return image_size(path)
-    except ImageDecodeError:  # a file that will not open is reported elsewhere
-        return None
 
 
 def recommended_working_size(histogram: dict[tuple[int, int], int], *, stride: int = 32) -> int:
@@ -295,7 +287,7 @@ def instance_area_counts(
     for label_path in sorted(Path(labels_dir).glob("*.txt")):
         size = None
         for candidate in sorted(Path(images_dir).glob(f"{label_path.stem}.*")):
-            size = _image_size(candidate)
+            size = image_size_or_none(candidate)
             if size is not None:
                 break
         if size is None:
