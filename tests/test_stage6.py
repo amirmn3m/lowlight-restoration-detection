@@ -33,7 +33,7 @@ import torch
 from torch import nn
 
 from src.config import ConfigError, load_config
-from src.constants import EXDARK_TO_COCO_ID
+from src.constants import EXDARK_TO_COCO_ID, OFFICIAL_SPLIT_IMAGES
 from src.diagnostics import diagnose_training
 from src.evaluate import RESULT_COLUMNS, build_ground_truth
 from src.logging_utils import get_logger
@@ -600,3 +600,27 @@ def test_the_smoke_run_names_no_exclusion_list(tmp_path: Path) -> None:
     ground_truth = build_ground_truth(cfg, get_logger("test-stage6-smoke"))
 
     assert len(ground_truth.image_paths) == built["splits"]["test"]
+
+
+def test_run_stage6_quotes_the_split_the_pipeline_actually_measures() -> None:
+    """The ten excluded duplicates leave the validation and test splits only.
+
+    Nothing comes off train, so the training split is the official 3,000 frames and an arm
+    materialises 4,796. The document said 2,940 and 4,736 - numbers no run can produce, and
+    the timing table was scaled to them.
+    """
+    repo = Path(__file__).resolve().parents[1]
+    excluded = json.loads((repo / "configs" / "exdark_excluded_images.json").read_text(encoding="utf-8"))
+    removed: dict[str, int] = {}
+    for entry in excluded["excluded"]:
+        removed[str(entry["split"])] = removed.get(str(entry["split"]), 0) + 1
+    counts = {
+        split: total - removed.get(split, 0)
+        for split, total in OFFICIAL_SPLIT_IMAGES.items()
+    }
+
+    document = (repo / "RUN_STAGE6.md").read_text(encoding="utf-8")
+
+    assert f"the {counts['train']:,}-frame training split" in document
+    assert f"the {counts['val']:,}-frame validation split" in document
+    assert f"({counts['train'] + counts['val']:,} frames" in document
