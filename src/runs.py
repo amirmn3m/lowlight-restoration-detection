@@ -56,6 +56,9 @@ RUN_MARKERS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("_stage3-grid", ("figures/fig_stage3_grid.png",), "Stage 3 grid"),
     ("_stage3", ("stage3.json",), "Stage 3 run"),
     ("_stage4", ("stats.json",), "Stage 4 statistics run"),
+    # Before `_stage6`: every suffix here is matched by substring, so the more specific name
+    # has to be tested first or this pass would be read as a Stage 6 run that lost its table.
+    ("_stage6b", ("stage6b.json",), "Protocol B per-image pass"),
     ("_stage6", ("stage6.json",), "Stage 6 protocol B run"),
 )
 
@@ -65,7 +68,14 @@ DEFAULT_MARKERS: tuple[str, ...] = ("results.json",)
 DEFAULT_KIND = "run"
 
 #: The kinds that are measurements of trained models rather than training itself.
-ANALYSIS_SUFFIXES = ("_stage2-test", "_stage3-grid", "_stage3", "_stage4", "_stage6")
+ANALYSIS_SUFFIXES = (
+    "_stage2-test",
+    "_stage3-grid",
+    "_stage3",
+    "_stage4",
+    "_stage6b",
+    "_stage6",
+)
 
 
 def run_kind(run_dir: Path) -> tuple[str, tuple[str, ...]]:

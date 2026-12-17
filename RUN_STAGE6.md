@@ -139,6 +139,7 @@ shows, and which split it describes.
 | boxes drawn on a validation batch | `train/<arm>/val_batch0_labels.jpg`, `val_batch0_pred.jpg` | what the detector found against what is there, side by side |
 | label distribution | `train/<arm>/labels.jpg` | the trainer writes it (class counts, x-y and w-h density, a box overlay); it is **not** promoted to this stage's figures. The labels are the dataset's, identical for every arm, and the data card already owns that description (`fig_class_counts.png`, `fig_label_distribution.png`, `fig_box_density.png`) |
 | the one-dimensional box histograms (x, y, width, height) | not produced | the same reason: a property of the dataset, identical for every arm. If the thesis wants them, they belong in the Stage 1 data card, drawn once - not once per arm |
+| the per-image detections behind every row | not produced by this stage | the records exist in memory and are dropped when the row is scored; `scripts/run_stage6_images.py` re-runs the same detectors over the same frames and writes them, which is what Stage 4's paired tests read. Section 9 |
 | training-batch mosaics | `train/<arm>/train_batch*.jpg` | kept because the trainer writes them; they show the augmentation the run actually used, and carry nothing about the comparison |
 
 Two of Amir's requests are answered by **not** producing a figure: the ten separate per-epoch
@@ -211,3 +212,65 @@ out of memory, lower `stage2.batch` and say so in the run: it is part of the rec
 | out of memory while restoring frames | Lower `stage3.working_size` (and say so: it changes what every arm sees) |
 | an arm's frames are missing and the run re-materialises them | Expected with the default `stage6.keep_frames: false`: they are rebuilt from the source frames |
 | the smoke's mAP is 0 | Expected: one epoch from a random initialisation on noise predicts nothing. The smoke proves the plumbing, not a result |
+
+## 9. The per-image records, which this stage does not keep
+
+Stage 4's paired tests need one detection per frame per arm: that is what makes a test a pair of
+the same image rather than a pair of two seeds. Stage 3 writes those records - one cached chunk
+per `stage3.chunk_images` frames plus a `per_image.json` that points at them - and this stage does
+not: `evaluate_trial` hands the records straight to `score_records`, which writes the aggregate
+tables, and the records die with the call. A `run_stats.py --stage3-run` pointed at a Stage 6 run
+therefore stops with `no Stage 3 run with per_image.json`, which is a missing artifact rather than
+a fault in the statistics.
+
+`scripts/run_stage6_images.py` writes it. It re-runs inference for every detector this stage
+trained, over the same test frames, through the same chunked and resumable cache Stage 3 uses,
+and writes the same index and the same chunks into a run directory of its own. No model is
+trained and nothing in the Stage 6 run is modified.
+
+```powershell
+# the newest Stage 6 run under outputs\runs; about 10-15 minutes on the RTX 3060
+python scripts/run_stage6_images.py
+
+# then the statistics it feeds - the path is printed when the pass finishes
+python scripts\run_stats.py --stage3-run outputs\runs\<stamp>_stage6b
+```
+
+What it writes, and where:
+
+```
+outputs/runs/<stamp>_stage6b/
+  per_image.json         one entry per arm: detector, preprocessing, family, seed, images, cache, kind
+  results.csv            every row, RESULT_COLUMNS then the protocol columns, as the Stage 6 run writes them
+  results_strata.csv     the per-brightness and per-size rows
+  stage3.json            the row records, under the name run_stats.py reads them by
+  stage6b_table.md/.csv  one line per arm: mAP, the delta against `none`, and the mAP this stage reported
+  stage6b.json           the completion marker
+outputs/cache/stage6b/<stage6 run>/<arm>/
+  chunk_*.npz            the per-image detections, 512 frames per file
+  row.json results.csv results_strata.csv figures/
+```
+
+Three things about it are worth knowing before reading the table.
+
+**It is the same measurement, and it says so.** Each row records `map50_source`, the mAP the
+Stage 6 row reported for the same detector, and `map50_source_delta`, the difference. The two are
+the same quantity measured twice, so a difference is a finding - a different ultralytics version,
+say - rather than a rounding, and the run prints the largest one.
+
+**The replicate unit is the detector, not the restoration checkpoint.** In protocol A a family has
+one row per restoration seed; here each arm is one trained detector, so `seed` in the index and in
+`stage3.json` is the *detector* seed and `restoration_seed` says which Stage 2 checkpoint restored
+that arm's training frames. One detector per arm means the headline comparison prints its mean
+difference and no interval: the smallest two-sided p a single pair could produce is 1.000.
+
+**There is no `quality.json`, so the transfer coefficient is not computed from these rows.** The
+quality axis is BRISQUE on the frame the detector is shown, and every arm here is shown the same
+raw test frame - what differs is the data the detector was trained on. Stage 4 says so and
+withholds the coefficient rather than reporting a slope over nothing. The paired per-image
+comparison, the dataset-level interval and the descriptive rows are all produced.
+
+**Stopping is safe.** A chunk that exists is never recomputed and a finished arm is reused whole,
+so an interrupted pass continues where it stopped. `--force` measures every arm again, `--limit N`
+measures the first N frames only (marked as a subset everywhere, and given its own cache
+directory so it cannot clear a full pass's chunks), and `--device cpu` runs without a GPU.
