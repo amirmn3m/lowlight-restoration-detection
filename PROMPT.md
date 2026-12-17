@@ -678,6 +678,22 @@ objects than the raw frame did, degraded when it matched fewer, unchanged when i
 number; each arm is judged on its own, so the three can disagree. The dataset-level shares name
 the run they were read from, the frame count, and the threshold.
 
+**The report button.** Both comparison pages end with *Explain this result*: a button that
+builds a short report out of the numbers already on the page - what the detector found in the
+picture in ordinary words, what each restorer found, which objects were gained or lost, whether
+this frame's outcome is the one that arm produced on most frames, and one closing sentence that a
+single picture is an example rather than evidence. Nothing is fetched and nothing is measured:
+every sentence is assembled from the panels and the shares, so the report cannot say more than
+the screen. It is offered in English and in Arabic (English is the default), and it downloads as
+`<image>_report.txt`. The prose lives in `build_report`; if a number is not on the page, the
+report does not mention it.
+
+**The look.** `.streamlit/config.toml` sets one palette for the whole app - a teal accent on
+near-black text, a grey sidebar, and three chart colours for the three states - and the pages
+share one heading hierarchy (page title, then sections), equal image widths in the comparison
+row, and the same table styling. It changes no number, threshold or comparison; it is there so a
+demo reads as deliberate rather than as default Streamlit.
+
 **What to keep in mind when using it.** The detector always runs at the protocol's floor
 (0.001, what mAP integrates), but a box has to reach the confidence shown in the slider to be
 drawn and to enter the verdict, or a demo is a wall of 0.00 boxes; the caption states both

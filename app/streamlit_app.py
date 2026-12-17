@@ -21,6 +21,7 @@ Run it from the project root:
 
 from __future__ import annotations
 
+import html
 import sys
 import time
 from collections.abc import Sequence
@@ -65,7 +66,12 @@ from src.visualize import (  # noqa: E402
     yolo_to_pixels,
 )
 
-st.set_page_config(page_title="Low-light datasets", page_icon=None, layout="wide")
+st.set_page_config(
+    page_title="Restoration before detection",
+    page_icon=None,
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 
 @st.cache_data(show_spinner=False)
@@ -98,9 +104,11 @@ def brightness_block(image: Image.Image, caption: str) -> None:
     columns[3].metric("Pixels below 0.10", f"{stats['dark_fraction'] * 100:.1f}%")
 
     luma = np.asarray(image.convert("L"), dtype=np.float32) / 255.0
-    counts, edges = np.histogram(luma, bins=40, range=(0.0, 1.0))
+    # Twenty bins, labelled to two decimals: forty bins put forty rotated tick labels under a
+    # 220 px chart, which nobody can read from a projector.
+    counts, edges = np.histogram(luma, bins=20, range=(0.0, 1.0))
     histogram = pd.DataFrame(
-        {"luminance": (edges[:-1] + edges[1:]) / 2, "pixels": counts}
+        {"luminance": np.round((edges[:-1] + edges[1:]) / 2, 2), "pixels": counts}
     ).set_index("luminance")
     st.caption(caption)
     st.bar_chart(histogram, height=220)
@@ -677,11 +685,13 @@ def state_shares(
                 "degraded %": round(100.0 * degraded / total, 1),
             }
         )
-    return rows, frames, f"{root.name} (baseline row {baseline_label.replace('/seedNone', '')})"
+    return rows, frames, f"run {root.name}, baseline row {baseline_label.replace('/seedNone', '')}"
 
 
-def render_state_shares(cfg: Config, score_floor: float) -> None:
-    """The dataset-level shares, as a table and a bar, with the set and threshold named."""
+def load_state_shares(
+    cfg: Config, score_floor: float
+) -> tuple[list[dict[str, Any]], int, str] | None:
+    """The dataset-level shares, or ``None`` after saying on screen why they are not there."""
     run = newest_stage3_run(cfg.outputs.runs_root)
     if run is None:
         st.info(
@@ -689,18 +699,24 @@ def render_state_shares(cfg: Config, score_floor: float) -> None:
             "evaluated set cannot be counted yet. Run:\n\n"
             "```\npython scripts/run_stage3.py\n```"
         )
-        return
+        return None
     try:
         rows, frames, source = state_shares(
             str(run), str(cfg.project_root), MATCH_IOU, float(score_floor)
         )
     except (OSError, ValueError, KeyError, FileNotFoundError) as exc:
         st.info(f"The per-image records of {run.name} could not be read here: {exc}")
-        return
+        return None
     if not rows:
         st.info(f"{run.name} holds no restoration row to compare with its baseline.")
-        return
+        return None
+    return rows, frames, source
 
+
+def render_state_shares(
+    rows: list[dict[str, Any]], frames: int, source: str, *, cfg: Config, score_floor: float
+) -> None:
+    """The dataset-level shares, as a table and a bar, with the set and threshold named."""
     st.subheader("Across the evaluated test set")
     st.caption(
         f"{frames} frames from {source}, class-aware matching at IoU {MATCH_IOU} with the "
@@ -715,7 +731,304 @@ def render_state_shares(cfg: Config, score_floor: float) -> None:
     table = pd.DataFrame(rows)
     st.dataframe(table, hide_index=True, width="stretch")
     chart = table.set_index("arm")[["improved %", "unchanged %", "degraded %"]]
-    st.bar_chart(chart, height=260)
+    st.bar_chart(chart, horizontal=True, height=240)
+
+
+
+# --------------------------------------------------------------------------- #
+# Explain this result: the same numbers, in words a non-specialist can follow
+# --------------------------------------------------------------------------- #
+
+#: The twelve class names in Arabic, for the report a demo is given in Egypt. The numbers and
+#: the file name stay as they are; only the words change.
+CLASS_NAMES_AR: dict[str, str] = {
+    "bicycle": "دراجة",
+    "boat": "قارب",
+    "bottle": "زجاجة",
+    "bus": "أتوبيس",
+    "car": "عربية",
+    "cat": "قطة",
+    "chair": "كرسي",
+    "cup": "كوب",
+    "dog": "كلب",
+    "motorbike": "موتوسيكل",
+    "people": "أشخاص",
+    "table": "ترابيزة",
+}
+
+#: What each state is called in the report. "unchanged" is spelled out because a reader who
+#: does not know the app would not guess what it means.
+STATE_WORDS = {
+    "English": {"improved": "improved", "unchanged": "unchanged", "degraded": "degraded"},
+    "العربية": {"improved": "أفضل", "unchanged": "زي ما هو", "degraded": "أسوأ"},
+}
+
+#: How each arm is written in the report. The run labels use the family's own lower-case name,
+#: which reads as a typo in a sentence meant for a non-specialist.
+ARM_LABELS = {"raw": "Raw", "ae": "AE", "vae": "VAE", "gan": "GAN"}
+
+#: One sentence the report ends on, in both languages. It is the point of the whole exercise:
+#: a picture is an example, the study is the set.
+CLOSING = {
+    "English": (
+        "This is one picture: an example, not evidence. The study's conclusion comes from the "
+        "full test set, not from any single frame."
+    ),
+    "العربية": (
+        "دي صورة واحدة: مثال، مش دليل. نتيجة الدراسة جاية من مجموعة الاختبار كلها، مش من صورة "
+        "واحدة."
+    ),
+}
+
+
+def english_count(name: str, count: int) -> str:
+    """``1 bus``, ``3 buses``, ``4 people`` - a plural that reads, not one built by adding an s."""
+    if count == 1:
+        return f"1 {name}"
+    if name == "people":
+        return f"{count} people"
+    if name.endswith("s"):
+        return f"{count} {name}es"
+    return f"{count} {name}s"
+
+
+def describe_objects(
+    boxes: Sequence[tuple[str, float, tuple[float, float, float, float]]], language: str
+) -> str:
+    """What was found, grouped by class, in one phrase a reader can repeat."""
+    if not boxes:
+        return (
+            "none of the twelve classes this study scores"
+            if language == "English"
+            else "ولا حاجة من الاثناشر كلاس اللي الدراسة بتقيسهم"
+        )
+    counts: dict[str, int] = {}
+    for name, _score, _box in boxes:
+        counts[name] = counts.get(name, 0) + 1
+    parts = []
+    for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+        if language == "English":
+            parts.append(english_count(name, count))
+        else:
+            parts.append(f"{count} {CLASS_NAMES_AR.get(name, name)}")
+    if len(parts) == 1:
+        return parts[0]
+    joiner = " and " if language == "English" else " و"
+    return ", ".join(parts[:-1]) + joiner + parts[-1]
+
+
+def object_list(
+    items: Sequence[tuple[str, float]], language: str
+) -> str:
+    """``bus 0.92, people 0.90`` - the class and the confidence of each object."""
+    if not items:
+        return "nothing" if language == "English" else "ولا حاجة"
+    names = [
+        (CLASS_NAMES_AR.get(name, name) if language != "English" else name) + f" {score:.2f}"
+        for name, score in items
+    ]
+    return "، ".join(names) if language != "English" else ", ".join(names)
+
+
+def build_report(
+    panels: Sequence[dict[str, Any]],
+    shares: tuple[list[dict[str, Any]], int, str] | None,
+    image_name: str,
+    score_floor: float,
+    language: str = "English",
+) -> str:
+    """The page's own numbers as a short report, with no claim the screen does not show.
+
+    Every sentence is built from ``panels`` (this picture) and ``shares`` (the evaluated set).
+    Nothing is measured here, nothing is fetched, and nothing is inferred: if a number is not
+    on the page, the report does not mention it.
+    """
+    arabic = language != "English"
+    words = STATE_WORDS["العربية" if arabic else "English"]
+    reference = next((panel for panel in panels if panel["arm"] == "raw"), None)
+    if reference is None:
+        return ""
+    arms = [panel for panel in panels if panel["arm"] != "raw"]
+    lines: list[str] = []
+    add = lines.append
+
+    add("#### " + ("تقرير عن صورة واحدة" if arabic else "RESULT FOR ONE PICTURE"))
+    add(("الملف: " if arabic else "File: ") + image_name)
+    add("")
+    add("#### " + ("إيه اللي في الصورة" if arabic else "WHAT IS IN THE PICTURE"))
+    found = describe_objects(reference["boxes"], language)
+    if arabic:
+        add(f"الكاشف المجمّد لقى {reference['count']} من الأجسام في الصورة الأصلية: {found}.")
+    else:
+        add(
+            f"The frozen detector found {reference['count']} object"
+            f"{'' if reference['count'] == 1 else 's'} on the raw frame: {found}."
+        )
+    add("")
+
+    if not arms:
+        add(
+            "No restoration arm was run on this picture, so there is nothing to compare it with."
+            if not arabic
+            else "مفيش موديل ترميم اتشغّل على الصورة دي، فمفيش حاجة نقارن بيها."
+        )
+        add("")
+    else:
+        add("#### " + ("الأصلي مقابل كل موديل ترميم" if arabic else "RAW AGAINST EACH RESTORER"))
+        for panel in arms:
+            gained, lost = match_arms(reference["boxes"], panel["boxes"])
+            state = arm_state(len(gained), len(lost))
+            if arabic:
+                add(
+                    f"- **{ARM_LABELS.get(panel['arm'], panel['arm'])}**: لقى {panel['count']} من "
+                    f"الأجسام، الأصلي كان فيه {reference['count']}. كسب {len(gained)} وخسر "
+                    f"{len(lost)}، يعني النتيجة على الصورة دي: {words[state]}."
+                )
+            else:
+                add(
+                    f"- **{ARM_LABELS.get(panel['arm'], panel['arm'])}**: found {panel['count']} "
+                    f"object{'' if panel['count'] == 1 else 's'}, against {reference['count']} "
+                    f"on the raw frame. Gained {len(gained)}, lost {len(lost)}, so on this "
+                    f"picture the result is {words[state]}."
+                )
+        add("")
+        add("#### " + ("إيه اللي اتغيّر، حاجة حاجة" if arabic else "WHAT CHANGED, OBJECT BY OBJECT"))
+        for panel in arms:
+            gained, lost = match_arms(reference["boxes"], panel["boxes"])
+            if not gained and not lost:
+                add(
+                    f"{ARM_LABELS.get(panel['arm'], panel['arm'])}: "
+                    + ("مفيش حاجة اتغيرت." if arabic else "nothing changed.")
+                )
+                continue
+            if arabic:
+                add(
+                    f"- **{ARM_LABELS.get(panel['arm'], panel['arm'])}**: اتكسب "
+                    f"{object_list(gained, language)}؛ اتخسر {object_list(lost, language)}."
+                )
+            else:
+                add(
+                    f"- **{ARM_LABELS.get(panel['arm'], panel['arm'])}**: gained "
+                    f"{object_list(gained, language)}; lost {object_list(lost, language)}."
+                )
+        add("")
+
+    add("#### " + ("الصورة دي عادية ولا حالة شديدة؟" if arabic else "IS THIS FRAME TYPICAL?"))
+    if shares is None or not arms:
+        add(
+            "The per-image records of a finished run are not available here, so this picture "
+            "cannot be placed against the full set."
+            if not arabic
+            else "سجلات الصور بتاعة تشغيل خلص مش موجودة هنا، فمش ممكن نحط الصورة دي جانب المجموعة كلها."
+        )
+    else:
+        rows, frames, source = shares
+        by_arm = {row["arm"].split("/")[1]: row for row in rows if "/" in row["arm"]}
+        if arabic:
+            add(f"على {frames} صورة في مجموعة الاختبار، من {source}:")
+        else:
+            add(f"Across {frames} evaluated frames, from {source}:")
+        for panel in arms:
+            row = by_arm.get(panel["arm"])
+            if row is None:
+                continue
+            if arabic:
+                add(
+                    f"- **{ARM_LABELS.get(panel['arm'], panel['arm'])}**: {row['improved']} صورة أفضل "
+                    f"({row['improved %']}%)، {row['unchanged']} زي ما هي "
+                    f"({row['unchanged %']}%)، {row['degraded']} أسوأ ({row['degraded %']}%)."
+                )
+            else:
+                add(
+                    f"- **{ARM_LABELS.get(panel['arm'], panel['arm'])}**: improved on "
+                    f"{row['improved']} frames ({row['improved %']}%), unchanged on "
+                    f"{row['unchanged']} ({row['unchanged %']}%), degraded on "
+                    f"{row['degraded']} ({row['degraded %']}%)."
+                )
+        for panel in arms:
+            row = by_arm.get(panel["arm"])
+            if row is None:
+                continue
+            gained, lost = match_arms(reference["boxes"], panel["boxes"])
+            state = arm_state(len(gained), len(lost))
+            counts = {"improved": row["improved"], "unchanged": row["unchanged"], "degraded": row["degraded"]}
+            majority = max(counts, key=lambda key: counts[key])
+            typical = state == majority
+            if arabic:
+                add(
+                    f"- على الصورة دي {ARM_LABELS.get(panel['arm'], panel['arm'])} طلع "
+                    f"{words[state]}، وده "
+                    + ("أكتر نتيجة بتحصل معاه." if typical else "مش أكتر نتيجة بتحصل معاه.")
+                )
+            else:
+                add(
+                    f"- On this picture the {ARM_LABELS.get(panel['arm'], panel['arm'])} was "
+                    f"{words[state]}, which is "
+                    + ("the outcome it produced on most frames." if typical else "not the outcome it produced on most frames.")
+                )
+    add("")
+    add("#### " + ("جملة واحدة تفضل في الدماغ" if arabic else "ONE SENTENCE TO KEEP IN MIND"))
+    add(CLOSING["العربية" if arabic else "English"])
+    add("")
+    add(
+        ("الحد اللي اتحسب عليه: الثقة " if arabic else "Counted at a confidence of ")
+        + f"{score_floor:.2f}"
+        + (" - نفس الحد اللي الصناديق مرسومة بيه." if arabic else ", the same threshold the boxes are drawn at.")
+    )
+    return "\n".join(lines)
+
+
+def report_to_plain(text: str) -> str:
+    """The same report without the markdown marks, for the downloaded text file."""
+    return "\n".join(line.replace("#### ", "").replace("**", "") for line in text.splitlines())
+
+
+def report_to_rtl_html(text: str) -> str:
+    """Arabic report as right-to-left HTML: markdown does not render inside a div."""
+    parts = [
+        html.escape(line) if line.strip() else "&nbsp;"
+        for line in report_to_plain(text).splitlines()
+    ]
+    return '<div dir="rtl" style="line-height:1.9">' + "<br>".join(parts) + "</div>"
+
+
+def explain_block(
+    panels: Sequence[dict[str, Any]],
+    shares: tuple[list[dict[str, Any]], int, str] | None,
+    image_name: str,
+    score_floor: float,
+    *,
+    key: str,
+) -> None:
+    """The button, the rendered report and the download, for the picture on screen."""
+    st.divider()
+    st.subheader("Explain this result")
+    st.caption(
+        "Builds a short report from the numbers above, for a reader who does not work with "
+        "detectors. Nothing is fetched or measured: every sentence comes from this page."
+    )
+    language = st.radio(
+        "Report language", ("English", "العربية"), horizontal=True, key=f"{key}-language"
+    )
+    if st.button("Explain this result", key=f"{key}-explain"):
+        st.session_state[f"{key}-report"] = build_report(
+            panels, shares, image_name, float(score_floor), language
+        )
+    report = st.session_state.get(f"{key}-report")
+    if not report:
+        return
+    if language == "العربية":
+        st.markdown(report_to_rtl_html(report), unsafe_allow_html=True)
+    else:
+        st.markdown(report)
+    stem = Path(image_name).stem or "frame"
+    st.download_button(
+        "Download the report as a text file",
+        data=report_to_plain(report),
+        file_name=f"{stem}_report.txt",
+        mime="text/plain",
+        key=f"{key}-download",
+    )
 
 
 def page_upload(cfg: Config) -> None:
@@ -778,6 +1091,7 @@ def page_upload(cfg: Config) -> None:
         caption = f"{panel['arm']} - {panel['count']} box{'es' if panel['count'] != 1 else ''}"
         column.image(panel["picture"], caption=caption, width="stretch")
 
+    st.divider()
     st.dataframe(
         pd.DataFrame(
             [
@@ -794,7 +1108,10 @@ def page_upload(cfg: Config) -> None:
         width="stretch",
     )
     render_states(panels)
-    render_state_shares(cfg, float(score_floor))
+    shares = load_state_shares(cfg, float(score_floor))
+    if shares is not None:
+        render_state_shares(*shares, cfg=cfg, score_floor=float(score_floor))
+    explain_block(panels, shares, uploaded.name, float(score_floor), key="upload")
     if len(panels) == 1 and not with_restorers:
         st.caption(
             "Only the raw frame was measured. Tick the restorers to see the same picture after "
@@ -906,6 +1223,7 @@ def page_compare(cfg: Config) -> None:
         f"boxes drawn and compared at {score_floor:.2f}. "
         "Boxes outside the twelve ExDark classes are not drawn."
     )
+    st.divider()
     st.dataframe(
         pd.DataFrame(
             [
@@ -922,12 +1240,15 @@ def page_compare(cfg: Config) -> None:
         width="stretch",
     )
     render_states(panels)
-    render_state_shares(cfg, float(score_floor))
+    shares = load_state_shares(cfg, float(score_floor))
+    if shares is not None:
+        render_state_shares(*shares, cfg=cfg, score_floor=float(score_floor))
+    explain_block(panels, shares, chosen.name, float(score_floor), key="compare")
 
 
 def main() -> None:
     """Entry point: sidebar configuration, then the selected page."""
-    st.sidebar.title("Low-light datasets")
+    st.sidebar.title("Restoration before detection")
     config_path = st.sidebar.text_input("Config file", value="configs/stage1.yaml")
     data_root = st.sidebar.text_input("Data root (blank = value from the config)", value="")
 
@@ -939,6 +1260,10 @@ def main() -> None:
         return
 
     st.sidebar.caption(f"Data root: {cfg.paths.data_root}")
+    st.sidebar.caption(
+        "Inspection only: this app reads saved runs and writes nothing. "
+        "The thesis numbers come from the stage scripts."
+    )
     page = st.sidebar.radio("Page", ("Dataset browser", "Compare arms", "Upload a picture", "Stats"))
     if page == "Dataset browser":
         page_browser(cfg)
