@@ -688,12 +688,6 @@ the screen. It is offered in English and in Arabic (English is the default), and
 `<image>_report.txt`. The prose lives in `build_report`; if a number is not on the page, the
 report does not mention it.
 
-**The look.** `.streamlit/config.toml` sets one palette for the whole app - a teal accent on
-near-black text, a grey sidebar, and three chart colours for the three states - and the pages
-share one heading hierarchy (page title, then sections), equal image widths in the comparison
-row, and the same table styling. It changes no number, threshold or comparison; it is there so a
-demo reads as deliberate rather than as default Streamlit.
-
 **What to keep in mind when using it.** The detector always runs at the protocol's floor
 (0.001, what mAP integrates), but a box has to reach the confidence shown in the slider to be
 drawn and to enter the verdict, or a demo is a wall of 0.00 boxes; the caption states both

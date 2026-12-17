@@ -985,7 +985,7 @@ Opens in the browser at `http://localhost:8501`.
 * **Upload a picture** - the same comparison for any picture from the laptop, for a live demo, with the share of improved, unchanged and degraded frames per arm over the evaluated test set.
 * **Stats** - the newest data card (per-class counts, brightness distribution, image sizes, saved figures) and the newest baseline results, as tables and charts.
 
-Both comparison pages end with **Explain this result**: a plain-language report built only from the numbers on screen (what was found, what each restorer found, what was gained or lost, whether this frame is typical of the evaluated set), offered in English and Arabic and downloadable as a text file. The app's palette lives in `.streamlit/config.toml`; it changes no number or threshold.
+Both comparison pages end with **Explain this result**: a plain-language report built only from the numbers on screen (what was found, what each restorer found, what was gained or lost, whether this frame is typical of the evaluated set), offered in English and Arabic and downloadable as a text file.
 
 The comparison pages draw a box only above the confidence shown in the sidebar (0.25 by default, the threshold the confusion matrices use); the detector itself always runs at the protocol's floor of 0.001, which is what mAP integrates, and the caption states both. Matching for the improved/unchanged/degraded verdict is class-aware at IoU 0.5, the same rule the failure-case table counts objects with. Nothing on these pages trains, evaluates or writes a file.
 

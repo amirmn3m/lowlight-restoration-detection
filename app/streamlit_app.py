@@ -66,12 +66,7 @@ from src.visualize import (  # noqa: E402
     yolo_to_pixels,
 )
 
-st.set_page_config(
-    page_title="Restoration before detection",
-    page_icon=None,
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+st.set_page_config(page_title="Low-light datasets", page_icon=None, layout="wide")
 
 
 @st.cache_data(show_spinner=False)
@@ -104,11 +99,9 @@ def brightness_block(image: Image.Image, caption: str) -> None:
     columns[3].metric("Pixels below 0.10", f"{stats['dark_fraction'] * 100:.1f}%")
 
     luma = np.asarray(image.convert("L"), dtype=np.float32) / 255.0
-    # Twenty bins, labelled to two decimals: forty bins put forty rotated tick labels under a
-    # 220 px chart, which nobody can read from a projector.
-    counts, edges = np.histogram(luma, bins=20, range=(0.0, 1.0))
+    counts, edges = np.histogram(luma, bins=40, range=(0.0, 1.0))
     histogram = pd.DataFrame(
-        {"luminance": np.round((edges[:-1] + edges[1:]) / 2, 2), "pixels": counts}
+        {"luminance": (edges[:-1] + edges[1:]) / 2, "pixels": counts}
     ).set_index("luminance")
     st.caption(caption)
     st.bar_chart(histogram, height=220)
@@ -731,7 +724,7 @@ def render_state_shares(
     table = pd.DataFrame(rows)
     st.dataframe(table, hide_index=True, width="stretch")
     chart = table.set_index("arm")[["improved %", "unchanged %", "degraded %"]]
-    st.bar_chart(chart, horizontal=True, height=240)
+    st.bar_chart(chart, height=260)
 
 
 
@@ -1001,7 +994,6 @@ def explain_block(
     key: str,
 ) -> None:
     """The button, the rendered report and the download, for the picture on screen."""
-    st.divider()
     st.subheader("Explain this result")
     st.caption(
         "Builds a short report from the numbers above, for a reader who does not work with "
@@ -1091,7 +1083,6 @@ def page_upload(cfg: Config) -> None:
         caption = f"{panel['arm']} - {panel['count']} box{'es' if panel['count'] != 1 else ''}"
         column.image(panel["picture"], caption=caption, width="stretch")
 
-    st.divider()
     st.dataframe(
         pd.DataFrame(
             [
@@ -1223,7 +1214,6 @@ def page_compare(cfg: Config) -> None:
         f"boxes drawn and compared at {score_floor:.2f}. "
         "Boxes outside the twelve ExDark classes are not drawn."
     )
-    st.divider()
     st.dataframe(
         pd.DataFrame(
             [
@@ -1248,7 +1238,7 @@ def page_compare(cfg: Config) -> None:
 
 def main() -> None:
     """Entry point: sidebar configuration, then the selected page."""
-    st.sidebar.title("Restoration before detection")
+    st.sidebar.title("Low-light datasets")
     config_path = st.sidebar.text_input("Config file", value="configs/stage1.yaml")
     data_root = st.sidebar.text_input("Data root (blank = value from the config)", value="")
 
@@ -1260,10 +1250,6 @@ def main() -> None:
         return
 
     st.sidebar.caption(f"Data root: {cfg.paths.data_root}")
-    st.sidebar.caption(
-        "Inspection only: this app reads saved runs and writes nothing. "
-        "The thesis numbers come from the stage scripts."
-    )
     page = st.sidebar.radio("Page", ("Dataset browser", "Compare arms", "Upload a picture", "Stats"))
     if page == "Dataset browser":
         page_browser(cfg)
