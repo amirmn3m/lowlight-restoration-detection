@@ -1,8 +1,38 @@
-# Restoration before detection - Stage 1
+# Restoration before detection
 
-Python project for the MSc thesis *"Restoration before detection: a controlled comparison of autoencoder, VAE and GAN as a step before object detection in low-light images"*.
+Does making a low-light photograph look better actually help a computer see what is in it?
 
-**Stage 1 builds the ground the rest of the thesis stands on:** the two datasets, the verified ExDark labels in YOLO format, the descriptive statistics, and the frozen-detector baseline that every later enhancement will be compared against. Nothing is trained in Stage 1, and every number this stage produces comes from a run that is reproducible from the config file.
+This repository is the code, data pipeline and measurements behind a master's thesis that asks
+that question the hard way. Three restoration networks - an autoencoder, a variational
+autoencoder and a generative adversarial network - share one backbone, one training budget and
+one parameter count, so the only thing that differs between them is what they are trained to
+optimise. Each one's output is then fed to the same object detector on the same low-light test
+frames, and the detector's accuracy is compared with what it scores on the untouched frames.
+
+The answer, on these checkpoints: the network that produced the best-looking restorations
+produced the worst detections, and every learned restorer scored below the raw frame. With a
+frozen detector, mean average precision at IoU 0.5 was 0.6503 on raw ExDark frames against
+0.6018 on the GAN's output; with a detector trained on each domain, 0.6881 against 0.6175. The
+paper's claim is deliberately narrow: at nearly equal capacity, image quality did not identify
+the better input for detection.
+
+## Start here
+
+1. **`PROMPT.md`** - the whole project handed over in one document: the question, the data, the
+   three objectives, both protocols, the statistics, every headline number with the run it came
+   from, the code map and the order to run it, the repository history that matters for
+   reproducing the numbers, and a prompt you can paste into a fresh session.
+2. **`docs/PROJECT.md`** - the standing description of the design, stage by stage.
+3. **`README.md` section 0** (below) - build the environment and run the pipeline once.
+4. **`docs/PAPER_NOTES.md`** - how to read each number, and what the design cannot settle.
+5. **The app** - `streamlit run app/streamlit_app.py`, then pick *Compare arms* or *Upload a
+   picture* to see raw and restored frames with the detector's boxes side by side.
+
+If you only read one thing before changing code, read `DEFECTS.md`: every fault found while
+building this, with the gate that now prevents it from coming back.
+
+
+**What is in the tree, and in what state.** Stage 1 builds the ground the rest of the thesis stands on: the two datasets, the verified ExDark labels in YOLO format, the descriptive statistics, and the frozen-detector baseline that every later enhancement will be compared against. Nothing is trained in Stage 1, and every number this stage produces comes from a run that is reproducible from the config file.
 
 | What | Where it comes from | Status |
 | --- | --- | --- |
@@ -370,7 +400,7 @@ python scripts/benchmark_latency.py
 # 7. the side-by-side detection grid: raw versus preprocessed, boxes drawn
 python scripts/make_detection_grid.py
 
-# the GUI
+# the GUI: dataset browser, raw-versus-restored comparison, upload-and-detect, statistics
 streamlit run app/streamlit_app.py
 ```
 
@@ -951,7 +981,11 @@ streamlit run app/streamlit_app.py
 Opens in the browser at `http://localhost:8501`.
 
 * **Dataset browser** - pick ExDark and a split, browse or filter images, see the boxes drawn on the image and the brightness of the raw frame (mean, median, 5th percentile, share of pixels below 0.10, luminance histogram). Switch to LOL to see a dark frame next to its bright reference with the PSNR between them.
+* **Compare arms** - one ExDark test frame restored by the newest AE, VAE and GAN checkpoint, with the detector's boxes drawn on the raw frame and on each restored frame in one row, plus whether each arm improved, left unchanged or degraded that frame against the raw one, and which objects it gained or lost.
+* **Upload a picture** - the same comparison for any picture from the laptop, for a live demo, with the share of improved, unchanged and degraded frames per arm over the evaluated test set.
 * **Stats** - the newest data card (per-class counts, brightness distribution, image sizes, saved figures) and the newest baseline results, as tables and charts.
+
+The comparison pages draw a box only above the confidence shown in the sidebar (0.25 by default, the threshold the confusion matrices use); the detector itself always runs at the protocol's floor of 0.001, which is what mAP integrates, and the caption states both. Matching for the improved/unchanged/degraded verdict is class-aware at IoU 0.5, the same rule the failure-case table counts objects with. Nothing on these pages trains, evaluates or writes a file.
 
 The sidebar takes a config path and an optional data root, so the GUI follows the same configuration as the scripts.
 
@@ -1063,7 +1097,10 @@ notebooks/kaggle_stage1.ipynb the same pipeline on a free Kaggle T4 x2 (section 
 notebooks/kaggle_helpers.py   Kaggle paths, attached-data detection, GPU gate
 requirements-colab.txt        the cloud pins: everything except torch, torchvision, streamlit
 tests/              pytest suite
-app/streamlit_app.py  dataset browser and statistics dashboard
+app/streamlit_app.py  the inspection GUI: dataset browser, raw-versus-restored comparison,
+                      upload-and-detect, statistics
+demo/               the demo set's note and record; its images are copied locally, never committed
+PROMPT.md           the whole project handed over in one document (section 0 points at it)
 LICENSE             MIT licence (section 17)
 outputs/            run directories (git-ignored)
 ```

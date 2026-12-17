@@ -127,3 +127,5 @@ htmlcov/
 .DS_Store
 Thumbs.db
 desktop.ini
+# The demo frames are ExDark photographs: copied locally for a demo, never redistributed.
+demo/images/
