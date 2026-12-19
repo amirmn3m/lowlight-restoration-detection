@@ -595,19 +595,19 @@ Remote: `https://github.com/amirmn3m/lowlight-restoration-detection`, branch `ma
 | --- | --- |
 | `66eb0a5` | the initial commit, 14 December 2026 |
 | `0c124b3` | "Frozen Stage 1-4 snapshot: low-light restoration before detection", 14 December |
-| `1f3e7cf` | the archived experiment snapshot the paper cites, 16 December 12:17 |
-| `3e5112b` | adds `outputs/README.md`, which records where the run directories are kept |
-| `e5d67e6` | the commit the later Protocol B remeasurement and its paired analysis logged, 17 December 16:07; it adds `scripts/run_stage6_images.py`, `src/stage6_images.py` and their tests |
+| `699b11d` | the archived experiment snapshot the paper cites, 16 December 12:17 |
+| `394a0c8` | adds `outputs/README.md`, which records where the run directories are kept |
+| `b10dd28` | the commit the later Protocol B remeasurement and its paired analysis logged, 17 December 16:07; it adds `scripts/run_stage6_images.py`, `src/stage6_images.py` and their tests |
 
 Three facts matter for reproducing the paper, and they are easy to get wrong:
 
 1. **The archived runs record a commit that is not in this repository.** Their `git.json` and
    `metadata.json` name `b57cd1c`, and `git cat-file -t b57cd1c` fails here: the tree those runs
-   measured was never pushed. The reachable snapshot closest to it is `1f3e7cf`, and the paper
+   measured was never pushed. The reachable snapshot closest to it is `699b11d`, and the paper
    says exactly that rather than claiming byte identity.
 2. **The later Protocol B work was recorded under a different commit.** The remeasurement
    (`20261217-161124_stage6b`) and its statistics (`20261217-164142_stage4`) both logged
-   `e5d67e6`, while the grid that produced the scores they re-measure logged `1f3e7cf`. So the
+   `b10dd28`, while the grid that produced the scores they re-measure logged `699b11d`. So the
    archived grid and the later analyses were not made from the same tree, and no claim of
    repository-wide byte identity is made for either.
 3. **The 12 December archive cannot be attributed to a commit at all.** `archive/stage1-2026-12-12/`
@@ -619,7 +619,7 @@ Three facts matter for reproducing the paper, and they are easy to get wrong:
 Authorship: the history contains commits authored as `Instinct Agent <agent@instinct.com>`, as
 `Amir Monem` under three addresses, and as `science <science@example.invalid>` (15 commits, all
 dated 15 December, from a review branch). The commits that carry the measurements the paper uses,
-`1f3e7cf`, `3e5112b` and `e5d67e6`, are authored and committed as
+`699b11d`, `394a0c8` and `b10dd28`, are authored and committed as
 `Amir Monem <149573537+amirmn3m@users.noreply.github.com>`.
 
 `outputs/` is git-ignored on purpose: a results file left in the tree would be a number nobody
